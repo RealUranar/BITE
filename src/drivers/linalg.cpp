@@ -1,0 +1,447 @@
+// Dense linear algebra for the density-contracted drivers: MKL wrappers + plain C++ fallback
+// (see drivers/linalg.hpp).
+#include "drivers/linalg.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <vector>
+
+#include "gtoint/config.hpp"
+
+#if GTOINT_HAVE_MKL
+#include <mkl_cblas.h>
+#include <mkl_lapacke.h>
+#include <mkl_service.h>
+#endif
+
+namespace gtoint::la {
+namespace {
+
+using std::size_t;
+
+void require_size(int n) {
+  if (n < 0) throw std::invalid_argument("gtoint::la: negative matrix dimension");
+}
+
+inline size_t at(int i, int j, int ld) { return static_cast<size_t>(i) * static_cast<size_t>(ld) + static_cast<size_t>(j); }
+
+/// dot product with four independent accumulators (vectorisable without reassociation flags)
+inline double dot(const double* x, const double* y, int n) {
+  double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  int k = 0;
+  for (; k + 4 <= n; k += 4) {
+    s0 += x[k] * y[k];
+    s1 += x[k + 1] * y[k + 1];
+    s2 += x[k + 2] * y[k + 2];
+    s3 += x[k + 3] * y[k + 3];
+  }
+  for (; k < n; ++k) s0 += x[k] * y[k];
+  return (s0 + s1) + (s2 + s3);
+}
+
+#if GTOINT_HAVE_MKL
+/// MKL threads for the current thread during one call (thread-local setting, restored afterwards).
+struct MklThreads {
+  int old = -1;
+  explicit MklThreads(int nt) {
+    if (nt > 0) old = mkl_set_num_threads_local(nt);
+  }
+  ~MklThreads() {
+    if (old >= 0) mkl_set_num_threads_local(old);
+  }
+  MklThreads(const MklThreads&) = delete;
+  MklThreads& operator=(const MklThreads&) = delete;
+};
+#endif
+
+double pythag(double a, double b) {
+  const double x = std::fabs(a), y = std::fabs(b);
+  if (x > y) return x * std::sqrt(1.0 + (y / x) * (y / x));
+  return y == 0.0 ? 0.0 : y * std::sqrt(1.0 + (x / y) * (x / y));
+}
+
+/// Hager / Higham 1-norm estimate of ||A^-1||_1 for a symmetric A given a solver solve(x) (in place).
+template <class Solve>
+double inverse_norm1_estimate(int n, Solve&& solve) {
+  if (n == 0) return 0.0;
+  const size_t un = static_cast<size_t>(n);
+  std::vector<double> x(un, 1.0 / n), y(un), z(un);
+  double est = 0.0;
+  int jlast = -1;
+  for (int it = 0; it < 5; ++it) {
+    y = x;
+    solve(y.data());
+    double ny = 0.0;
+    for (double v : y) ny += std::fabs(v);
+    if (it > 0 && ny <= est) break;
+    est = ny;
+    for (size_t i = 0; i < un; ++i) z[i] = y[i] >= 0.0 ? 1.0 : -1.0;
+    solve(z.data());  // A symmetric: A^-T = A^-1
+    int j = 0;
+    double zmax = -1.0, ztx = 0.0;
+    for (size_t i = 0; i < un; ++i) {
+      ztx += z[i] * x[i];
+      if (std::fabs(z[i]) > zmax) {
+        zmax = std::fabs(z[i]);
+        j = static_cast<int>(i);
+      }
+    }
+    if (zmax <= ztx || j == jlast) break;
+    std::fill(x.begin(), x.end(), 0.0);
+    x[static_cast<size_t>(j)] = 1.0;
+    jlast = j;
+  }
+  // Higham's extra vector guards against the estimator's known failure cases
+  for (size_t i = 0; i < un; ++i)
+    x[i] = ((i % 2) ? -1.0 : 1.0) * (1.0 + (n > 1 ? static_cast<double>(i) / (n - 1) : 0.0));
+  solve(x.data());
+  double nx = 0.0;
+  for (double v : x) nx += std::fabs(v);
+  return std::max(est, 2.0 * nx / (3.0 * n));
+}
+
+}  // namespace
+
+// =================================================================================================
+// fallback (plain C++)
+// =================================================================================================
+namespace fallback {
+
+int cholesky(int n, double* A) {
+  require_size(n);
+  for (int i = 0; i < n; ++i) {
+    double* Li = A + at(i, 0, n);
+    for (int j = 0; j <= i; ++j) {
+      const double* Lj = A + at(j, 0, n);
+      const double s = Li[j] - dot(Li, Lj, j);
+      if (i == j) {
+        if (!(s > 0.0) || !std::isfinite(s)) return i + 1;
+        Li[i] = std::sqrt(s);
+      } else {
+        Li[j] = s / Lj[j];
+      }
+    }
+  }
+  for (int i = 0; i < n; ++i)
+    for (int j = i + 1; j < n; ++j) A[at(i, j, n)] = 0.0;
+  return 0;
+}
+
+void cholesky_solve(int n, int nrhs, const double* L, double* B) {
+  require_size(n);
+  require_size(nrhs);
+  for (int r = 0; r < nrhs; ++r) {
+    double* b = B + static_cast<size_t>(r) * static_cast<size_t>(n);
+    trsv_lower(n, L, false, b);
+    trsv_lower(n, L, true, b);
+  }
+}
+
+void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
+          int ldb, double beta, double* C, int ldc) {
+  require_size(m);
+  require_size(n);
+  require_size(k);
+  for (int i = 0; i < m; ++i) {
+    double* c = C + at(i, 0, ldc);
+    if (beta == 0.0)
+      std::fill(c, c + n, 0.0);
+    else if (beta != 1.0)
+      for (int j = 0; j < n; ++j) c[j] *= beta;
+  }
+  if (alpha == 0.0 || k == 0) return;
+  // op(B) as a contiguous k x n row-major block
+  std::vector<double> bt;
+  const double* Bk = B;
+  int ldbk = ldb;
+  if (transB) {
+    bt.resize(static_cast<size_t>(k) * static_cast<size_t>(n));
+    for (int p = 0; p < k; ++p)
+      for (int j = 0; j < n; ++j) bt[at(p, j, n)] = B[at(j, p, ldb)];
+    Bk = bt.data();
+    ldbk = n;
+  }
+  constexpr int kb = 256;  // k blocking keeps a slab of op(B) in cache
+  for (int p0 = 0; p0 < k; p0 += kb) {
+    const int p1 = std::min(k, p0 + kb);
+    for (int i = 0; i < m; ++i) {
+      double* c = C + at(i, 0, ldc);
+      for (int p = p0; p < p1; ++p) {
+        const double a = alpha * (transA ? A[at(p, i, lda)] : A[at(i, p, lda)]);
+        if (a == 0.0) continue;
+        const double* b = Bk + at(p, 0, ldbk);
+        for (int j = 0; j < n; ++j) c[j] += a * b[j];
+      }
+    }
+  }
+}
+
+void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y) {
+  require_size(m);
+  require_size(n);
+  if (!trans) {
+    for (int i = 0; i < m; ++i) {
+      const double s = alpha * dot(A + at(i, 0, lda), x, n);
+      y[i] = beta == 0.0 ? s : beta * y[i] + s;
+    }
+  } else {
+    for (int j = 0; j < n; ++j) y[j] = beta == 0.0 ? 0.0 : beta * y[j];
+    for (int i = 0; i < m; ++i) {
+      const double a = alpha * x[i];
+      if (a == 0.0) continue;
+      const double* r = A + at(i, 0, lda);
+      for (int j = 0; j < n; ++j) y[j] += a * r[j];
+    }
+  }
+}
+
+int eigh(int n, double* A, double* w) {
+  require_size(n);
+  if (n == 0) return 0;
+  const size_t un = static_cast<size_t>(n);
+  auto z = [&](int i, int j) -> double& { return A[at(i, j, n)]; };
+  std::vector<double> d(un), e(un);
+  // ---- Householder reduction to tridiagonal form, accumulating the transformation in A ----
+  for (int i = n - 1; i > 0; --i) {
+    const int l = i - 1;
+    double h = 0.0, scale = 0.0;
+    if (l > 0) {
+      for (int k = 0; k < i; ++k) scale += std::fabs(z(i, k));
+      if (scale == 0.0) {
+        e[static_cast<size_t>(i)] = z(i, l);
+      } else {
+        for (int k = 0; k < i; ++k) {
+          z(i, k) /= scale;
+          h += z(i, k) * z(i, k);
+        }
+        double f = z(i, l);
+        double g = f >= 0.0 ? -std::sqrt(h) : std::sqrt(h);
+        e[static_cast<size_t>(i)] = scale * g;
+        h -= f * g;
+        z(i, l) = f - g;
+        f = 0.0;
+        for (int j = 0; j < i; ++j) {
+          z(j, i) = z(i, j) / h;
+          g = 0.0;
+          for (int k = 0; k <= j; ++k) g += z(j, k) * z(i, k);
+          for (int k = j + 1; k < i; ++k) g += z(k, j) * z(i, k);
+          e[static_cast<size_t>(j)] = g / h;
+          f += e[static_cast<size_t>(j)] * z(i, j);
+        }
+        const double hh = f / (h + h);
+        for (int j = 0; j < i; ++j) {
+          f = z(i, j);
+          g = e[static_cast<size_t>(j)] - hh * f;
+          e[static_cast<size_t>(j)] = g;
+          for (int k = 0; k <= j; ++k) z(j, k) -= (f * e[static_cast<size_t>(k)] + g * z(i, k));
+        }
+      }
+    } else {
+      e[static_cast<size_t>(i)] = z(i, l);
+    }
+    d[static_cast<size_t>(i)] = h;
+  }
+  d[0] = 0.0;
+  e[0] = 0.0;
+  for (int i = 0; i < n; ++i) {
+    if (d[static_cast<size_t>(i)] != 0.0) {
+      for (int j = 0; j < i; ++j) {
+        double g = 0.0;
+        for (int k = 0; k < i; ++k) g += z(i, k) * z(k, j);
+        for (int k = 0; k < i; ++k) z(k, j) -= g * z(k, i);
+      }
+    }
+    d[static_cast<size_t>(i)] = z(i, i);
+    z(i, i) = 1.0;
+    for (int j = 0; j < i; ++j) z(j, i) = z(i, j) = 0.0;
+  }
+  // ---- implicit QL iteration on the tridiagonal matrix ----
+  for (int i = 1; i < n; ++i) e[static_cast<size_t>(i - 1)] = e[static_cast<size_t>(i)];
+  e[un - 1] = 0.0;
+  const double eps = std::numeric_limits<double>::epsilon();
+  for (int l = 0; l < n; ++l) {
+    int iter = 0;
+    int m;
+    do {
+      for (m = l; m < n - 1; ++m) {
+        const double dd = std::fabs(d[static_cast<size_t>(m)]) + std::fabs(d[static_cast<size_t>(m + 1)]);
+        if (std::fabs(e[static_cast<size_t>(m)]) <= eps * dd) break;
+      }
+      if (m != l) {
+        if (iter++ == 60) return l + 1;
+        double g = (d[static_cast<size_t>(l + 1)] - d[static_cast<size_t>(l)]) / (2.0 * e[static_cast<size_t>(l)]);
+        double r = pythag(g, 1.0);
+        g = d[static_cast<size_t>(m)] - d[static_cast<size_t>(l)] + e[static_cast<size_t>(l)] / (g + (g >= 0.0 ? std::fabs(r) : -std::fabs(r)));
+        double s = 1.0, c = 1.0, p = 0.0;
+        int i;
+        for (i = m - 1; i >= l; --i) {
+          double f = s * e[static_cast<size_t>(i)];
+          const double b = c * e[static_cast<size_t>(i)];
+          r = pythag(f, g);
+          e[static_cast<size_t>(i + 1)] = r;
+          if (r == 0.0) {
+            d[static_cast<size_t>(i + 1)] -= p;
+            e[static_cast<size_t>(m)] = 0.0;
+            break;
+          }
+          s = f / r;
+          c = g / r;
+          g = d[static_cast<size_t>(i + 1)] - p;
+          r = (d[static_cast<size_t>(i)] - g) * s + 2.0 * c * b;
+          p = s * r;
+          d[static_cast<size_t>(i + 1)] = g + p;
+          g = c * r - b;
+          for (int k = 0; k < n; ++k) {
+            f = z(k, i + 1);
+            z(k, i + 1) = s * z(k, i) + c * f;
+            z(k, i) = c * z(k, i) - s * f;
+          }
+        }
+        if (r == 0.0 && i >= l) continue;
+        d[static_cast<size_t>(l)] -= p;
+        e[static_cast<size_t>(l)] = g;
+        e[static_cast<size_t>(m)] = 0.0;
+      }
+    } while (m != l);
+  }
+  // ---- ascending order ----
+  std::vector<int> order(un);
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(),
+                   [&](int a, int b) { return d[static_cast<size_t>(a)] < d[static_cast<size_t>(b)]; });
+  std::vector<double> v(un * un);
+  for (int k = 0; k < n; ++k) {
+    w[k] = d[static_cast<size_t>(order[static_cast<size_t>(k)])];
+    for (int i = 0; i < n; ++i) v[at(i, k, n)] = z(i, order[static_cast<size_t>(k)]);
+  }
+  std::copy(v.begin(), v.end(), A);
+  return 0;
+}
+
+double cholesky_condition(int n, const double* L, double anorm1) {
+  require_size(n);
+  return anorm1 * inverse_norm1_estimate(n, [&](double* x) { cholesky_solve(n, 1, L, x); });
+}
+
+}  // namespace fallback
+
+// =================================================================================================
+// dispatching front end
+// =================================================================================================
+
+bool have_mkl() noexcept { return GTOINT_HAVE_MKL != 0; }
+
+void trsv_lower(int n, const double* L, bool trans, double* b) {
+  require_size(n);
+  if (!trans) {
+    for (int i = 0; i < n; ++i) b[i] = (b[i] - dot(L + at(i, 0, n), b, i)) / L[at(i, i, n)];
+  } else {
+    for (int i = n - 1; i >= 0; --i) {
+      const double xi = b[i] / L[at(i, i, n)];
+      b[i] = xi;
+      const double* r = L + at(i, 0, n);
+      for (int k = 0; k < i; ++k) b[k] -= r[k] * xi;
+    }
+  }
+}
+
+double norm1(int n, const double* A) {
+  require_size(n);
+  std::vector<double> col(static_cast<size_t>(n), 0.0);
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < n; ++j) col[static_cast<size_t>(j)] += std::fabs(A[at(i, j, n)]);
+  double m = 0.0;
+  for (double c : col) m = std::max(m, c);
+  return m;
+}
+
+#if GTOINT_HAVE_MKL
+
+int cholesky(int n, double* A, int nthreads) {
+  require_size(n);
+  if (n == 0) return 0;
+  // a NaN / Inf input must not reach LAPACK as "positive definite"
+  for (int i = 0; i < n; ++i)
+    if (!std::isfinite(A[at(i, i, n)])) return i + 1;
+  MklThreads g(nthreads);
+  const lapack_int info = LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', n, A, n);
+  if (info < 0) throw std::invalid_argument("gtoint::la::cholesky: invalid argument to dpotrf");
+  if (info > 0) return static_cast<int>(info);
+  for (int i = 0; i < n; ++i) {
+    if (!std::isfinite(A[at(i, i, n)])) return i + 1;
+    for (int j = i + 1; j < n; ++j) A[at(i, j, n)] = 0.0;
+  }
+  return 0;
+}
+
+void cholesky_solve(int n, int nrhs, const double* L, double* B, int nthreads) {
+  require_size(n);
+  require_size(nrhs);
+  if (n == 0 || nrhs == 0) return;
+  MklThreads g(nthreads);
+  // row-major lower L == column-major upper U = L^T; B = column-major n x nrhs
+  const lapack_int info = LAPACKE_dpotrs(LAPACK_COL_MAJOR, 'U', n, nrhs, L, n, B, n);
+  if (info != 0) throw std::invalid_argument("gtoint::la::cholesky_solve: dpotrs failed");
+}
+
+void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
+          int ldb, double beta, double* C, int ldc, int nthreads) {
+  require_size(m);
+  require_size(n);
+  require_size(k);
+  if (m == 0 || n == 0) return;
+  MklThreads g(nthreads);
+  cblas_dgemm(CblasRowMajor, transA ? CblasTrans : CblasNoTrans, transB ? CblasTrans : CblasNoTrans, m, n, k, alpha, A,
+              lda, B, ldb, beta, C, ldc);
+}
+
+void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y,
+          int nthreads) {
+  require_size(m);
+  require_size(n);
+  if (m == 0 || n == 0) {
+    fallback::gemv(trans, m, n, alpha, A, lda, x, beta, y);  // empty product: only the beta scaling
+    return;
+  }
+  MklThreads g(nthreads);
+  cblas_dgemv(CblasRowMajor, trans ? CblasTrans : CblasNoTrans, m, n, alpha, A, lda, x, 1, beta, y, 1);
+}
+
+int eigh(int n, double* A, double* w, int nthreads) {
+  require_size(n);
+  if (n == 0) return 0;
+  MklThreads g(nthreads);
+  const lapack_int info = LAPACKE_dsyevd(LAPACK_ROW_MAJOR, 'V', 'L', n, A, n, w);
+  if (info < 0) throw std::invalid_argument("gtoint::la::eigh: invalid argument to dsyevd");
+  return static_cast<int>(info);
+}
+
+double cholesky_condition(int n, const double* L, double anorm1, int nthreads) {
+  require_size(n);
+  return anorm1 * inverse_norm1_estimate(n, [&](double* x) { cholesky_solve(n, 1, L, x, nthreads); });
+}
+
+#else  // no MKL: the fallback is the implementation
+
+int cholesky(int n, double* A, int) { return fallback::cholesky(n, A); }
+void cholesky_solve(int n, int nrhs, const double* L, double* B, int) { fallback::cholesky_solve(n, nrhs, L, B); }
+void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
+          int ldb, double beta, double* C, int ldc, int) {
+  fallback::gemm(transA, transB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y,
+          int) {
+  fallback::gemv(trans, m, n, alpha, A, lda, x, beta, y);
+}
+int eigh(int n, double* A, double* w, int) { return fallback::eigh(n, A, w); }
+double cholesky_condition(int n, const double* L, double anorm1, int) {
+  return fallback::cholesky_condition(n, L, anorm1);
+}
+
+#endif
+
+}  // namespace gtoint::la

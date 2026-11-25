@@ -1,0 +1,218 @@
+// drivers/linalg: the plain C++ fallback (called directly, also in MKL builds) and the dispatching front
+// end (MKL when available) on random SPD / symmetric / general matrices; failure reporting.
+#include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <random>
+#include <vector>
+
+#include "drivers/linalg.hpp"
+
+using namespace gtoint;
+
+namespace {
+
+using Vec = std::vector<double>;
+
+Vec random_matrix(int m, int n, unsigned seed) {
+  std::mt19937_64 rng(seed);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  Vec a(static_cast<std::size_t>(m) * static_cast<std::size_t>(n));
+  for (double& x : a) x = u(rng);
+  return a;
+}
+
+/// SPD matrix with prescribed condition ~ cond: Q diag(geometric spectrum) Q^T
+Vec spd(int n, double cond, unsigned seed) {
+  Vec A = random_matrix(n, n, seed), Q(A.size()), w(static_cast<std::size_t>(n));
+  // symmetric random -> eigenvectors as an orthogonal matrix
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < i; ++j) A[static_cast<std::size_t>(j * n + i)] = A[static_cast<std::size_t>(i * n + j)];
+  Q = A;
+  la::fallback::eigh(n, Q.data(), w.data());
+  Vec S(A.size(), 0.0);
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < n; ++j) {
+      double s = 0.0;
+      for (int k = 0; k < n; ++k) {
+        const double lam = n > 1 ? std::pow(cond, -static_cast<double>(k) / (n - 1)) : 1.0;
+        s += Q[static_cast<std::size_t>(i * n + k)] * lam * Q[static_cast<std::size_t>(j * n + k)];
+      }
+      S[static_cast<std::size_t>(i * n + j)] = s;
+    }
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < i; ++j) S[static_cast<std::size_t>(j * n + i)] = S[static_cast<std::size_t>(i * n + j)];
+  return S;
+}
+
+double naive(bool ta, bool tb, const Vec& A, int lda, const Vec& B, int ldb, int i, int j, int k) {
+  double s = 0.0;
+  for (int p = 0; p < k; ++p) {
+    const double a = ta ? A[static_cast<std::size_t>(p * lda + i)] : A[static_cast<std::size_t>(i * lda + p)];
+    const double b = tb ? B[static_cast<std::size_t>(j * ldb + p)] : B[static_cast<std::size_t>(p * ldb + j)];
+    s += a * b;
+  }
+  return s;
+}
+
+void check_cholesky(bool use_fallback) {
+  for (int n : {1, 2, 7, 64, 300}) {
+    const Vec A = spd(n, 1e6, 11u + static_cast<unsigned>(n));
+    Vec L = A;
+    const int info = use_fallback ? la::fallback::cholesky(n, L.data()) : la::cholesky(n, L.data(), 1);
+    REQUIRE(info == 0);
+    double err = 0.0, amax = 0.0;
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < n; ++j) {
+        if (j > i) CHECK(L[static_cast<std::size_t>(i * n + j)] == 0.0);
+        double s = 0.0;
+        for (int k = 0; k <= std::min(i, j); ++k) s += L[static_cast<std::size_t>(i * n + k)] * L[static_cast<std::size_t>(j * n + k)];
+        err = std::max(err, std::fabs(s - A[static_cast<std::size_t>(i * n + j)]));
+        amax = std::max(amax, std::fabs(A[static_cast<std::size_t>(i * n + j)]));
+      }
+    CHECK(err <= 1e-13 * amax);
+    // solve with 3 right-hand sides
+    const int nrhs = 3;
+    const Vec X0 = random_matrix(nrhs, n, 5u);
+    Vec B(static_cast<std::size_t>(nrhs * n), 0.0);
+    for (int r = 0; r < nrhs; ++r)
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) B[static_cast<std::size_t>(r * n + i)] += A[static_cast<std::size_t>(i * n + j)] * X0[static_cast<std::size_t>(r * n + j)];
+    if (use_fallback)
+      la::fallback::cholesky_solve(n, nrhs, L.data(), B.data());
+    else
+      la::cholesky_solve(n, nrhs, L.data(), B.data(), 1);
+    double xe = 0.0;
+    for (std::size_t i = 0; i < B.size(); ++i) xe = std::max(xe, std::fabs(B[i] - X0[i]));
+    INFO("n=" << n << " solve error " << xe);
+    CHECK(xe <= 1e-8);  // condition 1e6
+    // condition estimate within a factor 10 of the exact 2-norm-based value (1e6 up to norm equivalence)
+    const double c = use_fallback ? la::fallback::cholesky_condition(n, L.data(), la::norm1(n, A.data()))
+                                  : la::cholesky_condition(n, L.data(), la::norm1(n, A.data()), 1);
+    INFO("n=" << n << " cond estimate " << c);
+    if (n > 1) {
+      CHECK(c >= 1e5);
+      CHECK(c <= 1e6 * n);
+    }
+  }
+}
+
+void check_failure(bool use_fallback) {
+  // indefinite in the 3rd leading minor
+  const int n = 4;
+  Vec A = {4, 2, 0, 0,  //
+           2, 5, 3, 0,  //
+           0, 3, 1, 0,  //
+           0, 0, 0, 1};
+  const int info = use_fallback ? la::fallback::cholesky(n, A.data()) : la::cholesky(n, A.data(), 1);
+  CHECK(info == 3);
+  Vec Z(9, 0.0);  // singular
+  CHECK((use_fallback ? la::fallback::cholesky(3, Z.data()) : la::cholesky(3, Z.data(), 1)) == 1);
+  Vec N = {1.0, 0.0, 0.0, std::nan("")};
+  CHECK((use_fallback ? la::fallback::cholesky(2, N.data()) : la::cholesky(2, N.data(), 1)) == 2);
+}
+
+void check_eigh(bool use_fallback) {
+  for (int n : {1, 2, 3, 10, 120}) {
+    Vec A = random_matrix(n, n, 99u + static_cast<unsigned>(n));
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < i; ++j) A[static_cast<std::size_t>(j * n + i)] = A[static_cast<std::size_t>(i * n + j)];
+    if (n == 10) {  // degenerate eigenvalues
+      std::fill(A.begin(), A.end(), 0.0);
+      for (int i = 0; i < n; ++i) A[static_cast<std::size_t>(i * n + i)] = i < 5 ? 2.0 : -1.0;
+    }
+    Vec V = A, w(static_cast<std::size_t>(n));
+    const int info = use_fallback ? la::fallback::eigh(n, V.data(), w.data()) : la::eigh(n, V.data(), w.data(), 1);
+    REQUIRE(info == 0);
+    for (int k = 1; k < n; ++k) CHECK(w[static_cast<std::size_t>(k - 1)] <= w[static_cast<std::size_t>(k)]);
+    double rec = 0.0, orth = 0.0;
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < n; ++j) {
+        double s = 0.0, o = 0.0;
+        for (int k = 0; k < n; ++k) {
+          s += V[static_cast<std::size_t>(i * n + k)] * w[static_cast<std::size_t>(k)] * V[static_cast<std::size_t>(j * n + k)];
+          o += V[static_cast<std::size_t>(k * n + i)] * V[static_cast<std::size_t>(k * n + j)];
+        }
+        rec = std::max(rec, std::fabs(s - A[static_cast<std::size_t>(i * n + j)]));
+        orth = std::max(orth, std::fabs(o - (i == j ? 1.0 : 0.0)));
+      }
+    INFO("n=" << n << " reconstruction " << rec << " orthogonality " << orth);
+    CHECK(rec <= 1e-12 * n);
+    CHECK(orth <= 1e-12 * n);
+  }
+}
+
+void check_blas(bool use_fallback) {
+  const int m = 37, n = 29, k = 300;
+  for (int ta = 0; ta < 2; ++ta)
+    for (int tb = 0; tb < 2; ++tb) {
+      const int lda = ta ? m + 3 : k + 1, ldb = tb ? k + 2 : n + 5, ldc = n + 1;
+      const Vec A = random_matrix(ta ? k : m, lda, 1u), B = random_matrix(tb ? n : k, ldb, 2u);
+      Vec C = random_matrix(m, ldc, 3u), C0 = C;
+      if (use_fallback)
+        la::fallback::gemm(ta, tb, m, n, k, 0.7, A.data(), lda, B.data(), ldb, -0.3, C.data(), ldc);
+      else
+        la::gemm(ta, tb, m, n, k, 0.7, A.data(), lda, B.data(), ldb, -0.3, C.data(), ldc, 1);
+      double e = 0.0;
+      for (int i = 0; i < m; ++i)
+        for (int j = 0; j < n; ++j)
+          e = std::max(e, std::fabs(C[static_cast<std::size_t>(i * ldc + j)] -
+                                    (0.7 * naive(ta, tb, A, lda, B, ldb, i, j, k) - 0.3 * C0[static_cast<std::size_t>(i * ldc + j)])));
+      CHECK(e <= 1e-12);
+    }
+  for (int t = 0; t < 2; ++t) {
+    const Vec A = random_matrix(m, n + 2, 4u), x = random_matrix(1, t ? m : n, 5u);
+    Vec y = random_matrix(1, t ? n : m, 6u), y0 = y;
+    if (use_fallback)
+      la::fallback::gemv(t, m, n, 1.5, A.data(), n + 2, x.data(), 0.5, y.data());
+    else
+      la::gemv(t, m, n, 1.5, A.data(), n + 2, x.data(), 0.5, y.data(), 1);
+    double e = 0.0;
+    for (int i = 0; i < (t ? n : m); ++i) {
+      double s = 0.0;
+      for (int j = 0; j < (t ? m : n); ++j)
+        s += (t ? A[static_cast<std::size_t>(j * (n + 2) + i)] : A[static_cast<std::size_t>(i * (n + 2) + j)]) * x[static_cast<std::size_t>(j)];
+      e = std::max(e, std::fabs(y[static_cast<std::size_t>(i)] - (1.5 * s + 0.5 * y0[static_cast<std::size_t>(i)])));
+    }
+    CHECK(e <= 1e-12);
+  }
+  // beta = 0 ignores NaN in C
+  Vec A = {1, 2, 3, 4}, B = {1, 0, 0, 1}, C = {std::nan(""), std::nan(""), std::nan(""), std::nan("")};
+  if (use_fallback)
+    la::fallback::gemm(false, false, 2, 2, 2, 1.0, A.data(), 2, B.data(), 2, 0.0, C.data(), 2);
+  else
+    la::gemm(false, false, 2, 2, 2, 1.0, A.data(), 2, B.data(), 2, 0.0, C.data(), 2, 1);
+  CHECK(C == A);
+}
+
+}  // namespace
+
+TEST_CASE("linalg fallback: Cholesky, solve, condition estimate") { check_cholesky(true); }
+TEST_CASE("linalg fallback: Cholesky failure report") { check_failure(true); }
+TEST_CASE("linalg fallback: symmetric eigen-decomposition") { check_eigh(true); }
+TEST_CASE("linalg fallback: gemm / gemv") { check_blas(true); }
+
+TEST_CASE("linalg front end (MKL when available)") {
+  INFO("MKL: " << la::have_mkl());
+  check_cholesky(false);
+  check_failure(false);
+  check_eigh(false);
+  check_blas(false);
+}
+
+TEST_CASE("linalg: fallback and front end agree") {
+  const int n = 80;
+  const Vec A = spd(n, 1e3, 7u);
+  Vec L1 = A, L2 = A;
+  REQUIRE(la::fallback::cholesky(n, L1.data()) == 0);
+  REQUIRE(la::cholesky(n, L2.data(), 1) == 0);
+  double d = 0.0;
+  for (std::size_t i = 0; i < L1.size(); ++i) d = std::max(d, std::fabs(L1[i] - L2[i]));
+  CHECK(d <= 1e-13);
+  Vec V1 = A, V2 = A, w1(n), w2(n);
+  REQUIRE(la::fallback::eigh(n, V1.data(), w1.data()) == 0);
+  REQUIRE(la::eigh(n, V2.data(), w2.data(), 1) == 0);
+  for (int k = 0; k < n; ++k) CHECK(std::fabs(w1[static_cast<std::size_t>(k)] - w2[static_cast<std::size_t>(k)]) <= 1e-13);
+}

@@ -1,0 +1,73 @@
+// Thin dense linear-algebra layer for the density-contracted drivers (internal header).
+//
+// Every routine exists twice:
+//   gtoint::la::xxx            MKL (cblas / LAPACKE) when the library is built with GTOINT_BLAS=MKL,
+//                              otherwise the plain C++ implementation below;
+//   gtoint::la::fallback::xxx  always the plain C++ implementation (correct, cache-blocked where it
+//                              matters, single-threaded). Tests call it directly, also in MKL builds.
+//
+// Storage: ROW-MAJOR (C order), leading dimension = number of columns unless an ld argument is given.
+// Symmetric matrices are stored completely (both triangles); routines that read only one triangle say so.
+//
+// Threads: the MKL routines take an explicit `nthreads` (<= 0: MKL's own default) applied with
+// mkl_set_num_threads_local for the duration of the call only (restored afterwards; global MKL / OpenMP
+// state is never changed). Callers inside their own parallel regions pass 1. The fallback ignores it.
+//
+// Sizes are int (LP64 BLAS); the wrappers throw std::invalid_argument for negative sizes.
+#pragma once
+
+#include <cstddef>
+#include <string>
+
+namespace gtoint::la {
+
+/// true if the MKL path is compiled in.
+bool have_mkl() noexcept;
+
+/// Cholesky factorisation A = L L^T of a symmetric positive definite n x n matrix (row-major).
+/// Reads the LOWER triangle; on success the lower triangle holds L, the strict upper triangle is set
+/// to zero. Returns 0 on success, k > 0 if the leading minor of order k is not positive definite
+/// (pivot <= 0 or not finite; A is then partially overwritten), like LAPACK's info.
+int cholesky(int n, double* A, int nthreads = 0);
+
+/// Solves A X = B with the factor L of cholesky(): B holds nrhs right-hand sides of length n, one after
+/// another (B[r*n + i]); overwritten by the solutions.
+void cholesky_solve(int n, int nrhs, const double* L, double* B, int nthreads = 0);
+
+/// L x = b (trans = false) or L^T x = b (trans = true) for the lower-triangular L (row-major, n x n,
+/// only the lower triangle is read); x overwrites b.
+void trsv_lower(int n, const double* L, bool trans, double* b);
+
+/// C = alpha op(A) op(B) + beta C, row-major; op(A) is m x k, op(B) k x n, C m x n.
+void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
+          int ldb, double beta, double* C, int ldc, int nthreads = 0);
+
+/// y = alpha op(A) x + beta y, A row-major m x n (op(A) = A: y has m entries; A^T: n entries).
+void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y,
+          int nthreads = 0);
+
+/// Eigen-decomposition of a symmetric n x n matrix (row-major, both triangles valid on input).
+/// On return w[0..n) holds the eigenvalues in ascending order and A the orthonormal eigenvectors as
+/// COLUMNS: A[i*n + k] = component i of eigenvector k. Returns 0, or > 0 if the iteration failed.
+int eigh(int n, double* A, double* w, int nthreads = 0);
+
+/// 1-norm condition estimate ||A||_1 ||A^-1||_1 of the SPD matrix whose Cholesky factor is L
+/// (Hager / Higham estimator: a lower bound of the true value, usually within a factor of a few);
+/// anorm1 = ||A||_1 of the original matrix.
+double cholesky_condition(int n, const double* L, double anorm1, int nthreads = 0);
+
+/// ||A||_1 (max column sum of |a_ij|) of a row-major n x n matrix.
+double norm1(int n, const double* A);
+
+namespace fallback {
+int cholesky(int n, double* A);
+void cholesky_solve(int n, int nrhs, const double* L, double* B);
+void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
+          int ldb, double beta, double* C, int ldc);
+void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y);
+/// Householder tridiagonalisation + implicit QL with Wilkinson shifts (EISPACK tred2/tql2 lineage).
+int eigh(int n, double* A, double* w);
+double cholesky_condition(int n, const double* L, double anorm1);
+}  // namespace fallback
+
+}  // namespace gtoint::la
