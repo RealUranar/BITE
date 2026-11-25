@@ -13,7 +13,9 @@ param(
   [switch]$Test,
   [string]$Label = '',
   [string]$Filter = '',
-  [switch]$Clean
+  [switch]$Clean,
+  # extra configure arguments, e.g. -CMakeArgs '-DGTOINT_OPENMP=OFF -DGTOINT_BLAS=NONE'
+  [string]$CMakeArgs = ''
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -28,7 +30,8 @@ New-Item -ItemType Directory -Force $LogDir | Out-Null
 if (-not $env:VSCMD_VER -and -not $env:VCINSTALLDIR) {
   $vcvars = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat'
   if (-not (Test-Path $vcvars)) { Write-Output "FAILED: vcvars64.bat not found: $vcvars"; exit 2 }
-  $dump = cmd.exe /d /c "`"$vcvars`" >nul 2>&1 && set"
+  # VSCMD_SKIP_SENDTELEMETRY: otherwise vcvars spawns vctip.exe, which can keep our pipes open and hang the caller
+$dump = cmd.exe /d /c "set VSCMD_SKIP_SENDTELEMETRY=1&& `"$vcvars`" >nul 2>&1 && set"
   foreach ($line in $dump) {
     $i = $line.IndexOf('=')
     if ($i -gt 0) { Set-Item -Path ("env:" + $line.Substring(0, $i)) -Value $line.Substring($i + 1) }
@@ -56,7 +59,7 @@ function Show-Errors([string]$Name, [string]$Log) {
 
 # ---- configure ---------------------------------------------------------------
 $log = Join-Path $LogDir 'configure.log'
-$rc = Invoke-Step 'configure' $cmake "--preset $Preset -B `"$BuildDir`"" $log
+$rc = Invoke-Step 'configure' $cmake "--preset $Preset -B `"$BuildDir`" $CMakeArgs" $log
 if ($rc -ne 0) { Show-Errors 'configure' $log; exit 1 }
 Write-Output "configure OK [$Preset] -> $BuildDir"
 

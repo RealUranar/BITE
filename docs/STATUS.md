@@ -43,5 +43,14 @@ Build/test entry point: `tools\build.ps1 -Preset win-clang-release [-BuildDir ..
   shell contraction slowest, angular fastest. (ab|P) is [mu][nu][P].
 - Nuclear = −Σ q_C/|r−R_C|; omega: 0 → 1/r, >0 → erf, <0 → erfc (libcint sign).
 
+## Technical follow-ups (for the fix round)
+- `docs/libcint_accuracy_notes.md`: independent check found libcint `int3c1e` loses accuracy
+  smoothly with L (up to 5e-4 relative on non-negligible (6,1,7) blocks; hard-coded EXPCUTOFF=60
+  in `cint3c1e.c`), not a cliff at L=7 — correct the wording in `tests/ref/test_overlap_3c.cpp`.
+- Same check: gtoint `overlap_3c` itself reached 2.6e-10 relative on an extreme random (7,7,0)
+  case and 2.2e-9 absolute on (6,6,6) — investigate cancellation (scripts in `tools/libcint_check`).
+- (10,10|10,10) 4c block (L=40) untested (150 MB block).
+
 ## Open issues for Daniel
-- none
+- FYI (no action needed for gtoint): NoSpherA2 uses libcint `int3c1e_sph`; see the accuracy
+  note above if high-l auxiliary functions are used with it.

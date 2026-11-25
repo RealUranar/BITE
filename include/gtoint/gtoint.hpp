@@ -4,6 +4,8 @@
 #include "gtoint/config.hpp"
 #include "gtoint/basis.hpp"
 #include "gtoint/basis_io.hpp"
+#include "gtoint/engine.hpp"
+#include "gtoint/drivers.hpp"
 
 namespace gtoint {
 

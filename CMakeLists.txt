@@ -113,11 +113,17 @@ endforeach()
 install(TARGETS gtoint gtoint_openmp gtoint_blas EXPORT gtointTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(DIRECTORY include/gtoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} FILES_MATCHING PATTERN "*.hpp")
+install(DIRECTORY include/gtoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+  FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/gtoint/config.hpp"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gtoint)
 install(EXPORT gtointTargets NAMESPACE gtoint:: FILE gtointTargets.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
+# Windows + Intel OpenMP: exported so that consumers can copy the runtime next to their executables
+set(GTOINT_OPENMP_RUNTIME_DLL "")
+if(WIN32 AND GTOINT_OPENMP STREQUAL "IOMP")
+  set(GTOINT_OPENMP_RUNTIME_DLL "${GTOINT_ENV_PREFIX}/Library/bin/libiomp5md.dll")
+endif()
 configure_package_config_file(cmake/gtointConfig.cmake.in
   "${CMAKE_CURRENT_BINARY_DIR}/gtointConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
@@ -126,3 +132,22 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/gtointConfigVersio
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/gtointConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/gtointConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
+
+# ---- install consumer test: install, then build + run the examples against the installation ------
+# Registered after the install rules so that `cmake --install` of this tree is what is tested.
+if(GTOINT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake")
+  add_test(NAME install.consumer
+    COMMAND ${CMAKE_COMMAND}
+      -DBUILD_DIR=${CMAKE_BINARY_DIR}
+      -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+      -DINSTALL_DIR=${CMAKE_BINARY_DIR}/install-test
+      -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+      -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+      -DGENERATOR=${CMAKE_GENERATOR}
+      -DBUILD_TYPE=${CMAKE_BUILD_TYPE}
+      -DLINKER=${CMAKE_LINKER}
+      -DARCHIVER=${CMAKE_AR}
+      -DENV_PREFIX=${GTOINT_ENV_PREFIX}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake)
+  set_tests_properties(install.consumer PROPERTIES LABELS install TIMEOUT 300)
+endif()
