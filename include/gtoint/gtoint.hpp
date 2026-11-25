@@ -3,6 +3,7 @@
 
 #include "gtoint/config.hpp"
 #include "gtoint/basis.hpp"
+#include "gtoint/basis_io.hpp"
 
 namespace gtoint {
 
