@@ -20,20 +20,29 @@ gtoint/libcint, compares against `bench/results/baseline-prototype.json`); table
 - Benchmark harness + baseline: prototype is 4–6× slower than libcint (single thread), 47× for
   contracted water/cc-pVTZ 4c (no primitive screening yet), 0.3× (faster) for nuclear attraction.
 
-## Running (speed phase)
-- opus: `src/integrals/pair_data.*` (ShellPairData, primitive screening) + fast (a|b), (ab|c)
-  kernels + 2c/3c drivers. Build dir `build\t-fast3c`, bench pin 6. Target ratio ≤ 1.0.
-- opus: `src/math/simd.hpp`, `boys_simd.*`, `src/md/hermite_batch.*`, batched nuclear attraction.
-  Build dir `build\t-simd`, bench pin 10.
+## Speed phase so far (tag `speed-2`, 35/35 tests, `bench/results/speed-2.json`)
+Single-thread time relative to libcint (with CINTOpt): overlap 0.68, kinetic 0.43, nuclear 0.13,
+dipole 0.89, second moment 0.78, (P|Q) 0.85–0.88, (ab|P) 0.76–0.94, ∫abP 0.64, (ab|cd) 0.63–0.75
+(water/cc-pVTZ was 47× before). Means: ShellPairData + primitive screening (`pair_data.*`),
+solid-harmonic Hermite kets, early contraction, batched SIMD Boys/R (`boys_simd.*`,
+`hermite_batch.*`, `simd.hpp` widths 4/2/1), Gauss–Hermite quadrature for 1e and ∫abc
+(`one_body_gh.cpp`, `overlap_pair.*`; also fixed the ∫abc cancellation: now ≤ 1.2e-14).
+Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call overhead).
+
+## Running
+- opus: screened + multithreaded drivers (`src/drivers/screening.*`, `drivers.cpp`), packed 3c
+  output, `mt` benchmark suite vs libcint OpenMP loop. Build dir `build\t-drv`, bench pin 6.
+- opus: first derivatives, all classes (`include/gtoint/derivatives.hpp`, `src/integrals/deriv_*`,
+  `src/drivers/deriv_*`, `reference/libcint_adapter_deriv.*`). Build dir `build\t-deriv`.
 
 ## Next
-- Fast 4c kernel on ShellPairData (bra × ket pair data, primitive screening, early contraction).
-- Batched + screened drivers: (ab| pair × all aux primitives of one l (SIMD batch), Schwarz +
-  distance (SQV_l) screening with on/off error tests; 1e overlap/kinetic and ∫abc speed-ups.
-- Contracted drivers: J build, RI fitting vector (no 3-index storage); MKL where it pays.
-- First derivatives (all classes) vs libcint `*_ip*` + finite differences.
-- Fix round: items below, ASan preset, full matrix, aarch64 syntax check, Linux/mac presets,
-  user guide in `docs/`, final benchmark table.
+- Contracted drivers on top of the screening infrastructure: γ_P = Σ D_ab (ab|P), J_ab = Σ c_P
+  (ab|P), RI density fit (solve (P|Q) c = γ; Coulomb or overlap metric), direct J/K build from
+  4c with density screening; MKL (dpotrf/dgemm) with fallback. New files
+  `include/gtoint/density_fitting.hpp`, `src/drivers/contracted*.cpp`.
+- Fix round: items below, ASan preset run, width-1/2 SIMD builds, `GTOINT_OPENMP=OFF` build,
+  aarch64 syntax check, Linux/mac presets, user guide (`docs/guide.md`), final benchmark table in
+  `docs/benchmarks.md`, re-generate golden data check, code-review pass over public headers.
 
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
@@ -43,12 +52,9 @@ gtoint/libcint, compares against `bench/results/baseline-prototype.json`); table
 - Nuclear = −Σ q_C/|r−R_C|; omega: 0 → 1/r, >0 → erf, <0 → erfc (libcint sign).
 
 ## Technical follow-ups (for the fix round)
-- Correct the wording about libcint `int3c1e` in `tests/ref/test_overlap_3c.cpp` (error grows
-  smoothly with L, hard-coded EXPCUTOFF=60; not a cliff at L=7) — see the accuracy notes.
-- gtoint `overlap_3c` reached 2.6e-10 relative on an extreme random (7,7,0) case and 2.2e-9
-  absolute on (6,6,6) — investigate cancellation (scripts in `tools/libcint_check`).
 - (10,10|10,10) 4c block (L=40) untested (150 MB block).
-- Multipole orders 3–4 only checked by identities, not against libcint `int1e_rrr/rrrr`.
+- SIMD code tested at widths 4/2/1 on x86 only; no real ARM64/NEON build yet.
+- `docs/benchmarks.md` still shows only the prototype baseline table — refresh at the end.
 
 ## Open issues for Daniel
 - FYI (no action needed for gtoint): NoSpherA2 uses libcint `int3c1e_sph`; its accuracy degrades
