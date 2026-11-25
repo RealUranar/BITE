@@ -2,6 +2,7 @@
 #pragma once
 
 #include "gtoint/config.hpp"
+#include "gtoint/basis.hpp"
 
 namespace gtoint {
 
