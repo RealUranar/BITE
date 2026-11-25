@@ -42,7 +42,14 @@ endif()
 if(GTOINT_BUILD_TESTS)
   enable_testing()
   add_library(gtoint_test_common INTERFACE)
-  target_include_directories(gtoint_test_common INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/doctest")
+  # tests may include internal headers ("math/boys.hpp") and shared test helpers ("tests/...")
+  target_include_directories(gtoint_test_common INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/doctest"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    "${CMAKE_CURRENT_SOURCE_DIR}/reference")
+  target_compile_definitions(gtoint_test_common INTERFACE
+    GTOINT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
   function(gtoint_add_test_exe kind)
     file(GLOB _t CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${kind}/*.cpp")
@@ -65,8 +72,18 @@ if(GTOINT_BUILD_TESTS)
           COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_asan_dll} "$<TARGET_FILE_DIR:${_name}>")
       endif()
     endif()
-    add_test(NAME ${kind} COMMAND ${_name})
-    set_tests_properties(${kind} PROPERTIES LABELS ${kind})
+    # one ctest entry per test source file: "<kind>.<file stem>", e.g. unit.test_boys
+    if(_t)
+      foreach(_f IN LISTS _t)
+        get_filename_component(_stem "${_f}" NAME_WE)
+        get_filename_component(_fname "${_f}" NAME)
+        add_test(NAME ${kind}.${_stem} COMMAND ${_name} "--source-file=*${_fname}")
+        set_tests_properties(${kind}.${_stem} PROPERTIES LABELS ${kind})
+      endforeach()
+    else()
+      add_test(NAME ${kind}.empty COMMAND ${_name})
+      set_tests_properties(${kind}.empty PROPERTIES LABELS ${kind})
+    endif()
   endfunction()
 
   gtoint_add_test_exe(unit)
@@ -74,6 +91,11 @@ if(GTOINT_BUILD_TESTS)
   gtoint_add_test_exe(golden)
   if(GTOINT_WITH_LIBCINT_REF AND TARGET cint_ref)
     gtoint_add_test_exe(ref cint_ref)
+    # shared libcint adapter / comparison helpers live in reference/*.cpp
+    file(GLOB _refsrc CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/reference/*.cpp")
+    if(_refsrc)
+      target_sources(gtoint_tests_ref PRIVATE ${_refsrc})
+    endif()
   endif()
 endif()
 
