@@ -71,3 +71,48 @@ micro: (gg|i) K=3                                       1.718     0.4471    3.84
 - 3c (ab|P) ratios are 4.8-5.1 and the overlap-type <abP> 3.9; triples with a high-l third shell are relatively better (micro (ff|g) K=3: 2.3).
 - Nuclear attraction is the one case where gtoint already wins: 0.30 (3.4x faster than libcint's int1e_nuc with 12 nuclei).
 - Priorities: general contraction (4c cc-pVTZ), primitive-pair/Hermite setup at K=3 and l>=3, then the ~5x base cost of 2c/3c/4c.
+
+## Drivers, multi-threaded (`-Suite mt`)
+`tools\run_bench.ps1 -BuildDir build\t-drv -Label drv-mt -Suite mt` (suite `mt` only runs when named; it
+releases the CPU pin and runs at normal priority). Wall time of the public drivers (`gtoint/drivers.hpp`,
+default screening: rigorous, 1e-14) vs a PySCF-style libcint OpenMP loop: parallel over shell pairs with
+`schedule(dynamic)`, one cache + block buffer per thread, `CINTOpt`, same permutational symmetry, results
+scattered into the same dense / packed layout. Output buffers are allocated and touched once outside the
+timing. `num_threads` only (no affinity control); on the i9-13900, 8 threads land on the P-cores, 32 = 8 P
+(+HT) + 16 E. Each case is cross-checked element-wise (|gt - lc| <= 1e-10 + 1e-8 |lc|; all pass).
+Best of two full runs x 3 repetitions; the machine was visibly loaded by other jobs (run-to-run noise
+up to ~20 % at 8 threads). Efficiency = t(1) / (N t(N)).
+
+| case | thr | gtoint s | libcint s | ratio | eff gtoint | eff libcint |
+|---|---:|---:|---:|---:|---:|---:|
+| (ab\|P) benzene/def2-TZVP + jkfit, dense | 1 | 0.188 | 0.248 | 0.76 | 100 % | 100 % |
+| | 8 | 0.0267 | 0.0347 | 0.77 | 88 % | 89 % |
+| | 32 | 0.0203 | 0.0220 | 0.92 | 29 % (9.3x) | 35 % |
+| (ab\|P) decane/def2-SVP + jkfit, packed | 1 | 0.531 | 0.684 | 0.78 | 100 % | 100 % |
+| | 8 | 0.0787 | 0.147 | 0.54 | 84 % | 58 % |
+| | 32 | 0.0477 | 0.0625 | 0.76 | 35 % (11.1x) | 34 % |
+| (ab\|cd) benzene/def2-SVP, dense (1.35 GB) | 1 | 1.039 | 1.057 | 0.98 | 100 % | 100 % |
+| | 8 | 0.205 | 0.215 | 0.96 | 63 % | 62 % |
+| | 32 | 0.115 | 0.141 | 0.82 | 28 % (9.0x) | 23 % |
+| (P\|Q) decane/jkfit | 1 | 0.0126 | 0.0128 | 0.98 | 100 % | 100 % |
+| | 8 | 0.0022 | 0.0029 | 0.77 | 72 % | 55 % |
+| | 32 | 0.0024 | 0.0049 | 0.49 | 16 % | 8 % |
+| <abP> decane/def2-SVP + jkfit, packed | 1 | 0.308 | 0.491 | 0.63 | 100 % | 100 % |
+| | 8 | 0.0513 | 0.0887 | 0.58 | 75 % | 69 % |
+| | 32 | 0.0321 | 0.0481 | 0.67 | 30 % (9.6x) | 32 % |
+
+Observations
+- The drivers add no overhead over the kernels: the single-thread (ab|P) ratios (0.76-0.78) equal the
+  kernel ratios of the `3c` suite; screening (exact Schwarz only where the free envelope bound does not
+  already decide) and planning cost ~1-3 % at one thread.
+- (ab|cd) dense is bound by the 8-fold scatter into a 1.35 GB tensor (kernel time 0.52 s of 1.04 s at one
+  thread). Enumerating quartets in natural pair order and writing each symmetric copy as a contiguous
+  sub-block made the gtoint driver ~25 % faster at 32 threads than with cost-sorted tasks; both loops
+  scale only to ~5x at 8 threads because of memory traffic. The 80 % target at 8 threads is met for (ab|P)
+  but not for (ab|cd) dense.
+- 32 threads add 1.3-1.8x over 8 for the compute-bound cases (16 E-cores ~ half a P-core each, HT);
+  (P|Q) (2.4 ms) is too small to gain beyond 8 threads.
+- Decane: rigorous screening at 1e-14 skips ~19 % of the orbital shell pairs (6495/8001 significant) and
+  further triples; libcint's own primitive cutoff removes a similar set, so the advantage over libcint at
+  one thread is the kernel advantage, and the larger gap at 8 threads comes from better load balance.
+  <abP> (envelope bound, 6561/8001 pairs significant) likewise tracks its kernel ratio (0.63).

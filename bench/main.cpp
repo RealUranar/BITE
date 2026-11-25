@@ -1,7 +1,11 @@
 // gtoint_bench: gtoint shell-block kernels vs libcint (with optimizer), same tuples, spherical.
-//   gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all[,..]> --json <file> [--pin <cpu>] [--quick]
+//   gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt[,..]> --json <file> [--pin <cpu>] [--quick]
 //                [--filter <substring>] [--min-time <s>] [--sample-limit <s>]
+// "all" = every single-thread kernel suite; "mt" (multi-threaded whole-tensor drivers vs a libcint
+// OpenMP loop, 1/8/32 threads, never pinned) runs only when named explicitly.
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +25,8 @@
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
 #include "gtoint/basis_io.hpp"
+#include "gtoint/config.hpp"
+#include "gtoint/drivers.hpp"
 #include "harness.hpp"
 #include "integrals/kernels.hpp"
 #include "math/boys.hpp"
@@ -589,6 +595,287 @@ void suite_batch(Ctx& c) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// suite "mt": the public multi-threaded drivers (gtoint/drivers.hpp, default screening) vs an
+// equivalent libcint OpenMP loop as PySCF-style drivers write it: parallel over shell pairs
+// (schedule(dynamic)), one cache + block buffer per thread, CINTOpt optimizer, the same permutational
+// symmetry, results scattered into the same dense / packed layout. Wall time, best of several runs,
+// at 1, 8 and 32 threads (num_threads only; no affinity changes). Not part of "all".
+// ---------------------------------------------------------------------------------------------
+struct MtRow {
+  std::string name;
+  int nt;
+  double gt, lc;
+};
+
+int lc_cache_size(LcCtx& lc, CINTIntegralFunction* f, const std::vector<std::array<int, 4>>& probes) {
+  int m = 0;
+  for (const auto& s : probes) {
+    int shls[4] = {s[0], s[1], s[2], s[3]};
+    m = std::max(m, f(nullptr, nullptr, shls, lc.atm_.data(), lc.natm(), lc.bas_.data(), lc.nbas(), lc.env_.data(), lc.opt, nullptr));
+  }
+  return 2 * m + 1024;
+}
+
+/// libcint (ab|c) loop over a >= b, c all; layout dense [mu][nu][P] (mirror copy) or packed [mu>=nu][P].
+void lc_loop_3c(LcCtx& lc, CINTIntegralFunction* f, const Basis& orb, const Basis& aux, bool packed, double* out, int nt) {
+  const int no = static_cast<int>(orb.nshell()), na = static_cast<int>(aux.nshell());
+  const std::size_t n = orb.nbf(), m = aux.nbf();
+  std::vector<std::array<int, 4>> probes;
+  for (int i = 0; i < no; ++i)
+    for (int k = 0; k < na; ++k) probes.push_back({i, i, no + k, 0});
+  const int csz = lc_cache_size(lc, f, probes);
+  const std::size_t maxblk = static_cast<std::size_t>(orb.max_nfunc()) * static_cast<std::size_t>(orb.max_nfunc()) *
+                             static_cast<std::size_t>(aux.max_nfunc());
+  const long npair = static_cast<long>(no) * (no + 1) / 2;
+#if GTOINT_HAVE_OPENMP
+#pragma omp parallel num_threads(nt)
+#endif
+  {
+    std::vector<double> cache(static_cast<std::size_t>(csz)), buf(maxblk);
+#if GTOINT_HAVE_OPENMP
+#pragma omp for schedule(dynamic)
+#endif
+    for (long ij = 0; ij < npair; ++ij) {
+      int i = static_cast<int>((std::sqrt(8.0 * static_cast<double>(ij) + 1.0) - 1.0) / 2.0);
+      while (static_cast<long>(i) * (i + 1) / 2 > ij) --i;
+      while (static_cast<long>(i + 1) * (i + 2) / 2 <= ij) ++i;
+      const int j = static_cast<int>(ij - static_cast<long>(i) * (i + 1) / 2);
+      const ShellView a = orb.shell(static_cast<std::size_t>(i)), b = orb.shell(static_cast<std::size_t>(j));
+      const std::size_t di = static_cast<std::size_t>(a.nfunc), dj = static_cast<std::size_t>(b.nfunc);
+      for (int k = 0; k < na; ++k) {
+        const ShellView c = aux.shell(static_cast<std::size_t>(k));
+        const std::size_t dk = static_cast<std::size_t>(c.nfunc);
+        int shls[4] = {i, j, no + k, 0};
+        if (!f(buf.data(), nullptr, shls, lc.atm_.data(), lc.natm(), lc.bas_.data(), lc.nbas(), lc.env_.data(), lc.opt,
+               cache.data()))
+          std::fill(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(di * dj * dk), 0.0);
+        // libcint block is column-major: buf[x + di (y + dj z)]
+        for (std::size_t x = 0; x < di; ++x)
+          for (std::size_t y = 0; y < (packed && i == j ? x + 1 : dj); ++y) {
+            const std::size_t mu = a.offset + x, nu = b.offset + y;
+            double* d1 = packed ? out + packed_pair_index(mu, nu) * m + c.offset : out + (mu * n + nu) * m + c.offset;
+            for (std::size_t z = 0; z < dk; ++z) d1[z] = buf[x + di * (y + dj * z)];
+            if (!packed && i != j) {
+              double* d2 = out + (nu * n + mu) * m + c.offset;
+              for (std::size_t z = 0; z < dk; ++z) d2[z] = buf[x + di * (y + dj * z)];
+            }
+          }
+      }
+    }
+  }
+}
+
+/// libcint (P|Q) loop over P >= Q, dense with mirror.
+void lc_loop_2c(LcCtx& lc, const Basis& aux, double* out, int nt) {
+  const int na = static_cast<int>(aux.nshell());
+  const std::size_t m = aux.nbf();
+  std::vector<std::array<int, 4>> probes;
+  for (int i = 0; i < na; ++i) probes.push_back({i, i, 0, 0});
+  const int csz = lc_cache_size(lc, int2c2e_sph, probes);
+  const std::size_t maxblk = static_cast<std::size_t>(aux.max_nfunc()) * static_cast<std::size_t>(aux.max_nfunc());
+#if GTOINT_HAVE_OPENMP
+#pragma omp parallel num_threads(nt)
+#endif
+  {
+    std::vector<double> cache(static_cast<std::size_t>(csz)), buf(maxblk);
+#if GTOINT_HAVE_OPENMP
+#pragma omp for schedule(dynamic)
+#endif
+    for (int i = 0; i < na; ++i) {
+      const ShellView a = aux.shell(static_cast<std::size_t>(i));
+      for (int j = 0; j <= i; ++j) {
+        const ShellView b = aux.shell(static_cast<std::size_t>(j));
+        const std::size_t di = static_cast<std::size_t>(a.nfunc), dj = static_cast<std::size_t>(b.nfunc);
+        int shls[4] = {i, j, 0, 0};
+        if (!int2c2e_sph(buf.data(), nullptr, shls, lc.atm_.data(), lc.natm(), lc.bas_.data(), lc.nbas(), lc.env_.data(),
+                         lc.opt, cache.data()))
+          std::fill(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(di * dj), 0.0);
+        for (std::size_t x = 0; x < di; ++x)
+          for (std::size_t y = 0; y < dj; ++y) {
+            const double v = buf[x + di * y];
+            out[(a.offset + x) * m + b.offset + y] = v;
+            out[(b.offset + y) * m + a.offset + x] = v;
+          }
+      }
+    }
+  }
+}
+
+/// libcint (ab|cd) loop over unique quartets (ij >= kl), dense with the 8-fold scatter.
+void lc_loop_4c(LcCtx& lc, const Basis& orb, double* out, int nt) {
+  const int no = static_cast<int>(orb.nshell());
+  const std::size_t n = orb.nbf(), n2 = n * n, n3 = n2 * n;
+  std::vector<std::array<int, 4>> probes;
+  for (int i = 0; i < no; ++i)
+    for (int k = 0; k < no; ++k) probes.push_back({i, i, k, k});
+  const int csz = lc_cache_size(lc, int2e_sph, probes);
+  const std::size_t mf = static_cast<std::size_t>(orb.max_nfunc());
+  const long npair = static_cast<long>(no) * (no + 1) / 2;
+  std::vector<std::array<int, 2>> pr;
+  for (int i = 0; i < no; ++i)
+    for (int j = 0; j <= i; ++j) pr.push_back({i, j});
+#if GTOINT_HAVE_OPENMP
+#pragma omp parallel num_threads(nt)
+#endif
+  {
+    std::vector<double> cache(static_cast<std::size_t>(csz)), buf(mf * mf * mf * mf);
+#if GTOINT_HAVE_OPENMP
+#pragma omp for schedule(dynamic)
+#endif
+    for (long ij = 0; ij < npair; ++ij) {
+      const int i = pr[static_cast<std::size_t>(ij)][0], j = pr[static_cast<std::size_t>(ij)][1];
+      const ShellView a = orb.shell(static_cast<std::size_t>(i)), b = orb.shell(static_cast<std::size_t>(j));
+      for (long kl = 0; kl <= ij; ++kl) {
+        const int k = pr[static_cast<std::size_t>(kl)][0], l = pr[static_cast<std::size_t>(kl)][1];
+        const ShellView c = orb.shell(static_cast<std::size_t>(k)), d = orb.shell(static_cast<std::size_t>(l));
+        const std::size_t di = static_cast<std::size_t>(a.nfunc), dj = static_cast<std::size_t>(b.nfunc),
+                          dk = static_cast<std::size_t>(c.nfunc), dl = static_cast<std::size_t>(d.nfunc);
+        int shls[4] = {i, j, k, l};
+        if (!int2e_sph(buf.data(), nullptr, shls, lc.atm_.data(), lc.natm(), lc.bas_.data(), lc.nbas(), lc.env_.data(), lc.opt,
+                       cache.data()))
+          std::fill(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(di * dj * dk * dl), 0.0);
+        for (std::size_t w = 0; w < dl; ++w)
+          for (std::size_t z = 0; z < dk; ++z)
+            for (std::size_t y = 0; y < dj; ++y)
+              for (std::size_t x = 0; x < di; ++x) {
+                const double v = buf[x + di * (y + dj * (z + dk * w))];
+                const std::size_t I = a.offset + x, J = b.offset + y, K = c.offset + z, L = d.offset + w;
+                out[I * n3 + J * n2 + K * n + L] = v;
+                out[J * n3 + I * n2 + K * n + L] = v;
+                out[I * n3 + J * n2 + L * n + K] = v;
+                out[J * n3 + I * n2 + L * n + K] = v;
+                out[K * n3 + L * n2 + I * n + J] = v;
+                out[L * n3 + K * n2 + I * n + J] = v;
+                out[K * n3 + L * n2 + J * n + I] = v;
+                out[L * n3 + K * n2 + J * n + I] = v;
+              }
+      }
+    }
+  }
+}
+
+/// Runs one mt case at 1, 8, 32 threads; gt(nt, out) / lc(nt, out) fill buffers of `size` doubles.
+template <class G, class L>
+void mt_case(Ctx& c, std::vector<MtRow>& rows, const std::string& name, std::size_t size, G&& gt, L&& lc) {
+  if (!c.opt.filter.empty() && ("mt/" + name).find(c.opt.filter) == std::string::npos) return;
+  std::vector<double> a(size, 0.0), b(size, 0.0);  // touched once, outside the timing
+  bool checked = false;
+  for (int nt : {1, 8, 32}) {
+    double tg = 1e300, tl = 1e300;
+    const int reps = c.opt.quick ? 1 : 3;
+    for (int r = 0; r < reps; ++r) {
+      double t0 = now_s();
+      gt(nt, a.data());
+      tg = std::min(tg, now_s() - t0);
+      t0 = now_s();
+      lc(nt, b.data());
+      tl = std::min(tl, now_s() - t0);
+      if (!checked) {
+        double dmax = 0.0, worst = 0.0, amax = 0.0;
+        for (std::size_t i = 0; i < size; ++i) {
+          const double d = std::fabs(a[i] - b[i]);
+          dmax = std::max(dmax, d);
+          amax = std::max(amax, std::fabs(b[i]));
+          worst = std::max(worst, d / (1e-10 + 1e-8 * std::fabs(b[i])));
+          if (!std::isfinite(a[i])) worst = 1e300;
+        }
+        std::printf("[mt   ] %-44s check: max|gt-lc| %.2e (max|lc| %.2e) %s\n", name.c_str(), dmax, amax,
+                    worst <= 1.0 ? "ok" : "MISMATCH");
+        if (worst > 1.0) {
+          c.failures.push_back("mt/" + name);
+          return;
+        }
+        checked = true;
+      }
+      if (tg + tl > 60.0) break;  // very slow single-thread passes: fewer repetitions
+    }
+    rows.push_back({name, nt, tg, tl});
+    Result res;
+    res.suite = "mt";
+    res.name = name + " @" + std::to_string(nt) + "t";
+    res.n_tuples = 1;
+    res.n_timed = 1;
+    res.n_integrals = static_cast<double>(size);
+    res.gt_min = res.gt_med = tg;
+    res.lc_min = res.lc_med = tl;
+    res.ratio = tg / tl;
+    std::printf("[mt   ] %-44s %2d thr  gt %9.4f s  lc %9.4f s  ratio %5.2f\n", name.c_str(), nt, tg, tl, tg / tl);
+    std::fflush(stdout);
+    c.results.push_back(std::move(res));
+  }
+}
+
+void suite_mt(Ctx& c) {
+  std::vector<MtRow> rows;
+  const auto bz = testing::benzene();
+  const auto dc = testing::decane();
+  auto opt_nt = [](int nt) {
+    ExecOptions o;
+    o.nthreads = nt;
+    return o;
+  };
+  {  // (ab|P) benzene / def2-TZVP + jkfit, dense
+    const Basis o = load_basis(bz, "def2-tzvp"), x = load_basis(bz, "def2-universal-jkfit");
+    const ref::CintEnv env({&o, &x});
+    LcCtx lc(env);
+    lc.make_opt(int3c2e_optimizer);
+    mt_case(c, rows, "(ab|P) benzene/def2-TZVP+jkfit dense", o.nbf() * o.nbf() * x.nbf(),
+            [&](int nt, double* out) { gtoint::coulomb_3c(o, x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { lc_loop_3c(lc, int3c2e_sph, o, x, false, out, nt); });
+  }
+  {  // (ab|P) decane / def2-SVP + jkfit, packed
+    const Basis o = load_basis(dc, "def2-svp"), x = load_basis(dc, "def2-universal-jkfit");
+    const ref::CintEnv env({&o, &x});
+    LcCtx lc(env);
+    lc.make_opt(int3c2e_optimizer);
+    mt_case(c, rows, "(ab|P) decane/def2-SVP+jkfit packed", o.nbf() * (o.nbf() + 1) / 2 * x.nbf(),
+            [&](int nt, double* out) { gtoint::coulomb_3c_packed(o, x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { lc_loop_3c(lc, int3c2e_sph, o, x, true, out, nt); });
+  }
+  {  // (ab|cd) benzene / def2-SVP, dense
+    const Basis o = load_basis(bz, "def2-svp");
+    const ref::CintEnv env({&o});
+    LcCtx lc(env);
+    lc.make_opt(int2e_optimizer);
+    const std::size_t n = o.nbf();
+    mt_case(c, rows, "(ab|cd) benzene/def2-SVP dense", n * n * n * n,
+            [&](int nt, double* out) { gtoint::coulomb_4c(o, out, opt_nt(nt)); },
+            [&](int nt, double* out) { lc_loop_4c(lc, o, out, nt); });
+  }
+  {  // (P|Q) decane / jkfit
+    const Basis x = load_basis(dc, "def2-universal-jkfit");
+    const ref::CintEnv env({&x});
+    LcCtx lc(env);
+    lc.make_opt(int2c2e_optimizer);
+    mt_case(c, rows, "(P|Q) decane/jkfit", x.nbf() * x.nbf(),
+            [&](int nt, double* out) { gtoint::coulomb_2c(x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { lc_loop_2c(lc, x, out, nt); });
+  }
+  {  // <abP> decane / def2-SVP + jkfit, packed
+    const Basis o = load_basis(dc, "def2-svp"), x = load_basis(dc, "def2-universal-jkfit");
+    const ref::CintEnv env({&o, &x});
+    LcCtx lc(env);
+    lc.make_opt(int3c1e_optimizer);
+    mt_case(c, rows, "<abP> decane/def2-SVP+jkfit packed", o.nbf() * (o.nbf() + 1) / 2 * x.nbf(),
+            [&](int nt, double* out) { gtoint::overlap_3c_packed(o, x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { lc_loop_3c(lc, int3c1e_sph, o, x, true, out, nt); });
+  }
+  // summary: parallel efficiency = t(1) / (nt t(nt))
+  std::printf("\n[mt   ] %-40s %4s %10s %10s %7s %8s %8s\n", "case", "thr", "gtoint s", "libcint s", "ratio", "eff gt", "eff lc");
+  for (const MtRow& r : rows) {
+    double g1 = r.gt, l1 = r.lc;
+    for (const MtRow& q : rows)
+      if (q.name == r.name && q.nt == 1) {
+        g1 = q.gt;
+        l1 = q.lc;
+      }
+    std::printf("[mt   ] %-40s %4d %10.4f %10.4f %7.2f %7.0f%% %7.0f%%\n", r.name.c_str(), r.nt, r.gt, r.lc, r.gt / r.lc,
+                100.0 * g1 / (r.nt * r.gt), 100.0 * l1 / (r.nt * r.lc));
+  }
+  std::fflush(stdout);
+}
+
+// ---------------------------------------------------------------------------------------------
 // platform / output
 // ---------------------------------------------------------------------------------------------
 std::string cpu_brand() {
@@ -715,7 +1002,7 @@ int main(int argc, char** argv) {
     else if (a == "--sample-limit") c.opt.sample_limit = std::atof(next().c_str());
     else {
       std::fprintf(stderr,
-                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all[,..]> --json <file> [--pin <cpu>] [--quick] "
+                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt[,..]> --json <file> [--pin <cpu>] [--quick] "
                    "[--filter s] [--min-time s] [--sample-limit s]\n");
       return 2;
     }
@@ -728,9 +1015,10 @@ int main(int argc, char** argv) {
     if (!pin_ok) std::fprintf(stderr, "warning: could not pin to CPU %d\n", pin);
   }
 #endif
-  auto want = [&](const char* s) {
-    return suites == "all" || ("," + suites + ",").find(std::string(",") + s + ",") != std::string::npos;
+  auto want_explicit = [&](const char* s) {
+    return ("," + suites + ",").find(std::string(",") + s + ",") != std::string::npos;
   };
+  auto want = [&](const char* s) { return suites == "all" || want_explicit(s); };
   std::printf("gtoint_bench: %s | %s | pin=%d%s | %s\n", compiler_string().c_str(), cpu_brand().c_str(), pin,
               pin_ok ? " (ok)" : "", c.opt.quick ? "quick" : "full");
   const double t0 = now_s();
@@ -742,6 +1030,15 @@ int main(int argc, char** argv) {
     if (want("4c")) suite_4c(c);
     if (want("micro")) suite_micro(c);
     if (want("batch")) suite_batch(c);
+    if (want_explicit("mt")) {  // multi-threaded: never pinned, normal priority
+#ifdef _WIN32
+      DWORD_PTR pmask = 0, smask = 0;
+      if (GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask)) SetThreadAffinityMask(GetCurrentThread(), pmask);
+      SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+#endif
+      std::printf("[mt   ] multi-threaded suite: thread pinning released (pin applies to single-thread suites only)\n");
+      suite_mt(c);
+    }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "fatal: %s\n", e.what());
     return 3;

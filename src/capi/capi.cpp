@@ -101,6 +101,35 @@ gtoint::ExecOptions opts(int nthreads, double omega = 0.0) {
   return o;
 }
 
+gtoint::ExecOptions opts_ex(const gtoint_exec_options* o) {
+  gtoint::ExecOptions r;
+  if (!o) return r;
+  r.nthreads = o->nthreads;
+  r.omega = o->omega;
+  switch (o->screening) {
+    case GTOINT_SCREEN_OFF: r.screening = gtoint::Screening::off(); break;
+    case GTOINT_SCREEN_RIGOROUS: r.screening.mode = gtoint::Screening::Mode::Rigorous; break;
+    case GTOINT_SCREEN_ESTIMATE: r.screening.mode = gtoint::Screening::Mode::Estimate; break;
+    default: fail(GTOINT_ERR_INVALID_ARGUMENT, "invalid screening mode");
+  }
+  if (o->screening != GTOINT_SCREEN_OFF) r.screening.threshold = o->threshold;
+  return r;
+}
+
+std::vector<gtoint::ShellPair> pairs_of(const gtoint::Basis& orb, const int* pairs, int64_t npair) {
+  require(npair >= 0, "npair must be >= 0");
+  if (npair > 0) require(pairs != nullptr, "pairs is NULL");
+  std::vector<gtoint::ShellPair> v;
+  v.reserve(static_cast<std::size_t>(npair));
+  for (int64_t p = 0; p < npair; ++p) {
+    const int i = pairs[2 * p], j = pairs[2 * p + 1];
+    require(i >= 0 && j >= 0 && j <= i && static_cast<std::size_t>(i) < orb.nshell(),
+            "pair list entry needs 0 <= j <= i < nshell");
+    v.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
+  }
+  return v;
+}
+
 std::vector<gtoint::PointCharge> charges_of(int n, const double* q, const double* xyz) {
   require(n >= 0, "ncharge must be >= 0");
   if (n > 0) require(q && xyz, "charge / xyz array is NULL");
@@ -336,6 +365,134 @@ int gtoint_coulomb_4c(const gtoint_basis* orb, double omega, double* out, int64_
     check_capacity(out, nout, mul(n2, n2));
     gtoint::coulomb_4c(o, out, opts(nthreads, omega));
   });
+}
+
+// ---- screening options, packed / pair-list three-centre ------------------------------------------
+int gtoint_exec_options_init(gtoint_exec_options* opt) {
+  return guard([&] {
+    require(opt != nullptr, "opt is NULL");
+    const gtoint::ExecOptions d;
+    opt->nthreads = d.nthreads;
+    opt->omega = d.omega;
+    opt->screening = GTOINT_SCREEN_RIGOROUS;
+    opt->threshold = d.screening.threshold;
+  });
+}
+int gtoint_coulomb_2c_ex(const gtoint_basis* aux, const gtoint_exec_options* opt, double* out, int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& b = B(aux);
+    const gtoint::ExecOptions o = opts_ex(opt);
+    check_capacity(out, nout, mul(nb(b), nb(b)));
+    gtoint::coulomb_2c(b, out, o);
+  });
+}
+int gtoint_coulomb_3c_ex(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt, double* out,
+                         int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    const gtoint::ExecOptions op = opts_ex(opt);
+    check_capacity(out, nout, mul(mul(nb(o), nb(o)), nb(x)));
+    gtoint::coulomb_3c(o, x, out, op);
+  });
+}
+int gtoint_overlap_3c_ex(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt, double* out,
+                         int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    const gtoint::ExecOptions op = opts_ex(opt);
+    check_capacity(out, nout, mul(mul(nb(o), nb(o)), nb(x)));
+    gtoint::overlap_3c(o, x, out, op);
+  });
+}
+int gtoint_coulomb_4c_ex(const gtoint_basis* orb, const gtoint_exec_options* opt, double* out, int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb);
+    const gtoint::ExecOptions op = opts_ex(opt);
+    const std::size_t n2 = mul(nb(o), nb(o));
+    check_capacity(out, nout, mul(n2, n2));
+    gtoint::coulomb_4c(o, out, op);
+  });
+}
+int gtoint_coulomb_3c_packed(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                             double* out, int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    const gtoint::ExecOptions op = opts_ex(opt);
+    check_capacity(out, nout, mul(mul(nb(o), nb(o) + 1) / 2, nb(x)));
+    gtoint::coulomb_3c_packed(o, x, out, op);
+  });
+}
+int gtoint_overlap_3c_packed(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                             double* out, int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    const gtoint::ExecOptions op = opts_ex(opt);
+    check_capacity(out, nout, mul(mul(nb(o), nb(o) + 1) / 2, nb(x)));
+    gtoint::overlap_3c_packed(o, x, out, op);
+  });
+}
+static int significant_pairs_c(bool coulomb, const gtoint_basis* orb, const gtoint_basis* aux,
+                               const gtoint_exec_options* opt, int* pairs, int64_t capacity, int64_t* npair) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    require(npair != nullptr, "npair is NULL");
+    const gtoint::ExecOptions op = opts_ex(opt);
+    const std::vector<gtoint::ShellPair> v =
+        coulomb ? gtoint::coulomb_3c_significant_pairs(o, x, op) : gtoint::overlap_3c_significant_pairs(o, x, op);
+    *npair = static_cast<int64_t>(v.size());
+    if (!pairs) return;
+    if (capacity < 0 || static_cast<std::uint64_t>(capacity) < v.size())
+      fail(GTOINT_ERR_BUFFER_TOO_SMALL, "pair buffer too small: " + std::to_string(v.size()) + " pairs required");
+    for (std::size_t p = 0; p < v.size(); ++p) {
+      pairs[2 * p] = static_cast<int>(v[p].i);
+      pairs[2 * p + 1] = static_cast<int>(v[p].j);
+    }
+  });
+}
+int gtoint_coulomb_3c_significant_pairs(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                                        int* pairs, int64_t capacity, int64_t* npair) {
+  return significant_pairs_c(true, orb, aux, opt, pairs, capacity, npair);
+}
+int gtoint_overlap_3c_significant_pairs(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                                        int* pairs, int64_t capacity, int64_t* npair) {
+  return significant_pairs_c(false, orb, aux, opt, pairs, capacity, npair);
+}
+int gtoint_pair_blocks_size(const gtoint_basis* orb, const gtoint_basis* aux, const int* pairs, int64_t npair,
+                            int64_t* ndoubles) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    require(ndoubles != nullptr, "ndoubles is NULL");
+    const std::vector<gtoint::ShellPair> v = pairs_of(o, pairs, npair);
+    *ndoubles = static_cast<int64_t>(gtoint::pair_blocks_size(o, x, v));
+  });
+}
+static int pairs_c(bool coulomb, const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                   const int* pairs, int64_t npair, double* out, int64_t nout) {
+  return guard([&] {
+    const gtoint::Basis& o = B(orb, "orb");
+    const gtoint::Basis& x = B(aux, "aux");
+    const gtoint::ExecOptions op = opts_ex(opt);
+    const std::vector<gtoint::ShellPair> v = pairs_of(o, pairs, npair);
+    check_capacity(out, nout, gtoint::pair_blocks_size(o, x, v));
+    if (coulomb)
+      gtoint::coulomb_3c_pairs(o, x, v, out, op);
+    else
+      gtoint::overlap_3c_pairs(o, x, v, out, op);
+  });
+}
+int gtoint_coulomb_3c_pairs(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                            const int* pairs, int64_t npair, double* out, int64_t nout) {
+  return pairs_c(true, orb, aux, opt, pairs, npair, out, nout);
+}
+int gtoint_overlap_3c_pairs(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                            const int* pairs, int64_t npair, double* out, int64_t nout) {
+  return pairs_c(false, orb, aux, opt, pairs, npair, out, nout);
 }
 
 // ---- engine -------------------------------------------------------------------------------------

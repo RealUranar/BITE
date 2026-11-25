@@ -13,18 +13,28 @@
 //   coulomb_3c(orb, aux)   (mu nu|P)      [mu][nu][P]             nbf^2 * naux
 //   overlap_3c(orb, aux)   <mu nu P>      [mu][nu][P]             nbf^2 * naux
 //   coulomb_4c(orb)        (mu nu|lam sig)[mu][nu][lam][sig]      nbf^4
+//   coulomb_3c_packed, overlap_3c_packed [pair(mu>=nu)][P]       nbf(nbf+1)/2 * naux
+//   coulomb_3c_pairs, overlap_3c_pairs   blocks [mu][nu][P] of a shell-pair list (see below)
 //
 // `out` must point to at least that many doubles; it is completely overwritten. Operator
 // definitions, component order and the omega convention are those of gtoint/engine.hpp.
+// The Coulomb / three-centre drivers are SCREENED by default (ExecOptions::screening, rigorous
+// Schwarz, threshold 1e-14: every element differs from the unscreened value by less than 1e-14);
+// Screening::off() gives the unscreened tensors.
 //
 // Implementation notes (observable behaviour):
 //   * Permutational symmetry is exploited (only unique shell tuples are computed) and the symmetric
 //     partners are filled by copying, so symmetric outputs are EXACTLY symmetric (bit-identical
 //     mirror elements, also inside diagonal shell blocks).
 //   * Parallelisation: OpenMP `parallel` with num_threads taken from ExecOptions (the library never
-//     calls omp_set_num_threads), dynamic scheduling, largest shell tuples first, one scratch
-//     workspace per thread. Every output element is produced by exactly one kernel call that does
-//     not depend on the scheduling, so results are BIT-IDENTICAL for every thread count.
+//     calls omp_set_num_threads). Unique shell tuples are grouped into tasks of about equal
+//     estimated cost (bra pair x range of kets / auxiliary shells), handed out dynamically, largest
+//     first (balances hybrid P/E-core CPUs); one scratch workspace per thread; pair data and Schwarz
+//     factors are built once per call, in parallel. Every output element (including the zeros of
+//     screened blocks) is written exactly once, by one kernel call that does not depend on the
+//     scheduling, so results are BIT-IDENTICAL for every thread count.
+//   * The vector-returning overloads value-initialise their result serially; for very large tensors
+//     prefer the pointer API with a buffer the caller allocated (and touched) once.
 //   * Without OpenMP (GTOINT_OPENMP=OFF) the drivers run serially and ignore nthreads.
 //   * Bases combined in one call must have the same Angular, else std::invalid_argument is thrown.
 //   * Other exceptions: std::bad_alloc (the vector overloads; or workspace growth), and
@@ -33,6 +43,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -40,20 +52,66 @@
 
 namespace gtoint {
 
-/// Integral screening (reserved; NOT implemented yet). With `enabled == false` (the default) every
-/// driver is exact: all unique shell tuples are computed, nothing is skipped. Future versions will
-/// skip shell tuples whose Schwarz-type bound is below `threshold` (absolute, in the integral's
-/// natural unit); enabling it is then an explicit accuracy trade-off. Currently ignored.
+/// Integral screening of the Coulomb and three-centre drivers.
+///
+/// WHAT IS SKIPPED. A shell block (all integrals of one shell tuple) is skipped -- written as exact
+/// zeros in every output layout -- only if an upper bound of |integral| for every element of the block
+/// is below `threshold` (absolute, in the integral's natural unit). Blocks that are computed are
+/// bit-identical to the unscreened ones (same kernel call); screening never changes a computed value.
+///   coulomb_4c      |(mu nu|la si)| <= Q_ab Q_cd        Schwarz, rigorous (every operator)
+///   coulomb_3c*     |(mu nu|P)|     <= Q_ab Q_P         Schwarz, rigorous (every operator)
+///   coulomb_2c      |(P|Q)|         <= Q_P Q_Q          Schwarz, rigorous (every operator)
+///   overlap_3c*     |<mu nu P>|     <= Gaussian-envelope product bound, rigorous
+///   one-electron drivers: never screened (cheap, dense)
+/// with Q_ab = sqrt(max (mu nu|mu nu) over the block) computed for the operator of the call
+/// (1/r, erf or erfc: all positive definite); for coulomb_3c* a rigorous Gaussian-envelope upper
+/// bound of Q_ab replaces the exact value wherever it already decides (saves most diagonal blocks).
+/// Rigorous mode therefore GUARANTEES
+///     |screened - unscreened| < threshold   for every element
+/// (up to the rounding of the bound itself, ~1e-16 relative). With the default threshold 1e-14 the
+/// screened tensors are indistinguishable from the unscreened ones at the kernels' own accuracy.
+///
+/// Mode::Estimate additionally applies a NON-rigorous distance-dependent estimate to coulomb_3c*
+/// (SQV_l-type: bra envelope charge times the 2^l-pole far field of P beyond the extents of both
+/// distributions; for erfc the short-range potential of a well-separated P is taken as zero). It
+/// skips more blocks for long molecules and, above all, for erfc. Its error is not guaranteed; the
+/// extents are chosen so that the neglected tails are at the threshold scale. Measured maximum error
+/// (tests/unit/test_screening.cpp: water dimer 10 A apart, decane, benzene / def2-SVP + jkfit; 1/r,
+/// erf, erfc with |omega| = 0.3; thresholds 1e-14, 1e-10, 1e-8): <= 1.0 * threshold; the test enforces
+/// 10 * threshold, the documented limit. Bases with very diffuse auxiliary functions or cartesian
+/// high-l auxiliaries (lower multipoles, estimated only) are where it is least tight. The gain over
+/// Rigorous is small for 1/r and erf (the 1/R^{l+1} far field of (ab|P) is rarely below 1e-14) and
+/// largest for erfc with large |omega|. Other drivers treat Estimate like Rigorous.
+///
+/// Screening::off() (or enabled = false, or threshold <= 0) computes every unique shell tuple:
+/// bit-exact unscreened reference.
 struct Screening {
-  bool enabled = false;
-  double threshold = 1e-12;
+  enum class Mode : std::uint8_t { Rigorous, Estimate };
+  bool enabled = true;
+  double threshold = 1e-14;
+  Mode mode = Mode::Rigorous;
+
+  static Screening off() noexcept {
+    Screening s;
+    s.enabled = false;
+    return s;
+  }
 };
 
 struct ExecOptions {
   int nthreads = 0;       ///< threads of the OpenMP team; <= 0: the OpenMP default (omp_get_max_threads)
   double omega = 0.0;     ///< range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r
-  Screening screening{};  ///< reserved, see Screening
+  Screening screening{};  ///< see Screening (default: rigorous Schwarz, threshold 1e-14)
 };
+
+/// An orbital shell pair (shell indices, i >= j).
+struct ShellPair {
+  std::uint32_t i, j;
+};
+
+/// Index of the basis-function pair (mu, nu), mu >= nu, in the packed layouts:
+///     pair(mu, nu) = mu (mu + 1) / 2 + nu,   npair = nbf (nbf + 1) / 2.
+constexpr std::size_t packed_pair_index(std::size_t mu, std::size_t nu) noexcept { return mu * (mu + 1) / 2 + nu; }
 
 // ---- one-electron ------------------------------------------------------------------------------
 void overlap(const Basis& basis, double* out, const ExecOptions& opt = {});
@@ -72,7 +130,33 @@ void coulomb_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptio
 void overlap_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
 void coulomb_4c(const Basis& orb, double* out, const ExecOptions& opt = {});
 
+// ---- three-centre tensors for larger systems ------------------------------------------------------
+/// Packed (mu nu|P) / <mu nu P> over mu >= nu only: out[packed_pair_index(mu, nu)][P],
+/// nbf_orb (nbf_orb + 1) / 2 * nbf_aux doubles. Same values as the dense drivers.
+void coulomb_3c_packed(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
+void overlap_3c_packed(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
+
+/// Orbital shell pairs (i >= j, sorted by i then j) that have at least one auxiliary block surviving
+/// opt.screening (Rigorous: Q_ab max_P Q_P >= threshold). Screening off: all pairs.
+std::vector<ShellPair> coulomb_3c_significant_pairs(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<ShellPair> overlap_3c_significant_pairs(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+/// Doubles needed by the *_pairs drivers: sum over the list of nfunc(i) nfunc(j) nbf_aux.
+std::size_t pair_blocks_size(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs);
+/// Sparse (pair-list) layout: for every listed shell pair (any order, j <= i required) one block
+/// [mu in i][nu in j][P] (nfunc(i) * nfunc(j) * nbf_aux doubles), blocks one after another in list
+/// order. Screened auxiliary blocks are exact zeros. Diagonal pairs (i == i) hold the full symmetric block.
+void coulomb_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs, double* out,
+                      const ExecOptions& opt = {});
+void overlap_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs, double* out,
+                      const ExecOptions& opt = {});
+
 // ---- convenience overloads returning the tensor ---------------------------------------------------
+std::vector<double> coulomb_3c_packed(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> overlap_3c_packed(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> coulomb_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs,
+                                     const ExecOptions& opt = {});
+std::vector<double> overlap_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs,
+                                     const ExecOptions& opt = {});
 std::vector<double> overlap(const Basis& basis, const ExecOptions& opt = {});
 std::vector<double> overlap(const Basis& bra, const Basis& ket, const ExecOptions& opt = {});
 std::vector<double> kinetic(const Basis& basis, const ExecOptions& opt = {});
