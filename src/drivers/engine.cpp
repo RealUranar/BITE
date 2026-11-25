@@ -15,6 +15,36 @@ struct Engine::Impl {
   kernel::Workspace ws;
   std::vector<double> buf;
 
+  // ---- (ab|c): shell-pair data of the last (a, b), reused while consecutive calls share the pair
+  // (the usual loop over auxiliary shells). The key is a copy of everything the pair data depends
+  // on, compared by value, so a caller may reuse or modify its buffers freely between calls.
+  kernel::Workspace pair_ws;
+  kernel::ShellPairData pair{};
+  bool pair_valid = false;
+  std::vector<double> pair_key;
+  std::vector<double> key_tmp;
+
+  static void append_key(std::vector<double>& k, const ShellView& s) {
+    k.push_back(static_cast<double>(s.l));
+    k.push_back(static_cast<double>(s.nprim));
+    k.push_back(static_cast<double>(s.ncontr));
+    k.insert(k.end(), s.center, s.center + 3);
+    k.insert(k.end(), s.exps, s.exps + s.nprim);
+    k.insert(k.end(), s.coefs, s.coefs + static_cast<std::size_t>(s.nprim) * static_cast<std::size_t>(s.ncontr));
+  }
+  const kernel::ShellPairData& pair_data(const ShellView& a, const ShellView& b) {
+    key_tmp.clear();
+    append_key(key_tmp, a);
+    append_key(key_tmp, b);
+    if (pair_valid && key_tmp == pair_key) return pair;
+    pair_valid = false;
+    pair_ws.release(kernel::Workspace::Mark{});
+    pair = kernel::make_shell_pair_data(a, b, ang, pair_ws);
+    pair_key.swap(key_tmp);
+    pair_valid = true;
+    return pair;
+  }
+
   static void check(const ShellView& s, const char* name) {
     if (s.l < 0 || s.l > max_angular_momentum)
       throw std::invalid_argument(std::string("gtoint::Engine: shell ") + name + ": l = " + std::to_string(s.l) +
@@ -80,7 +110,10 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   Impl::check(a, "a");
   Impl::check(b, "b");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
-  kernel::coulomb_2c(a, b, omega, impl_->ang, impl_->ws, out.data());
+  kernel::Workspace::Scope scope(impl_->ws);
+  const kernel::ShellPairData da = kernel::make_one_centre_data(a, impl_->ang, impl_->ws);
+  const kernel::ShellPairData db = kernel::make_one_centre_data(b, impl_->ang, impl_->ws);
+  kernel::coulomb_2c(da, db, omega, impl_->ws, out.data());
   return out;
 }
 
@@ -90,7 +123,14 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   Impl::check(b, "b");
   Impl::check(c, "c");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b) * impl_->d(c));
-  kernel::coulomb_3c(a, b, c, omega, impl_->ang, impl_->ws, out.data());
+  if (a.l == 0 && b.l == 0 && c.l == 0 && a.ncontr == 1 && b.ncontr == 1 && c.ncontr == 1 && omega == 0.0) {
+    // segmented (ss|s): the ShellView kernel's direct path (no pair data) is the cheapest, and the
+    // Engine stays bit-identical to the kernel call
+    kernel::coulomb_3c(a, b, c, omega, impl_->ang, impl_->ws, out.data());
+    return out;
+  }
+  const kernel::ShellPairData& ab = impl_->pair_data(a, b);
+  kernel::coulomb_3c(ab, c, omega, impl_->ws, out.data());
   return out;
 }
 

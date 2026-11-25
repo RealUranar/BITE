@@ -30,6 +30,7 @@
 #include <span>
 
 #include "gtoint/basis.hpp"
+#include "integrals/pair_data.hpp"
 #include "integrals/workspace.hpp"
 
 namespace gtoint::kernel {
@@ -68,6 +69,18 @@ void overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c, Angu
 /// (ab|cd) four-centre Coulomb                         out[a][b][c][d]
 void coulomb_4c(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, double omega,
                 Angular ang, Workspace& ws, double* out);
+
+// ---- pair-reusing Coulomb entry points (integrals/pair_data.hpp, coulomb_2c3c.cpp) -----------
+// Same results and output layout as the ShellView kernels above; Angular comes from the pair data
+// (all arguments must have been built for the same Angular). The pair / one-centre data are built
+// once (make_shell_pair_data / make_one_centre_data) and reused across many calls.
+
+/// (ab|c) for a prebuilt two-centre pair (a,b)            out[a][b][c]
+void coulomb_3c(const ShellPairData& ab, const ShellView& c, double omega, Workspace& ws, double* out);
+/// (ab|c) for a prebuilt pair and a prebuilt one-centre auxiliary shell   out[a][b][c]
+void coulomb_3c(const ShellPairData& ab, const ShellPairData& c, double omega, Workspace& ws, double* out);
+/// (a|b) for two prebuilt one-centre shells               out[a][b]
+void coulomb_2c(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out);
 
 /// Number of multipole components of a given order: (order+1)(order+2)/2.
 constexpr int multipole_ncomp(int order) noexcept { return (order + 1) * (order + 2) / 2; }

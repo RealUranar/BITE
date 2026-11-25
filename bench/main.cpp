@@ -1,5 +1,5 @@
 // gtoint_bench: gtoint shell-block kernels vs libcint (with optimizer), same tuples, spherical.
-//   gtoint_bench --suite <1e|2c|3c|4c|micro|all[,..]> --json <file> [--pin <cpu>] [--quick]
+//   gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all[,..]> --json <file> [--pin <cpu>] [--quick]
 //                [--filter <substring>] [--min-time <s>] [--sample-limit <s>]
 #include <array>
 #include <cstdio>
@@ -23,6 +23,10 @@
 #include "gtoint/basis_io.hpp"
 #include "harness.hpp"
 #include "integrals/kernels.hpp"
+#include "math/boys.hpp"
+#include "math/boys_simd.hpp"
+#include "md/hermite.hpp"
+#include "md/hermite_batch.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -211,12 +215,15 @@ void suite_2c(Ctx& c) {
     const Sys sys = make_sys({&aux});
     const int n = static_cast<int>(aux.nshell());
     const auto tuples = pair_tuples(sys, 0, n, 0, n, false);
-    kernel::Workspace ws;
+    kernel::Workspace ws, ws_shell;
+    // per-shell one-centre data, built once (the analogue of libcint's optimizer; drivers do the same)
+    std::vector<kernel::ShellPairData> one;
+    for (const ShellView& s : sys.v) one.push_back(kernel::make_one_centre_data(s, kSph, ws_shell));
     LcCtx lc(env);
     lc.make_opt(int2c2e_optimizer);
     c.run("2c", std::string(cs.mol) + "/" + cs.aux + " (P|Q)", tuples,
           [&](const Tup& t, double* o) {
-            kernel::coulomb_2c(sys.v[static_cast<std::size_t>(t.s[0])], sys.v[static_cast<std::size_t>(t.s[1])], 0.0, kSph, ws, o);
+            kernel::coulomb_2c(one[static_cast<std::size_t>(t.s[0])], one[static_cast<std::size_t>(t.s[1])], 0.0, ws, o);
           },
           [&](const Tup& t, double* o, double* ca) { return lc.call(int2c2e_sph, t, o, ca); });
   }
@@ -255,9 +262,27 @@ void suite_3c(Ctx& c) {
     if (cs.is3c1e)
       c.run("3c", nm, tuples, [&](const Tup& t, double* o) { kernel::overlap_3c(V(t.s[0]), V(t.s[1]), V(t.s[2]), kSph, ws, o); },
             [&](const Tup& t, double* o, double* ca) { return lc.call(f, t, o, ca); });
-    else
-      c.run("3c", nm, tuples, [&](const Tup& t, double* o) { kernel::coulomb_3c(V(t.s[0]), V(t.s[1]), V(t.s[2]), 0.0, kSph, ws, o); },
+    else {
+      // auxiliary one-centre data built once (like libcint's optimizer); the (a,b) pair data is built
+      // inside the timed loop whenever the pair changes (tuples are ordered pair-major) and reused
+      // for all auxiliary shells of that pair, as the drivers do.
+      kernel::Workspace ws_aux, ws_pair;
+      std::vector<kernel::ShellPairData> aux1;
+      for (int p = 0; p < na; ++p) aux1.push_back(kernel::make_one_centre_data(V(no + p), kSph, ws_aux));
+      int cur_a = -1, cur_b = -1;
+      kernel::ShellPairData pd;
+      c.run("3c", nm, tuples,
+            [&](const Tup& t, double* o) {
+              if (t.s[0] != cur_a || t.s[1] != cur_b) {
+                ws_pair.release(kernel::Workspace::Mark{});
+                pd = kernel::make_shell_pair_data(V(t.s[0]), V(t.s[1]), kSph, ws_pair);
+                cur_a = t.s[0];
+                cur_b = t.s[1];
+              }
+              kernel::coulomb_3c(pd, aux1[static_cast<std::size_t>(t.s[2] - no)], 0.0, ws, o);
+            },
             [&](const Tup& t, double* o, double* ca) { return lc.call(f, t, o, ca); });
+    }
   }
 }
 
@@ -345,6 +370,160 @@ void suite_micro(Ctx& c) {
             [&](const Tup& t, double* o) { kernel::coulomb_3c(V(t.s[0]), V(t.s[1]), V(t.s[2]), 0.0, kSph, ws, o); },
             [&](const Tup& t, double* o, double* ca) { return lc.call(int3c2e_sph, t, o, ca); }, true, ls[2] >= 6 ? 1e-5 : 1e-8);
     }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// suite "batch": SIMD batch building blocks (Boys, Hermite R) and the batched nuclear attraction.
+// "gt" = new batched/SIMD code, "lc" = libcint where it has an equivalent, otherwise the scalar
+// gtoint routine it replaces (ratio < 1: the batched code is faster).
+// ---------------------------------------------------------------------------------------------
+
+/// The scalar nuclear-attraction kernel as it was before batching (one hermite_r per charge).
+void nuclear_scalar_prev(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, kernel::Workspace& ws,
+                         double* out) {
+  auto z = [](int n) { return static_cast<std::size_t>(n); };
+  kernel::Workspace::Scope scope(ws);
+  const int la = a.l, lb = b.l, L = la + lb;
+  const std::size_t contr_size = z(kernel::cart_block_dim(a)) * z(kernel::cart_block_dim(b));
+  double* contr = ws.alloc(contr_size);
+  std::memset(contr, 0, contr_size * sizeof(double));
+  const int nh = md::nherm(L);
+  double* prim = ws.alloc(z(ncart(la)) * z(ncart(lb)));
+  const std::size_t esz = md::e_size(la, lb);
+  double* E = ws.alloc(3 * esz);
+  double* R = ws.alloc(z(nh));
+  double* Rsum = ws.alloc(z(nh));
+  double* scratch = ws.alloc(z(nh));
+  for (int ia = 0; ia < a.nprim; ++ia)
+    for (int ib = 0; ib < b.nprim; ++ib) {
+      const double ea = a.exps[ia], eb = b.exps[ib], p = ea + eb;
+      md::hermite_e_3d(la, lb, ea, eb, a.center, b.center, E);
+      if (E[0] * E[esz] * E[2 * esz] == 0.0) continue;
+      double P[3];
+      for (int d = 0; d < 3; ++d) P[d] = (ea * a.center[d] + eb * b.center[d]) / p;
+      std::memset(Rsum, 0, z(nh) * sizeof(double));
+      for (const PointCharge& c : q) {
+        if (c.charge == 0.0) continue;
+        const double PC[3] = {P[0] - c.position[0], P[1] - c.position[1], P[2] - c.position[2]};
+        md::hermite_r(L, p, PC, 0.0, R, scratch);
+        for (int h = 0; h < nh; ++h) Rsum[h] += -c.charge * R[h];
+      }
+      md::hermite_contract_e3_r(la, lb, E, Rsum, prim);
+      const kernel::ContractionIndex idx[2] = {kernel::contraction_index(a, ia), kernel::contraction_index(b, ib)};
+      kernel::accumulate_primitive(1, idx, 2.0 * md::pi / p, prim, contr);
+    }
+  const ShellView* sh[2] = {&a, &b};
+  kernel::finish_block(1, sh, kSph, contr, out, ws);
+}
+
+void suite_batch(Ctx& c) {
+  std::mt19937_64 rng(8080);
+  const std::string sw = " [W=" + std::to_string(math::boys_simd_width()) + "]";
+  // ---- Boys: blocks of 256 T in [0, 50] (as tests/unit/test_boys.cpp), SoA output [m][256] ----
+  {
+    constexpr int kBlk = 256, kNblk = 64;
+    std::uniform_real_distribution<double> u(0.0, 50.0);
+    std::vector<double> T(static_cast<std::size_t>(kBlk) * kNblk);
+    for (double& t : T) t = u(rng);
+    for (int mmax : {0, 4, 8, 16, 24}) {
+      std::vector<Tup> tuples;
+      for (int k = 0; k < kNblk; ++k) tuples.push_back(Tup{{k, 0, 0, 0}, (mmax + 1) * kBlk, 1});
+      auto Tb = [&](const Tup& t) { return T.data() + static_cast<std::size_t>(t.s[0]) * kBlk; };
+      c.run("batch", "Boys mmax=" + std::to_string(mmax) + " x256 SIMD vs scalar" + sw, tuples,
+            [&](const Tup& t, double* o) { math::boys_batch_simd(mmax, Tb(t), kBlk, o); },
+            [&](const Tup& t, double* o, double*) -> long {
+              if (!o) return 0;
+              math::boys_batch(mmax, Tb(t), kBlk, o);
+              return 1;
+            });
+    }
+  }
+  // ---- Hermite R: blocks of 64 (alpha, PC) pairs, R[h][64] -------------------------------------
+  {
+    constexpr int kBlk = 64, kNblk = 16;
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    const std::size_t np = static_cast<std::size_t>(kBlk) * kNblk;
+    std::vector<double> al(np), x(np), y(np), zz(np);
+    for (std::size_t i = 0; i < np; ++i) {
+      al[i] = std::pow(10.0, -1.0 + 3.0 * u(rng));
+      x[i] = 4.0 * u(rng) - 2.0;
+      y[i] = 4.0 * u(rng) - 2.0;
+      zz[i] = 4.0 * u(rng) - 2.0;
+    }
+    for (int L : {0, 4, 8, 12, 20}) {
+      const int nh = md::nherm(L);
+      std::vector<Tup> tuples;
+      for (int k = 0; k < kNblk; ++k) tuples.push_back(Tup{{k, 0, 0, 0}, nh * kBlk, 1});
+      std::vector<double> scratch(md::hermite_r_batch_scratch_size(L)), R(static_cast<std::size_t>(nh)), sc(R.size());
+      c.run("batch", "Hermite R L=" + std::to_string(L) + " x64 batch vs scalar loop" + sw, tuples,
+            [&](const Tup& t, double* o) {
+              const std::size_t i0 = static_cast<std::size_t>(t.s[0]) * kBlk;
+              md::hermite_r_batch(L, kBlk, al.data() + i0, x.data() + i0, y.data() + i0, zz.data() + i0, 0.0, o, kBlk,
+                                  scratch.data());
+            },
+            [&](const Tup& t, double* o, double*) -> long {
+              if (!o) return 0;
+              const std::size_t i0 = static_cast<std::size_t>(t.s[0]) * kBlk;
+              for (int i = 0; i < kBlk; ++i) {
+                const std::size_t k = i0 + static_cast<std::size_t>(i);
+                const double PC[3] = {x[k], y[k], zz[k]};
+                md::hermite_r(L, al[k], PC, 0.0, R.data(), sc.data());
+                for (int h = 0; h < nh; ++h) o[h * kBlk + i] = R[static_cast<std::size_t>(h)];
+              }
+              return 1;
+            });
+    }
+  }
+  // ---- nuclear attraction, benzene / def2-TZVP --------------------------------------------------
+  const auto atoms = testing::benzene();
+  const Basis orb = load_basis(atoms, "def2-tzvp");
+  const ref::CintEnv env({&orb});
+  const Sys sys = make_sys({&orb});
+  const int n = static_cast<int>(orb.nshell());
+  const auto tuples = pair_tuples(sys, 0, n, 0, n, false);
+  kernel::Workspace ws, ws2;
+  auto V = [&](int i) -> const ShellView& { return sys.v[static_cast<std::size_t>(i)]; };
+  std::vector<PointCharge> nuc;
+  for (const Atom& a : atoms) nuc.push_back(PointCharge{static_cast<double>(a.Z), a.position});
+  {
+    LcCtx lc(env);
+    lc.add_nuclei(atoms);
+    lc.make_opt(int1e_nuc_optimizer);
+    c.run("batch", "benzene/def2-TZVP nuclear 12 nuclei vs libcint", tuples,
+          [&](const Tup& t, double* o) { kernel::nuclear(V(t.s[0]), V(t.s[1]), nuc, kSph, ws, o); },
+          [&](const Tup& t, double* o, double* ca) { return lc.call(int1e_nuc_sph, t, o, ca); });
+  }
+  c.run("batch", "benzene/def2-TZVP nuclear 12 nuclei vs previous scalar", tuples,
+        [&](const Tup& t, double* o) { kernel::nuclear(V(t.s[0]), V(t.s[1]), nuc, kSph, ws, o); },
+        [&](const Tup& t, double* o, double*) -> long {
+          if (!o) return 0;
+          nuclear_scalar_prev(V(t.s[0]), V(t.s[1]), nuc, ws2, o);
+          return 1;
+        });
+  {
+    // 2000 random point charges (QM/MM-like): box of +-20 bohr around the molecule, none closer
+    // than 3 bohr to a nucleus, charges in [-1, 1]. Lower triangle of shell pairs.
+    std::uniform_real_distribution<double> ub(-20.0, 20.0), uq(-1.0, 1.0);
+    std::vector<PointCharge> mm;
+    while (mm.size() < 2000) {
+      const std::array<double, 3> r{ub(rng), ub(rng), ub(rng)};
+      bool ok = true;
+      for (const Atom& a : atoms) {
+        const double d2 = (r[0] - a.position[0]) * (r[0] - a.position[0]) + (r[1] - a.position[1]) * (r[1] - a.position[1]) +
+                          (r[2] - a.position[2]) * (r[2] - a.position[2]);
+        if (d2 < 9.0) ok = false;
+      }
+      if (ok) mm.push_back(PointCharge{uq(rng), r});
+    }
+    const auto lower = pair_tuples(sys, 0, n, 0, n, true);
+    c.run("batch", "benzene/def2-TZVP 2000 point charges vs previous scalar (a>=b)", lower,
+          [&](const Tup& t, double* o) { kernel::nuclear(V(t.s[0]), V(t.s[1]), mm, kSph, ws, o); },
+          [&](const Tup& t, double* o, double*) -> long {
+            if (!o) return 0;
+            nuclear_scalar_prev(V(t.s[0]), V(t.s[1]), mm, ws2, o);
+            return 1;
+          });
   }
 }
 
@@ -475,7 +654,7 @@ int main(int argc, char** argv) {
     else if (a == "--sample-limit") c.opt.sample_limit = std::atof(next().c_str());
     else {
       std::fprintf(stderr,
-                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|all[,..]> --json <file> [--pin <cpu>] [--quick] "
+                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all[,..]> --json <file> [--pin <cpu>] [--quick] "
                    "[--filter s] [--min-time s] [--sample-limit s]\n");
       return 2;
     }
@@ -501,6 +680,7 @@ int main(int argc, char** argv) {
     if (want("3c")) suite_3c(c);
     if (want("4c")) suite_4c(c);
     if (want("micro")) suite_micro(c);
+    if (want("batch")) suite_batch(c);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "fatal: %s\n", e.what());
     return 3;

@@ -1,250 +1,539 @@
-// Two-centre (a|b) and three-centre (ab|c) Coulomb kernels (McMurchie-Davidson, see md/hermite.hpp).
+// Two-centre (a|b) and three-centre (ab|c) Coulomb kernels (McMurchie-Davidson with shell-pair data
+// and solid-harmonic Hermite kets; see integrals/pair_data.hpp and md/hermite_box.hpp).
 //
-// Formulas (prefactors exact; Eab = 3-D Hermite expansion of the bra pair, Ec = one-centre
-// expansion of a single shell, R = Hermite Coulomb integrals incl. range separation):
+// Formulas (exact prefactors; alpha = p q / (p + q); ket sign (-1)^{|h'|}):
+//   (ab|c) = sum_{k in ab, k' in c} 2 pi^(5/2) / (p q sqrt(p+q))
+//              sum_{h, h'} E_ab[k][h][row] (-1)^{|h'|} E_c[k'][h'][f] R_{h+h'}(alpha, P_k - C)
+// The one-centre ket is written in degree groups (pair_data.hpp):
+//   E_c[k'][h'][f] = sum_j wj[j][kc][k'] Int_j[f][h'],  |h'| = lc - 2j,  (-1)^{|h'|} = (-1)^lc,
+// with exponent-independent Int_j (spherical: j = 0 only, Int_0 = cart->sph matrix). As all ket
+// primitives share the distance vector P_k - C and the R recursion is linear in its seeds, the ket
+// primitives are contracted IN THE SEEDS:
+//   seeds_j[kc][n] = sum_k' wj[j][kc][k'] * pref(k,k') * s_n(alpha_kk', |P_k - C|^2)
+//   R_j = R recursion of seeds_j (once per bra primitive pair k and degree group j / ket contraction)
+// then W[kc,f][k,h] = sum_j sum_{h'} Int_j[f][h'] R_j[h + h'] and finally ONE dense product over all
+// bra primitive pairs and Hermite components:
+//   out[row][kc,f] = sum_{k,h} E_ab[k][h][row] W[kc,f][k,h]
+// (bra coefficients and bra cart->sph are already folded into E_ab: no later transformation).
 //
-//   (ab|c) = 2 pi^(5/2) / (p q sqrt(p+q)) sum_{tuv} Eab_{tuv} sum_{t'u'v'} (-1)^(t'+u'+v') Ec_{t'u'v'}
-//                                                       R_{t+t',u+u',v+v'}(alpha, P - C)
-//            p = a + b, P = (aA + bB)/p, q = c, alpha = p q/(p + q).
-//   (a|b)  = the same with the bra replaced by the one-centre expansion of a (p = a, P = A) and
-//            the ket by that of b (q = b, Q = B).
+// (a|b): both sides one-centre; the distance A - B is common to ALL primitive pairs, so every
+// primitive pair only adds its Boys values to the seeds of each (degree group, contraction) combination;
+// one recursion per combination and a two-sided Int_a / Int_b contraction finish the block.
 //
-// One-centre expansions are sparse: E_t^{i0} (b = 0) vanishes unless t <= i and t = i (mod 2), so
-// for a ket component of angular momentum l every non-zero term has t'+u'+v' = l (mod 2) and the
-// ket sign is the constant (-1)^l of the shell. It is folded into the class prefactor.
-//
-// Algorithm per bra primitive (pair):
-//   1. Bra Hermite expansion (pair: hermite_e_3d(la, lb, ...); 2c: one-centre, lb = 0).
-//   2. For every ket primitive: R(alpha, P - C) up to L = Lbra + lc, then the ket-contracted
-//        W[cc][tuv] = sum_{t'u'v'} Ec[cc; t'u'v'] R[t+t', u+u', v+v']      (t+u+v <= Lbra)
-//      (sparse in t'u'v'), and accumulate  Wsum[kc][cc][tuv] += pref * coef_c[kc][prim] * W.
-//      Ket expansions are computed once per kernel call, not per bra primitive.
-//   3. After the ket loop, ONE bra contraction per bra primitive pair:
-//        prim[ca][cb][kc][cc] = sum_{tuv} Ex[ia,ib,t] Ey[ja,jb,u] Ez[ka,kb,v] Wsum[kc][cc][tuv]
-//      followed by the bra general-contraction accumulation. The expensive Hermite -> cartesian
-//      step therefore runs nprim_a*nprim_b*ncontr_c times instead of nprim_a*nprim_b*nprim_c.
-//
-// Hermite triples are stored here in a "box" layout (t outer, u, v inner and contiguous) rather
-// than the tetrahedral herm_index order, so the innermost loops are unit-stride; R is permuted
-// into that layout after hermite_r.
+// Fast paths: all-s segmented classes ((ss|s), (s|s), omega = 0) are evaluated directly from F_0; the
+// ShellView (ss|s) entry does not even build pair data (single-use calls). s kets skip the gather.
+// Note: hot loops keep bounds in locals and use __restrict, because clang-cl compiles with
+// -fno-strict-aliasing (any double store may otherwise alias int tables and loop bounds).
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <vector>
 
 #include "integrals/kernels.hpp"
+#include "integrals/pair_data.hpp"
 #include "math/boys.hpp"
 #include "md/hermite.hpp"
+#include "md/hermite_box.hpp"
 
 namespace gtoint::kernel {
 
 namespace {
 
-constexpr int kMaxL = 10;
-constexpr int kMaxLtot = 3 * kMaxL;  // largest total L reachable by (ab|c) with l <= 10
-static_assert(kMaxLtot <= math::boys_max_m);
+constexpr double kTwoPi52 = 34.986836655249725693;  // 2 pi^(5/2)
+static_assert(30 <= md::box_max_L);
 
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
-void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL)
-    throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+// ---- small SIMD wrapper (4 doubles); scalar fallback for compilers without vector extensions ----
+#if defined(__clang__) || defined(__GNUC__)
+typedef double v4d __attribute__((vector_size(32)));
+inline v4d v4_load(const double* p) noexcept {
+  v4d r;
+  std::memcpy(&r, p, sizeof r);
+  return r;
+}
+inline void v4_store(double* p, v4d v) noexcept { std::memcpy(p, &v, sizeof v); }
+inline v4d v4_set1(double x) noexcept { return v4d{x, x, x, x}; }
+inline v4d v4_fma(v4d a, v4d b, v4d c) noexcept {
+#if defined(__clang__) && defined(__has_builtin)
+#if __has_builtin(__builtin_elementwise_fma) && (defined(__FMA__) || defined(__aarch64__))
+  return __builtin_elementwise_fma(a, b, c);
+#else
+  return a * b + c;
+#endif
+#else
+  return a * b + c;
+#endif
+}
+inline v4d v4_zero() noexcept { return v4d{0.0, 0.0, 0.0, 0.0}; }
+#else
+struct v4d {
+  double v[4];
+};
+inline v4d v4_load(const double* p) noexcept { return v4d{{p[0], p[1], p[2], p[3]}}; }
+inline void v4_store(double* p, v4d x) noexcept { std::memcpy(p, x.v, sizeof x.v); }
+inline v4d v4_set1(double x) noexcept { return v4d{{x, x, x, x}}; }
+inline v4d v4_fma(v4d a, v4d b, v4d c) noexcept {
+  return v4d{{a.v[0] * b.v[0] + c.v[0], a.v[1] * b.v[1] + c.v[1], a.v[2] * b.v[2] + c.v[2], a.v[3] * b.v[3] + c.v[3]}};
+}
+inline v4d v4_zero() noexcept { return v4d{{0.0, 0.0, 0.0, 0.0}}; }
+#endif
+
+// X[c][r0 .. r0+4*RW) = sum_k W[c][k] E[k][r0 ..], c < CW   (X OVERWRITTEN)
+template <int CW, int RW>
+inline void gemm_block(int ktot, const double* __restrict W, std::size_t wst, const double* __restrict E,
+                       std::size_t est, double* __restrict X, std::size_t xst) noexcept {
+  v4d acc[CW][RW];
+  for (int c = 0; c < CW; ++c)
+    for (int r = 0; r < RW; ++r) acc[c][r] = v4_zero();
+  for (int k = 0; k < ktot; ++k) {
+    v4d e[RW];
+    for (int r = 0; r < RW; ++r) e[r] = v4_load(E + sz(k) * est + 4 * sz(r));
+    for (int c = 0; c < CW; ++c) {
+      const v4d w = v4_set1(W[sz(c) * wst + sz(k)]);
+      for (int r = 0; r < RW; ++r) acc[c][r] = v4_fma(w, e[r], acc[c][r]);
+    }
+  }
+  for (int c = 0; c < CW; ++c)
+    for (int r = 0; r < RW; ++r) v4_store(X + sz(c) * xst + 4 * sz(r), acc[c][r]);
 }
 
-// Box layout of Hermite triples t+u+v <= L: index = off[t][u] + v (v contiguous); nherm(L) entries.
-struct BoxLayout {
-  int L = 0;
-  int off[kMaxLtot + 1][kMaxLtot + 1];
-  explicit BoxLayout(int Lmax) noexcept : L(Lmax) {
-    int n = 0;
-    for (int t = 0; t <= L; ++t)
-      for (int u = 0; u <= L - t; ++u) {
-        off[t][u] = n;
-        n += L - t - u + 1;
-      }
+template <int CW>
+inline void gemm_cols(int ktot, const double* W, std::size_t wst, const double* E, int nrp, double* X) noexcept {
+  int r0 = 0;
+  for (; r0 + 8 <= nrp; r0 += 8) gemm_block<CW, 2>(ktot, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
+  if (r0 < nrp) gemm_block<CW, 1>(ktot, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
+}
+
+// XT[col][0..nrp) = sum_k W[col][k] E[k][0..nrp), col < ncol, k < ktot (W row stride wst).
+void gemm_wt_e(int ncol, int ktot, const double* W, std::size_t wst, const double* E, int nrp, double* XT) noexcept {
+  int c0 = 0;
+  for (; c0 + 4 <= ncol; c0 += 4) gemm_cols<4>(ktot, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp));
+  switch (ncol - c0) {
+    case 3: gemm_cols<3>(ktot, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
+    case 2: gemm_cols<2>(ktot, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
+    case 1: gemm_cols<1>(ktot, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
+    default: break;
   }
+}
+
+// ---- gather plans for the ket step ---------------------------------------------------------
+// For a bra Hermite range box(Lb) and a ket (lc, ang): for every degree group g of ket_table(lc,
+// ang) (all j, in table order) and every bra index h = (t,u,v) in box(Lb):
+//     idx[g*nhb + h] = box_index(Lj, t + hx_g, u + hy_g, v + hz_g),   Lj = Lb + lc - 2 j(g)
+// so that W[f][h] += val * R_j[idx[g*nhb + h]] is a plain indexed loop. Built lazily per
+// (ang, lc, Lb), cached for the process lifetime (lock-free lookup).
+struct GatherPlan {
+  int nhb = 0;
+  int ngroups = 0;
+  std::vector<int> idx;
+  std::vector<int> group_j;  // degree group index j of every group
 };
 
-// Permutes R from the tetrahedral herm_index order to the box layout.
-void herm_to_box(const BoxLayout& bl, const double* R, double* Rbox) noexcept {
-  int h = 0;
-  for (int N = 0; N <= bl.L; ++N)
-    for (int t = N; t >= 0; --t)
-      for (int u = N - t; u >= 0; --u, ++h) Rbox[bl.off[t][u] + (N - t - u)] = R[h];
+constexpr int kPlanMaxLb = 20;  // two shells with l <= 10
+std::atomic<const GatherPlan*> g_plans[2][11][kPlanMaxLb + 1];
+std::mutex g_plan_mutex;
+
+const GatherPlan& gather_plan(Angular ang, int lc, int Lb) {
+  const int a = ang == Angular::Spherical ? 1 : 0;
+  std::atomic<const GatherPlan*>& slot = g_plans[a][lc][Lb];
+  const GatherPlan* p = slot.load(std::memory_order_acquire);
+  if (p) return *p;
+  std::lock_guard<std::mutex> lk(g_plan_mutex);
+  p = slot.load(std::memory_order_acquire);
+  if (p) return *p;
+  static std::vector<std::unique_ptr<GatherPlan>> storage;  // owns the plans (guarded by the mutex)
+  storage.push_back(std::make_unique<GatherPlan>());
+  GatherPlan* np = storage.back().get();
+  const KetTable& kt = ket_table(lc, ang);
+  np->nhb = md::nherm(Lb);
+  for (int j = 0; j < 6; ++j)
+    for (int gi = 0; gi < kt.ngroups[j]; ++gi) {
+      const KetTable::Group& G = kt.groups[j][gi];
+      const int Lj = Lb + lc - 2 * j;
+      for (int t = 0; t <= Lb; ++t)
+        for (int u = 0; u <= Lb - t; ++u)
+          for (int v = 0; v <= Lb - t - u; ++v) np->idx.push_back(md::box_index(Lj, t + G.hx, u + G.hy, v + G.hz));
+      np->group_j.push_back(j);
+      ++np->ngroups;
+    }
+  slot.store(np, std::memory_order_release);
+  return *np;
 }
 
-// W[cc*nhb + box_b(t,u,v)] = sum_{t'u'v'} Ec[cc; t'u'v'] Rbox[box_r(t+t', u+u', v+v')], t+u+v <= Lb.
-// Ec: three one-centre 1-D tables (hermite_e_3d(lc, 0, ...)), entry (i, t) at i*(lc+1) + t.
-// Only the non-zero parity terms t' = i, i-2, ... are visited. No ket sign (see header).
-void ket_w(int lc, const double* Ec, const BoxLayout& bb, const BoxLayout& br, const double* Rbox,
-           double* W) noexcept {
-  const int Lb = bb.L;
-  const int nhb = md::nherm(Lb);
-  const std::size_t n1 = sz((lc + 1) * (lc + 1));
-  const double* Ex = Ec;
-  const double* Ey = Ec + n1;
-  const double* Ez = Ec + 2 * n1;
-  double* w = W;
-  for (int ic = lc; ic >= 0; --ic)
-    for (int jc = lc - ic; jc >= 0; --jc, w += nhb) {
-      const int kc = lc - ic - jc;
-      std::memset(w, 0, sz(nhb) * sizeof(double));
-      const double* ex = Ex + ic * (lc + 1);
-      const double* ey = Ey + jc * (lc + 1);
-      const double* ez = Ez + kc * (lc + 1);
-      for (int t2 = ic & 1; t2 <= ic; t2 += 2)
-        for (int u2 = jc & 1; u2 <= jc; u2 += 2) {
-          const double exy = ex[t2] * ey[u2];
-          for (int v2 = kc & 1; v2 <= kc; v2 += 2) {
-            const double e = exy * ez[v2];
-            for (int t = 0; t <= Lb; ++t)
-              for (int u = 0; u <= Lb - t; ++u) {
-                const double* r = Rbox + br.off[t + t2][u + u2] + v2;
-                double* wr = w + bb.off[t][u];
-                const int nv = Lb - t - u + 1;
-                for (int v = 0; v < nv; ++v) wr[v] += e * r[v];
-              }
-          }
-        }
-    }
+void check_same_ang(const ShellPairData& x, const ShellPairData& y) {
+  if (x.ang != y.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
 }
 
-// prim[(ca*ncart(lb) + cb)*ncol + col] = sum_{tuv} Ex[ia,ib,t] Ey[ja,jb,u] Ez[ka,kb,v] Wsum[col*nhb + box(t,u,v)]
-// E: three 1-D tables of hermite_e_3d(la, lb, ...); bb: box layout for L = la + lb (OVERWRITES prim).
-void bra_contract(int la, int lb, const double* E, const BoxLayout& bb, int ncol, const double* Wsum,
-                  double* prim) noexcept {
-  const std::size_t n1 = md::e_size(la, lb);
-  const int nhb = md::nherm(bb.L);
-  double* o = prim;
-  for (int ia = la; ia >= 0; --ia)
-    for (int ja = la - ia; ja >= 0; --ja) {
-      const int ka = la - ia - ja;
-      for (int ib = lb; ib >= 0; --ib)
-        for (int jb = lb - ib; jb >= 0; --jb) {
-          const int kb = lb - ib - jb;
-          const double* ex = E + md::e_index(la, lb, ia, ib, 0);
-          const double* ey = E + n1 + md::e_index(la, lb, ja, jb, 0);
-          const double* ez = E + 2 * n1 + md::e_index(la, lb, ka, kb, 0);
-          const int tm = ia + ib, um = ja + jb, vm = ka + kb;
-          for (int col = 0; col < ncol; ++col, ++o) {
-            const double* wc = Wsum + sz(col) * sz(nhb);
-            double acc = 0.0;
-            for (int t = 0; t <= tm; ++t) {
-              if (ex[t] == 0.0) continue;
-              double acc_t = 0.0;
-              for (int u = 0; u <= um; ++u) {
-                if (ey[u] == 0.0) continue;
-                const double* wr = wc + bb.off[t][u];
-                double acc_u = 0.0;
-                for (int v = 0; v <= vm; ++v) acc_u += ez[v] * wr[v];
-                acc_t += ey[u] * acc_u;
-              }
-              acc += ex[t] * acc_t;
-            }
-            *o = acc;
-          }
-        }
-    }
-}
-
-// Shared driver. Bra: shells (a, b) as a pair, or a alone (b == nullptr, two-centre case).
-// Ket: shell k as a one-centre expansion.
-void coulomb_md(const ShellView& a, const ShellView* b, const ShellView& k, double omega, Angular ang,
-                Workspace& ws, double* out) {
-  check_l(a);
-  if (b) check_l(*b);
-  check_l(k);
-  Workspace::Scope scope(ws);
-  const int la = a.l, lb = b ? b->l : 0, lk = k.l;
-  const int Lb = la + lb, L = Lb + lk;
-  if (L > math::boys_max_m) throw std::invalid_argument("gtoint::kernel: total angular momentum exceeds Boys limit");
-  const int nca = ncart(la), ncb = ncart(lb), nck = ncart(lk);
-  const int ncol = k.ncontr * nck;
-  const int nhb = md::nherm(Lb), nhr = md::nherm(L);
-  const std::size_t contr_size =
-      sz(cart_block_dim(a)) * (b ? sz(cart_block_dim(*b)) : std::size_t{1}) * sz(ncol);
-
-  double* contr = (ang == Angular::Cartesian) ? out : ws.alloc(contr_size);
-  std::memset(contr, 0, contr_size * sizeof(double));
-
-  const std::size_t esb = md::e_size(la, lb);
-  const std::size_t esk3 = 3 * md::e_size(lk, 0);
-  double* Ebra = ws.alloc(3 * esb);
-  double* Eket = ws.alloc(sz(k.nprim) * esk3);
-  double* R = ws.alloc(sz(nhr));
-  double* scratch = ws.alloc(sz(nhr));
-  double* Rbox = ws.alloc(sz(nhr));
-  double* W = ws.alloc(sz(nck) * sz(nhb));
-  double* Wsum = ws.alloc(sz(ncol) * sz(nhb));
-  double* prim = ws.alloc(sz(nca) * sz(ncb) * sz(ncol));
-
-  // ket one-centre expansions, once per call
-  for (int ik = 0; ik < k.nprim; ++ik)
-    md::hermite_e_3d(lk, 0, k.exps[ik], 0.0, k.center, k.center, Eket + sz(ik) * esk3);
-
-  const BoxLayout bb(Lb), br(L);
-  const double sign = (lk & 1) ? -1.0 : 1.0;  // (-1)^(t'+u'+v') of the one-centre ket
-  const double two_pi52 = 2.0 * std::pow(md::pi, 2.5);
-  const double one = 1.0;
-
-  const int nprim_b = b ? b->nprim : 1;
-  for (int ia = 0; ia < a.nprim; ++ia)
-    for (int ib = 0; ib < nprim_b; ++ib) {
-      const double ea = a.exps[ia];
-      const double eb = b ? b->exps[ib] : 0.0;
-      const double p = ea + eb;
-      const double* Bc = b ? b->center : a.center;
-      md::hermite_e_3d(la, lb, ea, eb, a.center, Bc, Ebra);
-      if (Ebra[0] * Ebra[esb] * Ebra[2 * esb] == 0.0) continue;  // Gaussian product underflows: exact 0
-      double P[3];
-      for (int d = 0; d < 3; ++d) P[d] = (ea * a.center[d] + eb * Bc[d]) / p;
-
-      std::memset(Wsum, 0, sz(ncol) * sz(nhb) * sizeof(double));
-      for (int ik = 0; ik < k.nprim; ++ik) {
-        const double q = k.exps[ik];
-        const double alpha = p * q / (p + q);
-        const double PC[3] = {P[0] - k.center[0], P[1] - k.center[1], P[2] - k.center[2]};
-        md::hermite_r(L, alpha, PC, omega, R, scratch);
-        herm_to_box(br, R, Rbox);
-        ket_w(lk, Eket + sz(ik) * esk3, bb, br, Rbox, W);
-        const double pref = sign * two_pi52 / (p * q * std::sqrt(p + q));
-        for (int kc = 0; kc < k.ncontr; ++kc) {
-          const double w = pref * k.coefs[kc * k.nprim + ik];
-          if (w == 0.0) continue;
-          double* ws_k = Wsum + sz(kc) * sz(nck) * sz(nhb);
-          const std::size_t n = sz(nck) * sz(nhb);
-          for (std::size_t i = 0; i < n; ++i) ws_k[i] += w * W[i];
-        }
-      }
-      bra_contract(la, lb, Ebra, bb, ncol, Wsum, prim);
-      // the ket index is already contracted: treat it as one "cartesian" index of extent ncol
-      const ContractionIndex ket_idx{ncol, 1, &one, 1};
-      if (b) {
-        const ContractionIndex idx[3] = {contraction_index(a, ia), contraction_index(*b, ib), ket_idx};
-        accumulate_primitive(1, idx, 1.0, prim, contr);
-      } else {
-        const ContractionIndex idx[2] = {contraction_index(a, ia), ket_idx};
-        accumulate_primitive(1, idx, 1.0, prim, contr);
-      }
-    }
-
-  if (b) {
-    const ShellView* sh[3] = {&a, b, &k};
-    finish_block(1, sh, ang, contr, out, ws);
-  } else {
-    const ShellView* sh[2] = {&a, &k};
-    finish_block(1, sh, ang, contr, out, ws);
+// ---- (ab|c) core -------------------------------------------------------------------------------
+void coulomb_3c_core(const ShellPairData& ab, const ShellPairData& c, double omega, Workspace& ws, double* out) {
+  if (ab.one_centre || !c.one_centre)
+    throw std::invalid_argument("gtoint::kernel::coulomb_3c: expects a two-centre pair and a one-centre shell");
+  check_same_ang(ab, c);
+  const int lc = c.la, Lb = ab.L, L0 = Lb + lc;
+  const int nf = c.nfa, ncc = c.ncontr_a, ncol = ncc * nf;
+  const int nrows = ab.nrows, nrp = ab.nrows_pad;
+  const int npp = ab.nprim, kc_n = c.nprim, nj = c.nj;
+  if (npp == 0 || kc_n == 0) {
+    std::memset(out, 0, sz(nrows) * sz(ncol) * sizeof(double));
+    return;
   }
+  const double sign = (lc & 1) ? -1.0 : 1.0;
+  const double Cx = c.A[0], Cy = c.A[1], Cz = c.A[2];
+  if (L0 == 0 && nrows == 1 && ncc == 1 && omega == 0.0) {
+    // (ss|s), segmented bra and ket:
+    //   out = sum_{k,k'} E_k 2 pi^(5/2) w_k' / (p q sqrt(p+q)) F_0(alpha |P_k - C|^2) * C_00
+    const double c00 = kTwoPi52 * ket_table(0, c.ang).val[0];
+    double acc = 0.0;
+    for (int k = 0; k < npp; ++k) {
+      const double p = ab.p[k];
+      const double x = ab.Px[k] - Cx, y = ab.Py[k] - Cy, z = ab.Pz[k] - Cz;
+      const double r2 = x * x + y * y + z * z;
+      double sk = 0.0;
+      for (int kk = 0; kk < kc_n; ++kk) {
+        const double q = c.p[kk];
+        const double s = 1.0 / (p + q);
+        double F0;
+        math::boys(0, p * q * s * r2, &F0);
+        sk += c.wj[kk] / q * std::sqrt(s) * F0;
+      }
+      acc += ab.E[sz(k) * sz(nrp)] * sk / p;
+    }
+    out[0] = c00 * acc;
+    return;
+  }
+  Workspace::Scope scope(ws);
+  const KetTable& kt = ket_table(lc, c.ang);
+  const GatherPlan& plan = gather_plan(c.ang, lc, Lb);
+  const int nhb = ab.nherm, nh0 = md::nherm(L0);
+  const int ktot = npp * nhb;
+  const int ncombo = nj * ncc;
+  const int ns = L0 + 1;
+  // one allocation carved into all buffers (each part rounded to 8 doubles: 64-byte alignment kept)
+  auto r8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
+  const std::size_t nW = r8(sz(ncol) * sz(ktot)), nSd = r8(sz(npp) * sz(ncombo) * sz(ns)), nR = r8(sz(ncombo) * sz(nh0)),
+                    nS = r8(sz(nh0)), nX = r8(sz(ncol) * sz(nrp)), nK = r8(sz(npp)), nF = r8(sz(ns) * sz(npp)),
+                    nG = r8(sz(nhb));
+  double* base = ws.alloc(nW + nSd + nR + nS + nX + 4 * nK + nF + nG);
+  double* W = base;
+  double* seeds = W + nW;  // [k][combo][n]
+  double* Rj = seeds + nSd;
+  double* S = Rj + nR;
+  double* XT = S + nS;
+  double* R2 = XT + nX;
+  double* T = R2 + nK;
+  double* sc = T + nK;
+  double* m2a = sc + nK;
+  double* F = m2a + nK;
+  double* __restrict gath = F + nF;
+  for (int k = 0; k < npp; ++k) {
+    const double x = ab.Px[k] - Cx, y = ab.Py[k] - Cy, z = ab.Pz[k] - Cz;
+    R2[k] = x * x + y * y + z * z;
+  }
+
+  // ---- seeds of all bra primitive pairs, ket primitives contracted in ----------------------
+  if (omega == 0.0) {
+    const bool direct = (ncombo == 1 && kc_n == 1);
+    if (!direct) std::memset(seeds, 0, sz(npp) * sz(ncombo) * sz(ns) * sizeof(double));
+    for (int kk = 0; kk < kc_n; ++kk) {
+      const double q = c.p[kk];
+      const double pre = sign * kTwoPi52 / q * (direct ? c.wj[0] : 1.0);
+      for (int k = 0; k < npp; ++k) {
+        const double p = ab.p[k];
+        const double s = 1.0 / (p + q);
+        const double alpha = p * q * s;
+        T[k] = alpha * R2[k];
+        sc[k] = pre / p * std::sqrt(s);
+        m2a[k] = -2.0 * alpha;
+      }
+      math::boys_batch(L0, T, sz(npp), F);
+      for (int k = 0; k < npp; ++k) {
+        double f = sc[k];
+        const double r = m2a[k];
+        double* sd = seeds + sz(k) * sz(ncombo) * sz(ns);
+        if (direct) {
+          for (int n = 0; n < ns; ++n, f *= r) sd[n] = f * F[sz(n) * sz(npp) + sz(k)];
+          continue;
+        }
+        double g[md::box_max_L + 1];
+        for (int n = 0; n < ns; ++n, f *= r) g[n] = f * F[sz(n) * sz(npp) + sz(k)];
+        for (int j = 0; j < nj; ++j)
+          for (int cc = 0; cc < ncc; ++cc) {
+            const double w = c.wj[(sz(j) * sz(ncc) + sz(cc)) * sz(kc_n) + sz(kk)];
+            double* s2 = sd + sz(j * ncc + cc) * sz(ns);
+            const int nn = ns - 2 * j;
+            for (int n = 0; n < nn; ++n) s2[n] += w * g[n];
+          }
+      }
+    }
+  } else {
+    std::memset(seeds, 0, sz(npp) * sz(ncombo) * sz(ns) * sizeof(double));
+    double g[md::box_max_L + 1];
+    for (int k = 0; k < npp; ++k) {
+      const double p = ab.p[k];
+      double* sd = seeds + sz(k) * sz(ncombo) * sz(ns);
+      for (int kk = 0; kk < kc_n; ++kk) {
+        const double q = c.p[kk];
+        const double s = 1.0 / (p + q);
+        md::hermite_seeds_scaled(L0, p * q * s, R2[k], omega, sign * kTwoPi52 / (p * q) * std::sqrt(s), g);
+        for (int j = 0; j < nj; ++j)
+          for (int cc = 0; cc < ncc; ++cc) {
+            const double w = c.wj[(sz(j) * sz(ncc) + sz(cc)) * sz(kc_n) + sz(kk)];
+            double* s2 = sd + sz(j * ncc + cc) * sz(ns);
+            const int nn = ns - 2 * j;
+            for (int n = 0; n < nn; ++n) s2[n] += w * g[n];
+          }
+      }
+    }
+  }
+
+  // ---- per bra primitive pair: R recursion(s), then the ket step into W --------------------
+  const int* idx_all = plan.idx.data();
+  const double* kv = kt.val;
+  const int* kf = kt.f;
+  for (int k = 0; k < npp; ++k) {
+    const double PC[3] = {ab.Px[k] - Cx, ab.Py[k] - Cy, ab.Pz[k] - Cz};
+    const double* sd = seeds + sz(k) * sz(ncombo) * sz(ns);
+    for (int j = 0; j < nj; ++j)
+      for (int cc = 0; cc < ncc; ++cc) {
+        const int ci = j * ncc + cc;
+        md::hermite_r_box(L0 - 2 * j, sd + sz(ci) * sz(ns), PC, Rj + sz(ci) * sz(nh0), S);
+      }
+    // W[cc*nf + f][k*nhb + h] = sum_g Int[f][g] R_{j(g)}[idx[g][h]]
+    // (pointers restrict-qualified and bounds in locals: clang-cl uses -fno-strict-aliasing)
+    double* Wk = W + sz(k) * sz(nhb);
+    if (lc == 0) {  // s ket: one group (0,0,0), one entry, identity gather (L0 = Lb)
+      const double val = kv[0];
+      for (int cc = 0; cc < ncc; ++cc) {
+        const double* __restrict R = Rj + sz(cc) * sz(nh0);
+        double* __restrict dst = Wk + sz(cc) * sz(ktot);
+        for (int h = 0; h < nhb; ++h) dst[h] = val * R[h];
+      }
+      continue;
+    }
+    for (int col = 0; col < ncol; ++col) {
+      double* __restrict wz = Wk + sz(col) * sz(ktot);
+      for (int h = 0; h < nhb; ++h) wz[h] = 0.0;
+    }
+    int gi = 0;
+    for (int j = 0; j < nj; ++j) {
+      const KetTable::Group* grp = kt.groups[j];
+      const int ng = kt.ngroups[j];
+      for (int x = 0; x < ng; ++x, ++gi) {
+        const int gb = grp[x].begin, ge = grp[x].end;
+        const int* __restrict idx = idx_all + sz(gi) * sz(nhb);
+        for (int cc = 0; cc < ncc; ++cc) {
+          const double* __restrict R = Rj + sz(j * ncc + cc) * sz(nh0);
+          double* Wc = Wk + sz(cc) * sz(nf) * sz(ktot);
+          if (ge - gb == 1) {
+            const double val = kv[gb];
+            double* __restrict dst = Wc + sz(kf[gb]) * sz(ktot);
+            for (int h = 0; h < nhb; ++h) dst[h] += val * R[idx[h]];
+            continue;
+          }
+          for (int h = 0; h < nhb; ++h) gath[h] = R[idx[h]];
+          for (int e = gb; e < ge; ++e) {
+            const double val = kv[e];
+            double* __restrict dst = Wc + sz(kf[e]) * sz(ktot);
+            for (int h = 0; h < nhb; ++h) dst[h] += val * gath[h];
+          }
+        }
+      }
+    }
+  }
+  gemm_wt_e(ncol, ktot, W, sz(ktot), ab.E, nrp, XT);
+  {
+    double* __restrict o = out;
+    const double* __restrict x = XT;
+    for (int r = 0; r < nrows; ++r)
+      for (int col = 0; col < ncol; ++col) o[sz(r) * sz(ncol) + sz(col)] = x[sz(col) * sz(nrp) + sz(r)];
+  }
+}
+
+// ---- (a|b) core --------------------------------------------------------------------------------
+void coulomb_2c_core(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out) {
+  if (!a.one_centre || !b.one_centre)
+    throw std::invalid_argument("gtoint::kernel::coulomb_2c: expects one-centre data for both shells");
+  check_same_ang(a, b);
+  const int la = a.la, lb = b.la, L0 = la + lb;
+  const int nfa = a.nfa, nfb = b.nfa, nca = a.ncontr_a, ncb = b.ncontr_a;
+  const int ncolb = ncb * nfb;
+  const std::size_t nout = sz(nca) * sz(nfa) * sz(ncolb);
+  const double AB[3] = {a.A[0] - b.A[0], a.A[1] - b.A[1], a.A[2] - b.A[2]};
+  const double R2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
+  const int Ka = a.nprim, Kb = b.nprim;
+  if (L0 == 0 && nca == 1 && ncb == 1 && omega == 0.0) {
+    // (s|s), segmented: sum_{k,k'} w_k w_k' 2 pi^(5/2) / (p q sqrt(p+q)) F_0(alpha R^2) * C_00^2
+    double acc = 0.0;
+    for (int ia = 0; ia < Ka; ++ia) {
+      const double pa = a.p[ia];
+      double sk = 0.0;
+      for (int ib = 0; ib < Kb; ++ib) {
+        const double pb = b.p[ib];
+        const double s = 1.0 / (pa + pb);
+        double F0;
+        math::boys(0, pa * pb * s * R2, &F0);
+        sk += b.wj[ib] / pb * std::sqrt(s) * F0;
+      }
+      acc += a.wj[ia] / pa * sk;
+    }
+    const double c00 = ket_table(0, a.ang).val[0];
+    out[0] = Ka && Kb ? kTwoPi52 * c00 * c00 * acc : 0.0;
+    return;
+  }
+  std::memset(out, 0, nout * sizeof(double));
+  if (a.nprim == 0 || b.nprim == 0) return;
+  Workspace::Scope scope(ws);
+  const KetTable& ta = ket_table(la, a.ang);
+  const KetTable& tb = ket_table(lb, b.ang);
+  const int nja = a.nj, njb = b.nj;
+  const int ncombo = nja * njb * nca * ncb;
+  const int nh0 = md::nherm(L0);
+  const int ncart_a = ncart(la);
+  auto r8 = [](std::size_t n) { return (n + 7) & ~std::size_t{7}; };
+  const std::size_t n1 = r8(sz(ncombo) * sz(L0 + 1)), n2 = r8(sz(L0 + 1)), n3 = r8(sz(nh0));
+  double* seeds = ws.alloc(n1 + n2 + 2 * n3 + sz(ncart_a) * sz(nfb));
+  double* g = seeds + n1;
+  double* R = g + n2;
+  double* S = R + n3;
+  double* T = S + n3;  // T[group of a][fb]
+  const double sign = (lb & 1) ? -1.0 : 1.0;
+  const bool simple = (ncombo == 1 && Ka == 1 && Kb == 1);
+
+  if (simple) {
+    const double pa = a.p[0], pb = b.p[0];
+    const double s = 1.0 / (pa + pb);
+    md::hermite_seeds_scaled(L0, pa * pb * s, R2, omega, sign * kTwoPi52 / (pa * pb) * std::sqrt(s) * a.wj[0] * b.wj[0],
+                             seeds);
+  } else {
+    std::memset(seeds, 0, sz(ncombo) * sz(L0 + 1) * sizeof(double));
+    for (int ia = 0; ia < Ka; ++ia)
+      for (int ib = 0; ib < Kb; ++ib) {
+        const double pa = a.p[ia], pb = b.p[ib];
+        const double s = 1.0 / (pa + pb);
+        md::hermite_seeds_scaled(L0, pa * pb * s, R2, omega, sign * kTwoPi52 / (pa * pb) * std::sqrt(s), g);
+        int idx = 0;
+        for (int ja = 0; ja < nja; ++ja)
+          for (int jb = 0; jb < njb; ++jb) {
+            const int Lj = L0 - 2 * ja - 2 * jb;
+            for (int ca = 0; ca < nca; ++ca) {
+              const double wa = a.wj[(sz(ja) * sz(nca) + sz(ca)) * sz(Ka) + sz(ia)];
+              for (int cb = 0; cb < ncb; ++cb, ++idx) {
+                const double w = wa * b.wj[(sz(jb) * sz(ncb) + sz(cb)) * sz(Kb) + sz(ib)];
+                double* sd = seeds + sz(idx) * sz(L0 + 1);
+                for (int n = 0; n <= Lj; ++n) sd[n] += w * g[n];
+              }
+            }
+          }
+      }
+  }
+  int idx = 0;
+  for (int ja = 0; ja < nja; ++ja)
+    for (int jb = 0; jb < njb; ++jb) {
+      const int Lj = L0 - 2 * ja - 2 * jb;
+      const KetTable::Group* ga = ta.groups[ja];
+      const KetTable::Group* gb = tb.groups[jb];
+      const int nga = ta.ngroups[ja], ngb = tb.ngroups[jb];
+      for (int ca = 0; ca < nca; ++ca)
+        for (int cb = 0; cb < ncb; ++cb, ++idx) {
+          md::hermite_r_box(Lj, seeds + sz(idx) * sz(L0 + 1), AB, R, S);
+          // T[ga][fb] = sum_{gb} R[ga + gb] Int_b[fb][gb]
+          std::memset(T, 0, sz(nga) * sz(nfb) * sizeof(double));
+          for (int x = 0; x < nga; ++x) {
+            const KetTable::Group& A = ga[x];
+            double* Tx = T + sz(x) * sz(nfb);
+            for (int y = 0; y < ngb; ++y) {
+              const KetTable::Group& B = gb[y];
+              const double r = R[md::box_index(Lj, A.hx + B.hx, A.hy + B.hy, A.hz + B.hz)];
+              for (int e = B.begin; e < B.end; ++e) Tx[tb.f[e]] += tb.val[e] * r;
+            }
+          }
+          // out[ca*nfa + fa][cb*nfb + fb] += sum_{ga} Int_a[fa][ga] T[ga][fb]
+          for (int x = 0; x < nga; ++x) {
+            const KetTable::Group& A = ga[x];
+            const double* Tx = T + sz(x) * sz(nfb);
+            for (int e = A.begin; e < A.end; ++e) {
+              const double v = ta.val[e];
+              double* o = out + (sz(ca) * sz(nfa) + sz(ta.f[e])) * sz(ncolb) + sz(cb) * sz(nfb);
+              for (int fb = 0; fb < nfb; ++fb) o[fb] += v * Tx[fb];
+            }
+          }
+        }
+    }
+}
+
+// (ss|s) with segmented shells from ShellViews: no pair data at all (single-use calls).
+void coulomb_sss(const ShellView& a, const ShellView& b, const ShellView& c, Angular ang, double* out) {
+  const double f = ang == Angular::Spherical ? 0.28209479177387814347 : 1.0;  // sqrt(1/(4 pi)) per index
+  double AB2 = 0.0;
+  for (int x = 0; x < 3; ++x) AB2 += (a.center[x] - b.center[x]) * (a.center[x] - b.center[x]);
+  double acc = 0.0;
+  for (int i = 0; i < a.nprim; ++i) {
+    const double ea = a.exps[i], ca = a.coefs[i];
+    if (ca == 0.0) continue;
+    for (int j = 0; j < b.nprim; ++j) {
+      const double eb = b.exps[j], cb = b.coefs[j];
+      const double p = ea + eb, ip = 1.0 / p;
+      const double K = std::exp(-ea * eb * ip * AB2);
+      if (cb == 0.0 || !(K > 0.0)) continue;
+      double r2 = 0.0;
+      for (int x = 0; x < 3; ++x) {
+        const double d = (ea * a.center[x] + eb * b.center[x]) * ip - c.center[x];
+        r2 += d * d;
+      }
+      double sk = 0.0;
+      for (int k = 0; k < c.nprim; ++k) {
+        const double q = c.exps[k];
+        const double s = 1.0 / (p + q);
+        double F0;
+        math::boys(0, p * q * s * r2, &F0);
+        sk += c.coefs[k] / q * std::sqrt(s) * F0;
+      }
+      acc += ca * cb * K * ip * sk;
+    }
+  }
+  out[0] = kTwoPi52 * f * f * f * acc;
 }
 
 }  // namespace
 
+// ---- public entry points ------------------------------------------------------------------------
+
 void coulomb_2c(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws, double* out) {
-  coulomb_md(a, nullptr, b, omega, ang, ws, out);
+  Workspace::Scope scope(ws);
+  const ShellPairData da = make_one_centre_data(a, ang, ws);
+  const ShellPairData db = make_one_centre_data(b, ang, ws);
+  coulomb_2c_core(da, db, omega, ws, out);
 }
+
+void coulomb_2c(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out) {
+  coulomb_2c_core(a, b, omega, ws, out);
+}
+
 
 void coulomb_3c(const ShellView& a, const ShellView& b, const ShellView& c, double omega, Angular ang,
                 Workspace& ws, double* out) {
-  coulomb_md(a, &b, c, omega, ang, ws, out);
+  if (a.l == 0 && b.l == 0 && c.l == 0 && a.ncontr == 1 && b.ncontr == 1 && c.ncontr == 1 && omega == 0.0) {
+    coulomb_sss(a, b, c, ang, out);
+    return;
+  }
+  Workspace::Scope scope(ws);
+  const ShellPairData ab = make_shell_pair_data(a, b, ang, ws);
+  const ShellPairData dc = make_one_centre_data(c, ang, ws);
+  coulomb_3c_core(ab, dc, omega, ws, out);
+}
+
+void coulomb_3c(const ShellPairData& ab, const ShellView& c, double omega, Workspace& ws, double* out) {
+  Workspace::Scope scope(ws);
+  const ShellPairData dc = make_one_centre_data(c, ab.ang, ws);
+  coulomb_3c_core(ab, dc, omega, ws, out);
+}
+
+void coulomb_3c(const ShellPairData& ab, const ShellPairData& c, double omega, Workspace& ws, double* out) {
+  coulomb_3c_core(ab, c, omega, ws, out);
 }
 
 }  // namespace gtoint::kernel

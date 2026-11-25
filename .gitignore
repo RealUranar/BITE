@@ -7,3 +7,8 @@ logs/
 .idea/
 *.user
 CMakeUserPresets.json
+
+# benchmark scratch results (tracked: baseline-prototype.json, speed-*.json)
+bench/results/*
+!bench/results/baseline-prototype.json
+!bench/results/speed-*.json

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -210,6 +211,104 @@ void run3(const Shells& O, const Shells& X, double* out, const ExecOptions& opt,
   });
 }
 
+// ---- Coulomb 2c / 3c drivers with shell-pair data -----------------------------------------------
+
+// One-centre (auxiliary) data of every shell of a basis, built once and shared read-only by all
+// threads (kernel::ShellPairData is a view into `arena`).
+struct OneCentreTable {
+  Workspace arena;
+  std::vector<kernel::ShellPairData> d;
+  explicit OneCentreTable(const Shells& s) {
+    d.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) d.push_back(kernel::make_one_centre_data(s.v[i], s.ang, arena));
+  }
+};
+
+// (a|b) over all shell pairs; fills out like run2.
+void run2_coulomb(const Shells& A, const Shells& B, bool sym, double* out, const ExecOptions& opt) {
+  require_same_angular(A, B);
+  if (A.nbf == 0 || B.nbf == 0) {
+    require_out(out, 0);
+    return;
+  }
+  const OneCentreTable ta(A);
+  const OneCentreTable* tb_ptr = &ta;
+  std::unique_ptr<OneCentreTable> tb_own;
+  if (&A != &B) {
+    tb_own = std::make_unique<OneCentreTable>(B);
+    tb_ptr = tb_own.get();
+  }
+  const OneCentreTable& tb = *tb_ptr;
+  // index of each ShellView in A / B: run2 passes the views, map them back by address
+  run2(A, B, sym, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
+    const size_t i = static_cast<size_t>(&a - A.v.data());
+    const size_t j = static_cast<size_t>(&b - B.v.data());
+    kernel::coulomb_2c(ta.d[i], tb.d[j], opt.omega, ws, o);
+  });
+}
+
+// (ab|c): pair data of (a,b) built once per task and reused for all auxiliary shells of the task.
+// Tasks = (pair, chunk of auxiliary shells); the chunking only balances the load, every block is
+// computed by the same deterministic kernel call, so results do not depend on the thread count.
+void run3_coulomb(const Shells& O, const Shells& X, double* out, const ExecOptions& opt) {
+  require_same_angular(O, X);
+  const size_t n = O.nbf, m = X.nbf;
+  require_out(out, n * n * m);
+  if (n == 0 || m == 0) return;
+  const std::vector<Pair> pairs = make_pairs(O, O, true);
+  const std::vector<unsigned> korder = order_by_cost(X);
+  const size_t nk = korder.size();
+  const OneCentreTable aux(X);
+  int nt = opt.nthreads;
+#if GTOINT_HAVE_OPENMP
+  if (nt <= 0) nt = omp_get_max_threads();
+#else
+  nt = 1;
+#endif
+  if (nt < 1) nt = 1;
+  // enough tasks for dynamic balancing (>= 8 per thread), but chunks of >= 8 auxiliary shells
+  size_t nchunk = 1;
+  if (nt > 1) {
+    const size_t want = 8 * static_cast<size_t>(nt);
+    nchunk = (want + pairs.size() - 1) / pairs.size();
+    nchunk = std::min(nchunk, std::max<size_t>(1, nk / 8));
+  }
+  const size_t chunk = (nk + nchunk - 1) / nchunk;
+  nchunk = (nk + chunk - 1) / chunk;
+  parallel_tasks(pairs.size() * nchunk, opt.nthreads, [&](size_t t, ThreadState& st) {
+    const Pair pr = pairs[t / nchunk];
+    const size_t c0 = (t % nchunk) * chunk, c1 = std::min(nk, c0 + chunk);
+    const ShellView& sa = O.v[pr.i];
+    const ShellView& sb = O.v[pr.j];
+    const size_t di = O.dim[pr.i], dj = O.dim[pr.j];
+    const bool diag = pr.i == pr.j;
+    Workspace::Scope scope(st.ws);
+    const kernel::ShellPairData pd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
+    for (size_t kk = c0; kk < c1; ++kk) {
+      const unsigned k = korder[kk];
+      const ShellView& sc = X.v[k];
+      const size_t dk = X.dim[k];
+      st.blk.resize(di * dj * dk);
+      double* b = st.blk.data();
+      kernel::coulomb_3c(pd, aux.d[k], opt.omega, st.ws, b);
+      if (diag)
+        for (size_t x = 0; x < di; ++x)
+          for (size_t y = x + 1; y < dj; ++y)
+            for (size_t z = 0; z < dk; ++z) b[(x * dj + y) * dk + z] = b[(y * dj + x) * dk + z];
+      for (size_t x = 0; x < di; ++x)
+        for (size_t y = 0; y < dj; ++y) {
+          const double* src = b + (x * dj + y) * dk;
+          double* d1 = out + ((sa.offset + x) * n + sb.offset + y) * m + sc.offset;
+          for (size_t z = 0; z < dk; ++z) d1[z] = src[z];
+          if (!diag) {
+            double* d2 = out + ((sb.offset + y) * n + sa.offset + x) * m + sc.offset;
+            for (size_t z = 0; z < dk; ++z) d2[z] = src[z];
+          }
+        }
+    }
+  });
+}
+
 // ---- four-index driver ---------------------------------------------------------------------------
 
 void canonicalise4(ThreadState& st, size_t di, size_t dj, size_t dk, size_t dl, bool ij, bool kl, bool pq) {
@@ -321,23 +420,17 @@ void multipole(const Basis& basis, const std::array<double, 3>& origin, int orde
 
 void coulomb_2c(const Basis& aux, double* out, const ExecOptions& opt) {
   const Shells S(aux);
-  run2(S, S, true, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::coulomb_2c(a, b, opt.omega, S.ang, ws, o);
-  });
+  run2_coulomb(S, S, true, out, opt);
 }
 
 void coulomb_2c(const Basis& bra, const Basis& ket, double* out, const ExecOptions& opt) {
   const Shells A(bra), B(ket);
-  run2(A, B, false, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::coulomb_2c(a, b, opt.omega, A.ang, ws, o);
-  });
+  run2_coulomb(A, B, false, out, opt);
 }
 
 void coulomb_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
   const Shells O(orb), X(aux);
-  run3(O, X, out, opt, [&](const ShellView& a, const ShellView& b, const ShellView& c, Workspace& ws, double* o) {
-    kernel::coulomb_3c(a, b, c, opt.omega, O.ang, ws, o);
-  });
+  run3_coulomb(O, X, out, opt);
 }
 
 void overlap_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
