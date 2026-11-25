@@ -1,0 +1,128 @@
+// Contracted shell-block integral kernels (internal header).
+//
+// ============================================================================================
+// Common contract of every kernel
+// ============================================================================================
+//  * Computes the complete contracted shell block and OVERWRITES `out`.
+//  * Layout: row-major in argument order, last index fastest, operator components first:
+//        out[comp][a][b]            (two-index kernels)
+//        out[a][b][c]               (three-index kernels)
+//        out[a][b][c][d]            (coulomb_4c)
+//    The extent of each shell index is block_dim(shell, ang) = ncontr * nang with
+//    nang = 2l+1 (Spherical) or (l+1)(l+2)/2 (Cartesian); inside it the contraction index is the
+//    slowest and the angular component the fastest (as in gtoint/basis.hpp).
+//  * `ang` selects cartesian or real-spherical output for ALL indices. It must match the Angular
+//    of the Basis the views come from (ShellView::coefs carry the normalisation of that type);
+//    the kernels size their output from `ang`, not from ShellView::nfunc.
+//  * Kernels integrate the unnormalised cartesian primitives x^i y^j z^k exp(-a r_A^2) weighted
+//    by ShellView::coefs[k*nprim + p]; spherical output applies math::cart2sph to each index.
+//  * Thread-safe given one Workspace per thread; no heap allocation once the Workspace is warm.
+//  * Range-separation parameter omega (libcint convention):
+//        omega = 0: 1/r;   omega > 0: erf(omega r)/r;   omega < 0: erfc(|omega| r)/r.
+//  * Supported l <= 10 per shell (spherical transformation limit); the Boys function limits the
+//    total angular momentum of a Coulomb class to <= 40.
+//
+// Implementations: one_electron.cpp (overlap, kinetic, nuclear, multipole and the helpers below);
+// the Coulomb / three-centre kernels live in other translation units and use md/hermite.hpp.
+#pragma once
+
+#include <cstddef>
+#include <span>
+
+#include "gtoint/basis.hpp"
+#include "integrals/workspace.hpp"
+
+namespace gtoint::kernel {
+
+// ---- kernels ----------------------------------------------------------------------------------
+
+/// <a|b>                                               out[a][b]
+void overlap(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
+
+/// <a| -1/2 nabla^2 |b>                                out[a][b]
+void kinetic(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
+
+/// <a| -sum_C q_C / |r - R_C| |b>                      out[a][b]
+/// (nuclear attraction for q_C = +Z_C; an empty span gives a zero block)
+void nuclear(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang,
+             Workspace& ws, double* out);
+
+/// <a| (x-Ox)^i (y-Oy)^j (z-Oz)^k |b>, i+j+k = order   out[comp][a][b]
+/// Components: all monomials of degree `order` in lexicographic order (order 1: x, y, z;
+/// order 2: xx, xy, xz, yy, yz, zz; ...), ncomp = (order+1)(order+2)/2. 0 <= order <= 4
+/// (order 0 = overlap). Throws std::invalid_argument for other orders.
+void multipole(const ShellView& a, const ShellView& b, const double origin[3], int order, Angular ang,
+               Workspace& ws, double* out);
+
+/// (a|b) two-centre Coulomb                            out[a][b]
+void coulomb_2c(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws, double* out);
+
+/// (ab|c) three-centre Coulomb                         out[a][b][c]
+void coulomb_3c(const ShellView& a, const ShellView& b, const ShellView& c, double omega, Angular ang,
+                Workspace& ws, double* out);
+
+/// int a(r) b(r) c(r) dr three-centre overlap          out[a][b][c]
+void overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c, Angular ang, Workspace& ws,
+                double* out);
+
+/// (ab|cd) four-centre Coulomb                         out[a][b][c][d]
+void coulomb_4c(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, double omega,
+                Angular ang, Workspace& ws, double* out);
+
+/// Number of multipole components of a given order: (order+1)(order+2)/2.
+constexpr int multipole_ncomp(int order) noexcept { return (order + 1) * (order + 2) / 2; }
+
+// ---- shared helpers (implemented in one_electron.cpp) ---------------------------------------
+
+/// Extent of one shell index of an output block: ncontr * (2l+1 or ncart(l)).
+constexpr int block_dim(const ShellView& s, Angular ang) noexcept {
+  return s.ncontr * (ang == Angular::Spherical ? nsph(s.l) : ncart(s.l));
+}
+/// Extent of one shell index of a CARTESIAN contracted block: ncontr * ncart(l).
+constexpr int cart_block_dim(const ShellView& s) noexcept { return s.ncontr * ncart(s.l); }
+
+/// One shell index of a primitive block: its contraction weights for the current primitive.
+///   ncart : cartesian components (ncart(l))
+///   ncontr: contracted functions
+///   w     : weight of this primitive in contraction k is w[k * stride]
+///           (for primitive p of shell s: w = s.coefs + p, stride = s.nprim)
+struct ContractionIndex {
+  int ncart;
+  int ncontr;
+  const double* w;
+  int stride;
+};
+/// ContractionIndex of primitive p of shell s.
+inline ContractionIndex contraction_index(const ShellView& s, int p) noexcept {
+  return ContractionIndex{ncart(s.l), s.ncontr, s.coefs + p, s.nprim};
+}
+
+/// General-contraction accumulation for n = idx.size() shell indices (n = 1..4):
+///   contr[comp][k0][c0][k1][c1]...[k_{n-1}][c_{n-1}] +=
+///       scale * prod_d idx[d].w[k_d * stride_d] * prim[comp][c0][c1]...[c_{n-1}]
+/// prim is a primitive cartesian block, contr the contracted cartesian block (extent
+/// ncontr_d * ncart_d per index). Tuples with a zero weight product are skipped.
+void accumulate_primitive(int ncomp, std::span<const ContractionIndex> idx, double scale, const double* prim,
+                          double* contr) noexcept;
+
+/// Transforms EVERY shell index of a contracted cartesian block to real spherical harmonics:
+///   in [comp][k0][cart(l0)][k1][cart(l1)]...  ->  out [comp][k0][sph(l0)][k1][sph(l1)]...
+/// n = l.size() = ncontr.size() indices (n = 1..4). in and out must not alias; temporaries come from ws
+/// (released before return). Uses math::cart2sph_transform, one index at a time.
+void cart_to_sph(int ncomp, std::span<const int> l, std::span<const int> ncontr, const double* in, double* out,
+                 Workspace& ws);
+
+/// Convenience wrappers over cart_to_sph for 2-, 3-, 4-index blocks of the given shells.
+void cart_to_sph_2(int ncomp, const ShellView& a, const ShellView& b, const double* in, double* out, Workspace& ws);
+void cart_to_sph_3(int ncomp, const ShellView& a, const ShellView& b, const ShellView& c, const double* in,
+                   double* out, Workspace& ws);
+void cart_to_sph_4(int ncomp, const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d,
+                   const double* in, double* out, Workspace& ws);
+
+/// Typical kernel tail: if ang == Cartesian copies the contracted cartesian block `cart`
+/// (size ncomp * prod cart_block_dim) to out, else cart_to_sph into out. `cart` may equal `out`
+/// only for Cartesian.
+void finish_block(int ncomp, std::span<const ShellView* const> shells, Angular ang, const double* cart,
+                  double* out, Workspace& ws);
+
+}  // namespace gtoint::kernel
