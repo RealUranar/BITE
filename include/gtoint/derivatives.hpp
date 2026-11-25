@@ -1,0 +1,167 @@
+// gtoint - first derivatives with respect to nuclear (function-centre) coordinates.
+//
+// ================================================================================================
+// SIGN CONVENTION (read this first)
+// ================================================================================================
+// Every function here returns derivatives with respect to CENTRE coordinates, d/dA_x, d/dA_y, d/dA_z,
+// where A is the centre of a basis function (or the position of a point charge). libcint's "ip"
+// integrals (int1e_ipovlp, int2e_ip1, int3c2e_ip1, ...) instead apply the ELECTRON-coordinate gradient
+// nabla_r to the first function, which is MINUS the centre derivative:
+//     gtoint d/dA  =  - libcint ip.
+// (Verified against libcint in tests/ref/test_deriv_*.cpp.) The nuclear gradient of an energy
+// E = sum D_mn X_mn is  dE/dR_atom = sum_mn D_mn dX_mn/dR_atom  with these derivatives directly.
+//
+// ================================================================================================
+// Layouts
+// ================================================================================================
+// Row-major, last index fastest; derivative components first as [centre][xyz], then operator components,
+// then function indices (block extents dim(s) = ncontr*(2l+1) or ncontr*(l+1)(l+2)/2, see engine.hpp).
+//
+// DerivEngine (one shell block):
+//   overlap(a,b), kinetic(a,b), nuclear(a,b,q), coulomb(a,b)   [2][3][a][b]         centres A, B
+//   nuclear_all(a,b,q)                                          [2+nq][3][a][b]      A, B, charge 0..nq-1
+//   multipole(a,b,O,order)                                      [2][3][ncomp][a][b]  A, B
+//   coulomb(a,b,c), overlap(a,b,c)                              [3][3][a][b][c]      A, B, C
+//   coulomb(a,b,c,d)                                            [4][3][a][b][c][d]   A, B, C, D
+// All centres are returned; translational invariance (sum over centres = 0 for overlap, kinetic, Coulomb,
+// three-centre overlap; A + B + sum of charges = 0 for nuclear_all) is used internally to save one centre
+// of work when that is safe. Multipoles: the origin derivative is -(A + B) (not returned). nuclear(a,b,q)
+// returns only the function-centre part (cheaper than nuclear_all).
+//
+// Whole-tensor drivers, "ip1" form = derivative w.r.t. the centre of the FIRST function index only
+// (n = nbf of the basis, naux = nbf of the auxiliary basis; doubles written):
+//   overlap_deriv(b), kinetic_deriv(b)            [3][mu][nu]               3 n^2       d/dA_mu
+//   nuclear_deriv(b, q)                           [3][mu][nu]               3 n^2       d/dA_mu (function part)
+//   multipole_deriv(b, O, order)                  [3][comp][mu][nu]         3 ncomp n^2 d/dA_mu
+//   nuclear_charge_deriv(b, q, D)                 [ncharge][3]              sum_mn D_mn dV_mn/dC_k
+//   coulomb_2c_deriv(aux)                         [3][P][Q]                 3 naux^2    d/dA_P
+//   coulomb_3c_deriv_orb(orb, aux)                [3][mu][nu][P]            3 n^2 naux  d/dA_mu
+//   coulomb_3c_deriv_aux(orb, aux)                [3][mu][nu][P]            3 n^2 naux  d/dA_P
+//   overlap_3c_deriv_orb / overlap_3c_deriv_aux   as coulomb_3c_*
+//   coulomb_4c_deriv(orb)                         [3][mu][nu][lam][sig]     3 n^4       d/dA_mu
+//                                                 (memory 24 n^4 bytes: n = 100 -> 2.4 GB; small systems only)
+// The derivative w.r.t. the second function index follows from the first by symmetry, e.g. for the overlap
+// dS_mn/dB_nu = (dS/dA)[x][nu][mu]; the full nuclear gradient of a contracted quantity is provided by the
+// gradient helpers below.
+//
+// Density-contracted gradient helpers, result [natom][3] (dE/dR_atom), atoms from Shell::atom
+// (std::invalid_argument if any shell has atom < 0); vector overloads use natom = 1 + max atom index,
+// pointer overloads take natom (> every atom index used):
+//   overlap_gradient(b, W)              sum_mn W_mn dS_mn          (W: energy-weighted density, n x n)
+//   kinetic_gradient(b, D)              sum_mn D_mn dT_mn
+//   nuclear_gradient(b, q, D, qatom)    sum_mn D_mn dV_mn, function-centre AND charge-position parts; the
+//                                       derivative w.r.t. charge k goes to atom qatom[k] (-1: dropped, e.g.
+//                                       fixed external charges). Empty qatom: charge k belongs to atom k.
+//   coulomb_3c_gradient(orb, aux, D, c) sum_mnP D_mn c_P d(mn|P)   (RI-J term; c: naux)
+//   coulomb_2c_gradient(aux, c, c2)     sum_PQ c_P c2_Q d(P|Q)
+// D / W / matrices need not be symmetric (both triangles are used as given).
+//
+// Execution: ExecOptions (drivers.hpp). The Coulomb classes use opt.omega (0: 1/r, > 0 erf, < 0 erfc).
+// Results are bit-identical for every thread count. Differentiated shells must have l <= 9
+// (max_angular_momentum - 1); std::invalid_argument otherwise.
+//
+// Method: the centre derivative of a cartesian Gaussian is a combination of the shells l+1 (coefficients
+// 2a d) and l-1; every derivative block is assembled from the validated cartesian kernels over these
+// auxiliary shells (cost per differentiated centre ~ the l+1 block plus the l-1 block, cartesian).
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "gtoint/basis.hpp"
+#include "gtoint/drivers.hpp"
+
+namespace gtoint {
+
+/// Per-thread shell-block derivative engine (same rules as Engine: not thread-safe, spans valid until the
+/// next computing call on the same engine, one per thread).
+class DerivEngine {
+ public:
+  explicit DerivEngine(Angular angular);
+  ~DerivEngine();
+  DerivEngine(DerivEngine&&) noexcept;
+  DerivEngine& operator=(DerivEngine&&) noexcept;
+  DerivEngine(const DerivEngine&) = delete;
+  DerivEngine& operator=(const DerivEngine&) = delete;
+
+  Angular angular() const noexcept;
+  int dim(const ShellView& s) const noexcept;
+
+  std::span<const double> overlap(const ShellView& a, const ShellView& b);            ///< [2][3][a][b]
+  std::span<const double> kinetic(const ShellView& a, const ShellView& b);            ///< [2][3][a][b]
+  /// function-centre part, [2][3][a][b]
+  std::span<const double> nuclear(const ShellView& a, const ShellView& b, std::span<const PointCharge> charges);
+  /// function centres and every charge position, [2 + ncharge][3][a][b]
+  std::span<const double> nuclear_all(const ShellView& a, const ShellView& b, std::span<const PointCharge> charges);
+  /// [2][3][ncomp][a][b], order 0..4
+  std::span<const double> multipole(const ShellView& a, const ShellView& b, const std::array<double, 3>& origin,
+                                    int order);
+  std::span<const double> coulomb(const ShellView& a, const ShellView& b, double omega = 0.0);  ///< [2][3][a][b]
+  /// (ab|c): [3][3][a][b][c]
+  std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c, double omega = 0.0);
+  /// (ab|cd): [4][3][a][b][c][d]
+  std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d,
+                                  double omega = 0.0);
+  /// int a b c: [3][3][a][b][c]
+  std::span<const double> overlap(const ShellView& a, const ShellView& b, const ShellView& c);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// ---- whole-tensor derivative drivers (ip1 form) -----------------------------------------------------
+void overlap_deriv(const Basis& basis, double* out, const ExecOptions& opt = {});
+void kinetic_deriv(const Basis& basis, double* out, const ExecOptions& opt = {});
+void nuclear_deriv(const Basis& basis, std::span<const PointCharge> charges, double* out, const ExecOptions& opt = {});
+void multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, int order, double* out,
+                     const ExecOptions& opt = {});
+/// out[ncharge][3] = sum_mn D[mu*n + nu] d V_mn / d C_k (V = -sum q/|r-C|), D: n x n row-major
+void nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charges, const double* D, double* out,
+                          const ExecOptions& opt = {});
+void coulomb_2c_deriv(const Basis& aux, double* out, const ExecOptions& opt = {});
+void coulomb_3c_deriv_orb(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
+void coulomb_3c_deriv_aux(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
+void overlap_3c_deriv_orb(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
+void overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
+void coulomb_4c_deriv(const Basis& orb, double* out, const ExecOptions& opt = {});
+
+std::vector<double> overlap_deriv(const Basis& basis, const ExecOptions& opt = {});
+std::vector<double> kinetic_deriv(const Basis& basis, const ExecOptions& opt = {});
+std::vector<double> nuclear_deriv(const Basis& basis, std::span<const PointCharge> charges,
+                                  const ExecOptions& opt = {});
+std::vector<double> multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, int order,
+                                    const ExecOptions& opt = {});
+std::vector<double> nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charges,
+                                         std::span<const double> D, const ExecOptions& opt = {});
+std::vector<double> coulomb_2c_deriv(const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> coulomb_3c_deriv_orb(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> coulomb_3c_deriv_aux(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> overlap_3c_deriv_orb(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
+std::vector<double> coulomb_4c_deriv(const Basis& orb, const ExecOptions& opt = {});
+
+// ---- density-contracted gradients, out[natom][3] ------------------------------------------------------
+void overlap_gradient(const Basis& basis, const double* W, int natom, double* out, const ExecOptions& opt = {});
+void kinetic_gradient(const Basis& basis, const double* D, int natom, double* out, const ExecOptions& opt = {});
+void nuclear_gradient(const Basis& basis, std::span<const PointCharge> charges, const double* D,
+                      std::span<const int> charge_atom, int natom, double* out, const ExecOptions& opt = {});
+void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom,
+                         double* out, const ExecOptions& opt = {});
+void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, int natom, double* out,
+                         const ExecOptions& opt = {});
+
+std::vector<double> overlap_gradient(const Basis& basis, std::span<const double> W, const ExecOptions& opt = {});
+std::vector<double> kinetic_gradient(const Basis& basis, std::span<const double> D, const ExecOptions& opt = {});
+std::vector<double> nuclear_gradient(const Basis& basis, std::span<const PointCharge> charges,
+                                     std::span<const double> D, std::span<const int> charge_atom = {},
+                                     const ExecOptions& opt = {});
+std::vector<double> coulomb_3c_gradient(const Basis& orb, const Basis& aux, std::span<const double> D,
+                                        std::span<const double> c, const ExecOptions& opt = {});
+std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double> c, std::span<const double> c2,
+                                        const ExecOptions& opt = {});
+
+}  // namespace gtoint

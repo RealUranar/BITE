@@ -27,4 +27,8 @@ extern CINTOptimizerFunction int3c1e_optimizer;
 extern CINTIntegralFunction int2c2e_ip1_sph;
 extern CINTIntegralFunction int3c2e_ip1_sph;
 extern CINTIntegralFunction int3c2e_ip2_sph;
+
+// derivative references (reference/libcint_adapter_deriv.cpp): not declared in cint_funcs.h
+extern CINTIntegralFunction int3c1e_ip1_sph;
+extern CINTIntegralFunction int3c1e_ip1_cart;
 }

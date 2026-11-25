@@ -6,6 +6,7 @@
 #include "gtoint/basis_io.hpp"
 #include "gtoint/engine.hpp"
 #include "gtoint/drivers.hpp"
+#include "gtoint/derivatives.hpp"
 
 namespace gtoint {
 

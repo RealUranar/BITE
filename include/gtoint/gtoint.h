@@ -33,6 +33,8 @@
  *                                           components x^i y^j z^k (i+j+k=order, lexicographic)
  *   coulomb_3c (mu nu|P), overlap_3c        [mu][nu][P]             nbf_orb*nbf_orb*nbf_aux
  *   coulomb_4c (mu nu|lam sig)              [mu][nu][lam][sig]      nbf^4
+ *   *_3c_packed                             [mu*(mu+1)/2+nu][P]     nbf_orb*(nbf_orb+1)/2*nbf_aux (mu >= nu)
+ *   *_3c_pairs                              blocks [mu][nu][P] of a shell-pair list
  *   Shell blocks (gtoint_engine_*)          same layouts with the shell block extents.
  */
 #ifndef GTOINT_GTOINT_H
@@ -142,6 +144,65 @@ GTOINT_API int gtoint_overlap_3c(const gtoint_basis* orb, const gtoint_basis* au
                                  int nthreads);
 GTOINT_API int gtoint_coulomb_4c(const gtoint_basis* orb, double omega, double* out, int64_t nout, int nthreads);
 
+/* ---- screening, packed and pair-list three-centre tensors ------------------------------------- */
+/* The Coulomb / three-centre drivers above use the DEFAULT screening (rigorous Schwarz / overlap
+ * envelope bound, threshold 1e-14: a shell block is written as exact zeros only if a rigorous upper
+ * bound of every element is below the threshold, so every element differs from the unscreened value
+ * by less than 1e-14). The *_ex functions take explicit options (see gtoint/drivers.hpp, Screening):
+ *   screening: GTOINT_SCREEN_OFF (every unique shell tuple computed, bit-exact unscreened reference),
+ *              GTOINT_SCREEN_RIGOROUS (default), GTOINT_SCREEN_ESTIMATE (additionally a NON-rigorous
+ *              distance-dependent estimate for (mu nu|P); measured error < 10 * threshold)
+ *   threshold: absolute (<= 0: off)
+ * A NULL options pointer means the defaults (gtoint_exec_options_init). */
+typedef enum gtoint_screening_mode {
+  GTOINT_SCREEN_OFF = 0,
+  GTOINT_SCREEN_RIGOROUS = 1,
+  GTOINT_SCREEN_ESTIMATE = 2
+} gtoint_screening_mode;
+
+typedef struct gtoint_exec_options {
+  int nthreads;     /* <= 0: OpenMP default */
+  double omega;     /* range separation of the Coulomb classes (0, > 0 erf, < 0 erfc) */
+  int screening;    /* gtoint_screening_mode */
+  double threshold; /* absolute screening threshold */
+} gtoint_exec_options;
+
+/* nthreads = 0, omega = 0, screening = GTOINT_SCREEN_RIGOROUS, threshold = 1e-14 */
+GTOINT_API int gtoint_exec_options_init(gtoint_exec_options* opt);
+
+GTOINT_API int gtoint_coulomb_2c_ex(const gtoint_basis* aux, const gtoint_exec_options* opt, double* out, int64_t nout);
+GTOINT_API int gtoint_coulomb_3c_ex(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                                    double* out, int64_t nout);
+GTOINT_API int gtoint_overlap_3c_ex(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                                    double* out, int64_t nout);
+GTOINT_API int gtoint_coulomb_4c_ex(const gtoint_basis* orb, const gtoint_exec_options* opt, double* out, int64_t nout);
+
+/* Packed three-centre tensors over mu >= nu:  out[pair][P], pair = mu*(mu+1)/2 + nu,
+ * nout >= nbf_orb*(nbf_orb+1)/2 * nbf_aux. */
+GTOINT_API int gtoint_coulomb_3c_packed(const gtoint_basis* orb, const gtoint_basis* aux,
+                                        const gtoint_exec_options* opt, double* out, int64_t nout);
+GTOINT_API int gtoint_overlap_3c_packed(const gtoint_basis* orb, const gtoint_basis* aux,
+                                        const gtoint_exec_options* opt, double* out, int64_t nout);
+
+/* Significant orbital shell pairs (i >= j, sorted by i then j) under the given screening:
+ * pairs[2*p] = i, pairs[2*p+1] = j for p < *npair. *npair always receives the number of pairs; if
+ * `pairs` is NULL or capacity (in pairs) < *npair, nothing is written to `pairs` and
+ * GTOINT_ERR_BUFFER_TOO_SMALL is returned (pairs == NULL: GTOINT_OK, size query). */
+GTOINT_API int gtoint_coulomb_3c_significant_pairs(const gtoint_basis* orb, const gtoint_basis* aux,
+                                                   const gtoint_exec_options* opt, int* pairs, int64_t capacity,
+                                                   int64_t* npair);
+GTOINT_API int gtoint_overlap_3c_significant_pairs(const gtoint_basis* orb, const gtoint_basis* aux,
+                                                   const gtoint_exec_options* opt, int* pairs, int64_t capacity,
+                                                   int64_t* npair);
+/* Doubles needed for a pair list: sum over p of nfunc(i_p) * nfunc(j_p) * nbf_aux. */
+GTOINT_API int gtoint_pair_blocks_size(const gtoint_basis* orb, const gtoint_basis* aux, const int* pairs,
+                                       int64_t npair, int64_t* ndoubles);
+/* Pair-list layout: for every listed pair (j <= i) one block [mu in i][nu in j][P], blocks in list order. */
+GTOINT_API int gtoint_coulomb_3c_pairs(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                                       const int* pairs, int64_t npair, double* out, int64_t nout);
+GTOINT_API int gtoint_overlap_3c_pairs(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_exec_options* opt,
+                                       const int* pairs, int64_t npair, double* out, int64_t nout);
+
 /* ---- shell-block engine ------------------------------------------------------------------------ */
 /* An engine computes one shell block at a time (shells are addressed as (basis, index)). All bases
  * used with an engine must have the engine's angular type. The block is written to out[0..nout) and
@@ -171,6 +232,64 @@ GTOINT_API int gtoint_engine_overlap_3c(gtoint_engine* e, const gtoint_basis* ba
 GTOINT_API int gtoint_engine_coulomb_4c(gtoint_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
                                         int ib, const gtoint_basis* bc, int ic, const gtoint_basis* bd, int id,
                                         double omega, double* out, int64_t nout, int64_t* nwritten);
+
+/* ===== derivatives (gtoint/derivatives.hpp) ================================================== *
+ * First derivatives with respect to CENTRE coordinates d/dA (libcint "ip" integrals are -d/dA).
+ * Layouts (n = nbf of the basis / orb, m = nbf of aux), "ip1" = derivative w.r.t. the centre of the
+ * FIRST function index:
+ *   overlap/kinetic/nuclear_deriv      [3][mu][nu]            3 n^2        (nuclear: function part)
+ *   multipole_deriv                    [3][comp][mu][nu]      3 ncomp n^2
+ *   nuclear_charge_deriv               [ncharge][3]           sum_mn D_mn dV_mn/dC_k
+ *   coulomb_2c_deriv                   [3][P][Q]              3 m^2
+ *   coulomb_3c_deriv_orb, overlap_3c_deriv_orb   [3][mu][nu][P]   d/d centre of mu
+ *   coulomb_3c_deriv_aux, overlap_3c_deriv_aux   [3][mu][nu][P]   d/d centre of P
+ *   coulomb_4c_deriv                   [3][mu][nu][lam][sig]  3 n^4 (small systems only)
+ * Gradient helpers write [natom][3] (nout >= 3*natom): dE/dR_atom of
+ *   overlap: sum W_mn S_mn; kinetic: sum D_mn T_mn; nuclear: sum D_mn V_mn (function centres AND charge
+ *   positions; charge k belongs to atom charge_atom[k], -1 = dropped; charge_atom NULL: charge k -> atom k);
+ *   coulomb_3c: sum D_mn c_P (mn|P); coulomb_2c: sum c_P c2_Q (P|Q).
+ *   shell_atom[nshell] gives the atom of every shell (NULL: the basis' own atoms, set by
+ *   gtoint_basis_from_gaussian94; gtoint_basis_create leaves them unset -> error). Every atom index must
+ *   be < natom. Matrices are n x n row-major and need not be symmetric.
+ * Differentiated shells must have l <= 9. Errors: these functions report their message through
+ * gtoint_deriv_last_error() (thread-local; gtoint_last_error() is not updated by them). */
+GTOINT_API const char* gtoint_deriv_last_error(void);
+
+GTOINT_API int gtoint_overlap_deriv(const gtoint_basis* basis, double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_kinetic_deriv(const gtoint_basis* basis, double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_nuclear_deriv(const gtoint_basis* basis, int ncharge, const double* charge, const double* xyz,
+                                    double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_nuclear_charge_deriv(const gtoint_basis* basis, int ncharge, const double* charge,
+                                           const double* xyz, const double* D, double* out, int64_t nout,
+                                           int nthreads);
+GTOINT_API int gtoint_multipole_deriv(const gtoint_basis* basis, const double* origin, int order, double* out,
+                                      int64_t nout, int nthreads);
+GTOINT_API int gtoint_coulomb_2c_deriv(const gtoint_basis* aux, double omega, double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_coulomb_3c_deriv_orb(const gtoint_basis* orb, const gtoint_basis* aux, double omega,
+                                           double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_coulomb_3c_deriv_aux(const gtoint_basis* orb, const gtoint_basis* aux, double omega,
+                                           double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_overlap_3c_deriv_orb(const gtoint_basis* orb, const gtoint_basis* aux, double* out,
+                                           int64_t nout, int nthreads);
+GTOINT_API int gtoint_overlap_3c_deriv_aux(const gtoint_basis* orb, const gtoint_basis* aux, double* out,
+                                           int64_t nout, int nthreads);
+GTOINT_API int gtoint_coulomb_4c_deriv(const gtoint_basis* orb, double omega, double* out, int64_t nout,
+                                       int nthreads);
+
+GTOINT_API int gtoint_overlap_gradient(const gtoint_basis* basis, const int* shell_atom, int natom, const double* W,
+                                       double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_kinetic_gradient(const gtoint_basis* basis, const int* shell_atom, int natom, const double* D,
+                                       double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_nuclear_gradient(const gtoint_basis* basis, const int* shell_atom, int natom, int ncharge,
+                                       const double* charge, const double* xyz, const int* charge_atom,
+                                       const double* D, double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_coulomb_3c_gradient(const gtoint_basis* orb, const int* orb_shell_atom, const gtoint_basis* aux,
+                                          const int* aux_shell_atom, int natom, double omega, const double* D,
+                                          const double* c, double* out, int64_t nout, int nthreads);
+GTOINT_API int gtoint_coulomb_2c_gradient(const gtoint_basis* aux, const int* shell_atom, int natom, double omega,
+                                          const double* c, const double* c2, double* out, int64_t nout,
+                                          int nthreads);
+/* ===== end of derivatives ===================================================================== */
 
 #ifdef __cplusplus
 }
