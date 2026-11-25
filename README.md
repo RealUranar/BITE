@@ -1,28 +1,95 @@
 # gtoint
 
-C++20 library for Gaussian molecular integrals (static library `gtoint`, alias `gtoint::gtoint`).
-Windows 11 first (clang-cl + MSVC STL, MKL, one OpenMP runtime: `libiomp5md`); Linux/macOS presets are untested placeholders.
+C++20 library for Gaussian molecular integrals (static library `gtoint`, CMake target `gtoint::gtoint`) with a
+C ABI usable from C, Fortran, Python. Aimed at quantum-chemistry and quantum-crystallography codes
+(including codes that now call libcint: see the migration guide).
 
-## Bootstrap (once)
-Downloads micromamba and populates `.mambaenv/llvm` (clang 22, lld, compiler-rt) and `.mambaenv/env` (MKL, intel-openmp, ninja):
+**Scope**
+- Integral classes over (generally) contracted cartesian or real-spherical Gaussians, `l <= 10`: overlap, kinetic,
+  nuclear attraction for arbitrary point charges, multipoles (order 0-4, any origin), two-, three- and
+  four-centre Coulomb integrals, three-centre overlap; screened, OpenMP-parallel, bit-identical for every thread count.
+- Range separation: `erf(w r)/r` and `erfc(w r)/r` for every Coulomb class.
+- First derivatives of all classes with respect to centre coordinates, with density-contracted gradient helpers.
+- Density fitting and J/K drivers: density-contracted three-index drivers, `DensityFitter` (Coulomb or overlap
+  metric, exact charge conservation), RI-J, integral-direct `build_jk`; packed and shell-pair-list three-centre outputs.
+- Shell-block `Engine` / `DerivEngine` for your own loops; C++ API (`gtoint/gtoint.hpp`) and C ABI (`gtoint/gtoint.h`).
 
-    cmake -P cmake/Bootstrap.cmake
+**Requirements.** CMake >= 3.25, C++20 compiler. Tested toolchain: Windows 11, clang-cl 22 with the MSVC STL
+(Visual Studio 2022), MKL (static) and Intel OpenMP (`libiomp5md.dll`), x86-64 with AVX2/FMA (`x86-64-v3`).
 
-Requires Visual Studio 2022 (MSVC STL + Windows SDK).
-
-## Build / test (single entry point)
+## Quick start (Windows)
+    cmake -P cmake/Bootstrap.cmake                                       # once: clang, MKL, Intel OpenMP, ninja in .mambaenv
     powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
-    ... -Preset win-clang-debug | win-clang-asan (configure stub)
-    ... -BuildDir D:\some\dir      # parallel-safe alternative binary dir (default build\<preset>)
-    ... -Target gtoint_tests_unit  # one target
-    ... -Test -Label unit -Filter regex   # ctest -L / -R  (labels: unit, properties, ref, golden)
-    ... -Clean                     # wipe the build dir first
+    cmake --install build\win-clang-release --prefix D:\gtoint
 
-Raw output goes to `<builddir>\logs\{configure,build,ctest}.log`; stdout is a short summary.
+`tools\build.ps1` options: `-BuildDir`, `-Target`, `-Test -Label unit|properties|ref|golden|install -Filter <regex>`,
+`-Clean`, `-CMakeArgs '-DGTOINT_OPENMP=OFF'`; logs in `<builddir>\logs\`. Options (`cmake/Options.cmake`):
+`GTOINT_OPENMP` (OFF|LLVM|IOMP), `GTOINT_BLAS` (NONE|MKL|ACCELERATE|OPENBLAS), `GTOINT_ARCH`
+(portable|x86-64-v3|native), `GTOINT_BUILD_TESTS`, `GTOINT_BUILD_BENCH`, `GTOINT_WITH_LIBCINT_REF` (libcint is used for tests and
+benchmarks only). Consume it:
 
-## Layout
-`include/gtoint` public headers; `src/{core,math,md,integrals,drivers,capi}` globbed `*.cpp`;
-`tests/{unit,properties,ref,golden}` globbed `*.cpp` (shared doctest main in `tests/main.cpp`);
-`cmake/Options.cmake` has the options `GTOINT_OPENMP` (OFF|LLVM|IOMP), `GTOINT_BLAS`
-(NONE|MKL|ACCELERATE|OPENBLAS), `GTOINT_ARCH`, `GTOINT_WITH_LIBCINT_REF`, `LIBCINT_SOURCE_DIR`.
-No `-ffast-math`; `-ffp-contract=off` everywhere.
+    find_package(gtoint CONFIG REQUIRED)                  # cmake -DCMAKE_PREFIX_PATH=D:\gtoint
+    target_link_libraries(app PRIVATE gtoint::gtoint)     # copy ${gtoint_OPENMP_RUNTIME} next to app.exe on Windows
+
+## C++ (water / def2-SVP, spherical; geometry in bohr)
+```cpp
+#include <cstdio>
+#include <vector>
+#include <gtoint/gtoint.hpp>
+int main() {
+  using namespace gtoint;
+  const double f = bohr_per_angstrom;
+  const std::vector<Atom> water = {{8, {0, 0, 0.1173 * f}}, {1, {0, 0.7572 * f, -0.4692 * f}}, {1, {0, -0.7572 * f, -0.4692 * f}}};
+  const Basis basis = make_basis(water, load_gaussian94("data/basis/def2-svp.gbs"), Angular::Spherical);
+  const std::vector<double> S = overlap(basis), T = kinetic(basis);  // row-major nbf x nbf
+  std::vector<PointCharge> nuclei;
+  for (const Atom& a : water) nuclei.push_back({double(a.Z), a.position});
+  const std::vector<double> V = nuclear(basis, nuclei);  // V = -sum_C Z_C/|r-R_C|
+  const std::size_t n = basis.nbf();
+  double trS = 0, trT = 0, trV = 0;
+  for (std::size_t i = 0; i < n; ++i) { trS += S[i * n + i]; trT += T[i * n + i]; trV += V[i * n + i]; }
+  std::printf("nbf=%zu  Tr S=%.6f  Tr T=%.6f  Tr V=%.6f\n", n, trS, trT, trV);
+}  // prints: nbf=24  Tr S=24.000000  Tr T=81.328652  Tr V=-235.259527
+```
+
+## C
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <gtoint/gtoint.h>
+int main(void) {
+  const int Z[3] = {8, 1, 1};
+  const double f = 1.8897261246257702, xyz[9] = {0, 0, 0.1173 * f, 0, 0.7572 * f, -0.4692 * f, 0, -0.7572 * f, -0.4692 * f};
+  gtoint_basis* basis = NULL;
+  int64_t n = 0;
+  if (gtoint_basis_from_gaussian94(&basis, "data/basis/def2-svp.gbs", 3, Z, xyz, /*spherical=*/1, GTOINT_NORM_UNIT) ||
+      gtoint_basis_nbf(basis, &n)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
+  double* S = malloc((size_t)(n * n) * sizeof *S);
+  if (gtoint_overlap(basis, S, n * n, /*nthreads=*/0)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
+  double tr = 0;
+  for (int64_t i = 0; i < n; ++i) tr += S[i * n + i];
+  printf("nbf=%lld  Tr S=%.6f\n", (long long)n, tr);  /* nbf=24  Tr S=24.000000 */
+  free(S); gtoint_basis_destroy(basis);
+}
+```
+
+## Documentation
+- [docs/guide.md](docs/guide.md): building, basis sets, the three levels of API (tensors, shell blocks, density-contracted),
+  screening, threading, derivatives, error handling, memory, how it works.
+- [docs/conventions.md](docs/conventions.md): exact basis-function, ordering, normalisation, sign and layout conventions.
+- [docs/migrating_from_libcint.md](docs/migrating_from_libcint.md): `atm/bas/env` and function-by-function mapping.
+- Examples (`examples/`): `cpp_overlap`, `c_api`, `df_fit` (density fitting + RI-J), `gradient` (finite-difference check), `c_df`
+  (C ABI) are built and run against the installed tree by the ctest entry `install.consumer`;
+  `fortran_overlap` (not compiled here) and `python_ctypes` (needs a shared build, run once, see its README).
+- Accuracy notes vs libcint: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md); timings: [docs/benchmarks.md](docs/benchmarks.md);
+  design literature: [docs/literature.md](docs/literature.md).
+
+## Status and limitations
+- Developed and tested on Windows 11 only (see the platform table below for anything else); Linux/macOS presets are untested placeholders.
+- Maximum angular momentum 10 (derivatives 9); first derivatives only; no relativistic, spinor, spin-orbit or magnetic-field
+  integrals, no F12/Yukawa kernels, no ECPs, no grid integrals, no complex-valued integrals.
+- The library is built static; no shared-library switch in CMake yet (see `examples/python_ctypes/README.md`).
+- Bundled basis sets (`data/basis`, from the Basis Set Exchange) are not installed with the library.
+
+## Licence
+Licence to be decided by the owner.

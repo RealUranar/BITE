@@ -1,0 +1,493 @@
+# gtoint user guide
+
+Contents: [1 Building](#1-building-and-configuration) - [2 Using it](#2-using-gtoint-from-your-project) -
+[3 Basis sets](#3-defining-a-basis) - [4 Computing integrals](#4-computing-integrals-three-levels) -
+[5 Operators](#5-operators-and-parameters) - [6 Screening](#6-screening) - [7 Threading](#7-threading) -
+[8 Derivatives](#8-derivatives) - [9 Packed / pair outputs](#9-packed-and-pair-list-outputs) -
+[10 Error handling](#10-error-handling) - [11 Memory](#11-memory-and-practical-limits) - [12 Accuracy](#12-accuracy) -
+[13 How it works](#13-how-it-works)
+
+The exact definitions (basis functions, orderings, signs, layouts) are in [conventions.md](conventions.md);
+coming from libcint: [migrating_from_libcint.md](migrating_from_libcint.md). Everything below was run;
+the C++ snippets are lines of programs that were compiled with the toolchain of section 1 (the
+complete programs are `examples/*`), printed numbers are from those runs (water, def2-SVP, spherical,
+geometry of the examples: O (0, 0, 0.1173), H (0, +-0.7572, -0.4692) angstrom).
+
+## 1. Building and configuration
+
+Requirements: CMake >= 3.25, a C++20 compiler. The tested toolchain is Windows 11 with clang-cl 22
+(MSVC STL, Visual Studio 2022 for the SDK), MKL and Intel OpenMP from a project-local micromamba
+environment; see the platform table in the [README](../README.md) for what has been run elsewhere.
+
+    cmake -P cmake/Bootstrap.cmake                                   # once: .mambaenv/llvm (clang) and .mambaenv/env (MKL, iomp, ninja)
+    powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
+    cmake --install build\win-clang-release --prefix D:\gtoint       # headers, gtoint.lib, CMake package
+
+`tools\build.ps1` is the single entry point (configure, build, ctest; raw logs in `<builddir>\logs\`;
+`-BuildDir`, `-Target`, `-Label`, `-Filter`, `-Clean`, `-CMakeArgs '-DOPTION=value'`). Plain CMake needs a Visual Studio x64 developer environment
+(`build.ps1` imports it); the presets are in `CMakePresets.json`.
+The library is built **static** (`gtoint::gtoint`); there is no shared-library option in the CMake
+files yet (see [examples/python_ctypes](../examples/python_ctypes/README.md) for a shared build).
+
+| option (cache variable) | values, default | what it implies for you |
+|---|---|---|
+| `GTOINT_OPENMP` | `OFF` / `LLVM` / `IOMP`; default `IOMP` on Windows and Linux x86-64, `LLVM` on macOS, else `OFF` | `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `gtoint_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
+| `GTOINT_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` (Windows, Linux x86-64), `ACCELERATE` (macOS), else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). |
+| `GTOINT_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
+| `GTOINT_BUILD_TESTS` | `ON` | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
+| `GTOINT_BUILD_BENCH` | `OFF` | `gtoint_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
+| `GTOINT_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
+| `GTOINT_ENV_PREFIX` | `<source>/.mambaenv/env` | prefix of MKL / Intel OpenMP. |
+
+`gtoint::build_info()` (C: `gtoint_build_info()`) reports the configuration of the library you are linked
+against, e.g. `openmp=IOMP blas=MKL arch=x86-64-v3`; `gtoint::version_string()` is `major.minor.patch`.
+
+## 2. Using gtoint from your project
+
+CMake (the package config transports compile flags, the OpenMP runtime and MKL):
+
+    find_package(gtoint CONFIG REQUIRED)                 # -DCMAKE_PREFIX_PATH=<install prefix>
+    add_executable(app main.cpp)
+    target_link_libraries(app PRIVATE gtoint::gtoint)
+    if(gtoint_OPENMP_RUNTIME AND EXISTS "${gtoint_OPENMP_RUNTIME}")      # Windows + Intel OpenMP
+      add_custom_command(TARGET app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${gtoint_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:app>")
+    endif()
+
+Use the same compiler family (and CRT setting) as the installed library. Pure C programs link through
+a C++ linker: enable `CXX` next to `C` in `project()` (`examples/c_api/CMakeLists.txt`).
+
+* **C++:** `#include <gtoint/gtoint.hpp>` (namespace `gtoint`).
+* **C:** `#include <gtoint/gtoint.h>`; every function returns a status; objects are opaque handles.
+* **Fortran:** `iso_c_binding` interfaces to the C ABI, see `examples/fortran_overlap/main.f90`
+  (not compiled here: no Fortran compiler was available). Arrays are row-major: a Fortran array
+  `T(nk,nj,ni)` receives the C tensor `[i][j][k]`.
+* **Python:** `ctypes` against a shared build, `examples/python_ctypes/gtoint_water.py` (run and
+  checked with a shared build of the sources; the stock CMake build is static).
+
+## 3. Defining a basis
+
+A `Basis` is immutable and may be shared by any number of threads. It holds shells in the order you give
+them; `Basis::nbf()`, `nshell()`, `offset(i)`, `shell(i)` (a `ShellView` for the engines) describe it.
+`Angular` (cartesian or real spherical) and `Normalization` are properties of the whole basis.
+Everything is defined in [conventions.md](conventions.md#2-basis-functions); the rules you need
+daily: lengths in bohr, user coefficients of *normalised primitives* with the default `Unit`, spherical
+p shells ordered (y, z, x), contraction index slowest.
+
+**From arrays** (also general contractions: `ncontr` functions sharing the primitives):
+
+```cpp
+    gtoint::Shell p;  // p shell, 2 primitives, 2 contracted functions
+    p.l = 1;
+    p.center = {0.0, 0.0, 0.0};
+    p.exponents = {1.2, 0.3};
+    p.coefficients = {0.6, 0.5,   // contracted function 0: coefficients[0*nprim + p]
+                      0.2, 0.9};  // contracted function 1: coefficients[1*nprim + p]
+    p.ncontr = 2;
+    // ... a second shell s ...
+    const gtoint::Basis b({p, s}, gtoint::Angular::Spherical);  // Normalization::Unit
+```
+
+With `s` an s shell at z = 1.5 bohr this gives `nshell = 2`, `nbf = 7` (p: 2 x 3, s: 1), `offset(1) = 6`.
+Function `k = 1`, component `x` of shell 0 has index `0 + 1*3 + 2 = 5`; its self-overlap is 1 (`Unit`),
+its overlap with `x`, `k = 0` is 0.933131384419, with `y`, `k = 0` it is 0 (printed by the snippet).
+C: `gtoint_basis_create(&h, nshell, l, centers, nprim, ncontr, exponents, coefficients, spherical, normalization)`
+with flat arrays (`centers[3*i..]`, exponents of shell 0, then shell 1, ...; per shell `ncontr*nprim`
+coefficients, contraction-major) - `examples/python_ctypes/gtoint_water.py` shows it.
+
+**From Gaussian94 files** (as downloaded from the Basis Set Exchange, format "gaussian94"):
+
+```cpp
+    const gtoint::BasisSet set = gtoint::load_gaussian94(path);   // or parse_gaussian94(text)
+    const gtoint::Basis basis = gtoint::make_basis(water, set, gtoint::Angular::Spherical);
+```
+
+`make_basis(atoms, set, angular, norm)` takes `std::span<const Atom>` (`{Z, {x,y,z}}` in bohr) and places the
+element's shells on every atom, atom by atom, setting `Shell::atom` (needed by the gradient helpers). The parser
+accepts `!` comments, `****` separators, `D` exponents, scale factors, shell types `S P D F G H I K L M N`
+(l = 0..10) and `SP` (split into s and p); an unknown element raises `std::out_of_range`. It always produces
+`ncontr = 1` shells: a generally contracted set written with zero-padded blocks (e.g. cc-pVTZ from the BSE)
+stays a list of segmented shells and is correct but does not use the general-contraction speed-up; to
+get true general contractions build the `Shell`s yourself. Files are looked up where *you* point
+them: the bundled sets are **not installed** with the library (the examples take the repository's
+`data/basis` directory).
+
+**Bundled sets** (`data/basis/*.gbs`, from the Basis Set Exchange, elements H-Kr unless noted,
+see `data/basis/README.md`): `sto-3g`, `def2-svp`, `def2-tzvp`, `cc-pvdz`, `cc-pvtz`, `cc-pvqz`,
+`cc-pv6z` (H, C, N, O), and the fitting sets `def2-universal-jkfit`, `def2-svp-rifit`, `def2-tzvp-rifit`,
+`cc-pv6z-rifit`. Please cite the original basis-set papers.
+
+**Cartesian or spherical?** Choose what the basis was designed for (def2 and cc-pVnZ: spherical).
+A cartesian basis with `Unit` normalises only the axis component `x^l` (mixed components like `xy`
+have self-overlap 1/3 for d); a cartesian shell has more functions than a spherical one for `l >= 2`.
+Engines and drivers must see one angular type: combining bases of different `Angular` in one call throws
+`std::invalid_argument`. Highest angular momentum: `max_angular_momentum = 10` (derivatives: 9).
+
+**Normalisation modes.** `Unit` (default): file coefficients, contracted functions normalised;
+`Primitive`: primitives normalised, contraction as given; `Raw`: coefficients used as they are. Use `Raw`
+to import coefficients from another program that already contains its normalisation
+(`migrating_from_libcint.md`).
+
+## 4. Computing integrals: three levels
+
+### 4.1 Whole tensors (`drivers.hpp`)
+
+```cpp
+    const std::vector<double> S = gtoint::overlap(basis), T = gtoint::kinetic(basis);  // row-major nbf x nbf
+```
+
+Each driver exists in two forms: returning a `std::vector<double>`, or writing into your buffer
+(`double* out`, completely overwritten; the size is in the table of [conventions.md](conventions.md#5-tensor-layouts)).
+`ExecOptions` selects threads, `omega` and screening. The list: `overlap`, `overlap(bra, ket)`,
+`kinetic`, `nuclear(basis, charges)`, `multipole(basis, origin, order)`, `coulomb_2c(aux)` and
+`coulomb_2c(bra, ket)`, `coulomb_3c(orb, aux)`, `overlap_3c(orb, aux)`, `coulomb_4c(orb)`, packed and
+pair-list three-centre tensors. The C counterparts are `gtoint_overlap`, `gtoint_kinetic`, ... with
+the buffer capacity `nout` in doubles (`GTOINT_ERR_BUFFER_TOO_SMALL` instead of overrunning) and
+`nthreads`.
+
+The vector-returning overloads value-initialise their result serially; for very large tensors
+use the pointer form with a buffer you allocated and touched once.
+
+### 4.2 Shell blocks with `Engine` (`engine.hpp`)
+
+For your own loops over shells (direct SCF, screening of your own, feeding a GPU, ...). An `Engine`
+computes one shell tuple at a time into an internal buffer and returns a span onto it.
+
+**Rules.** (1) An `Engine` is **not thread-safe**: create one per thread (cheap); any number of engines may
+read the same `Basis` concurrently. (2) The returned span is valid only until the next computing call
+on the same engine (or its destruction); copy what you need. Moving an engine keeps spans valid.
+(3) The `ShellView`s must come from a `Basis` whose `Angular` equals the engine's; the view points into
+the `Basis` it came from, so the basis must outlive it. (4) Block layouts: `[dim a][dim b]...`,
+see conventions section 5; `Engine::dim(s)` is the extent of one index.
+
+```cpp
+    std::vector<double> S(n * n, 0.0);
+    std::atomic<std::size_t> next{0};
+    auto work = [&] {
+      gtoint::Engine eng(orb.angular());  // per-thread engine; the Basis is shared read-only
+      for (std::size_t i; (i = next.fetch_add(1)) < orb.nshell();) {
+        const gtoint::ShellView a = orb.shell(i);
+        for (std::size_t j = 0; j <= i; ++j) {
+          const gtoint::ShellView b = orb.shell(j);
+          const std::span<const double> blk = eng.overlap(a, b);  // [dim a][dim b], valid until the next call
+          const int da = eng.dim(a), db = eng.dim(b);
+          for (int p = 0; p < da; ++p)
+            for (int q = 0; q < db; ++q) {
+              S[(a.offset + p) * n + (b.offset + q)] = blk[std::size_t(p) * db + q];
+              S[(b.offset + q) * n + (a.offset + p)] = blk[std::size_t(p) * db + q];
+            }
+        }
+      }
+    };
+    std::vector<std::thread> pool;
+    for (int t = 0; t < 4; ++t) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+```
+
+The result equals the driver's `overlap(orb)` bit for bit (printed difference 0). The same pattern
+with `#pragma omp parallel` works, provided each thread constructs its own engine. An engine call
+throws `std::invalid_argument` for malformed shells or a wrong angular type. The C functions
+(`gtoint_engine_create`, `gtoint_engine_overlap(e, basis_a, ia, basis_b, ib, out, nout, &nwritten)`, ...)
+copy the block into your buffer and report the needed size in `nwritten` when `nout` is too small.
+
+### 4.3 Density-contracted drivers (`density_fitting.hpp`, `fock.hpp`)
+
+When you only need `gamma_P = sum D_{mu nu} (mu nu|P)`, `J = sum_P c_P (mu nu|P)`, an RI fit or `J`/`K`
+matrices, do not build the tensor: these drivers compute every block, contract it immediately and drop it
+(memory `O(n^2 + naux)` per density). Layouts and definitions: conventions sections 4 and 5.
+
+| function | result |
+|---|---|
+| `contract_3c_density(orb, aux, metric, D)` | `gamma[d][P]` |
+| `contract_3c_coefficients(orb, aux, metric, c)` | `J[d][mu][nu] = sum_P c[d][P] T[mu][nu][P]` |
+| `DensityFitter(aux, FitOptions)` | factorises `M` once; `fit(orb, D, &results)`, `solve(...)`, `coulomb_matrix(...)` |
+| `fit_density(orb, aux, D, opt)` | one-shot fit |
+| `coulomb_matrix_ri(orb, aux, D)` | RI-J with the Coulomb-metric fit |
+| `build_jk(orb, D, want_j, want_k)` | `J`, `K` from four-centre integrals, integral-direct, 8-fold symmetric |
+| `function_integrals(basis)` | `int chi_mu d^3r` |
+
+`FitOptions`: `metric` (`Coulomb`: default; `Overlap`), `exec` (threads, `omega`, screening),
+`conserve_charge` (exact `sum_P c_P int chi_P = Tr(D S)`), `solver` (`Auto`: Cholesky, eigen-decomposition
+pseudo-inverse if Cholesky fails or the condition estimate exceeds `max_condition = 1e12`; `Cholesky`:
+throws `std::runtime_error` if `M` is not numerically positive definite; `Eigen`). `info()` reports the method,
+the condition estimate, dropped eigenvectors and the reason. `FitResult` (per density, on request):
+`charge_target`, `charge_fit`, `lagrange`, `projection`, `metric_norm`, `residual`, and
+`error_norm(exact)` = `exact - 2 projection + metric_norm`, the metric norm of the fit error, where `exact`
+is `(rho|rho) = Tr(D J)` from `build_jk`.
+
+The workflow below is `examples/df_fit/main.cpp` (core-Hamiltonian density of water with
+5 doubly occupied orbitals; `N = Tr(DS) = 10`; def2-universal-jkfit, `naux = 113`):
+
+```cpp
+    const gtoint::JKResult jk = gtoint::build_jk(orb, D, /*want_j=*/true, /*want_k=*/false);
+    const double rho_rho = dot(D, jk.J);  // (rho|rho) = Tr(D J[D])
+    ...
+      gtoint::FitOptions opt;  // metric Coulomb, omega 0, rigorous screening 1e-14
+      opt.conserve_charge = conserve;
+      const gtoint::DensityFitter fitter(aux, opt);
+      std::vector<gtoint::FitResult> res;
+      const std::vector<double> c = fitter.fit(orb, D, &res);  // c[P], naux values for one density
+      const gtoint::FitResult& r = res[0];
+      const double err2 = r.error_norm(rho_rho);  // ||rho - rho_fit||^2 in the Coulomb metric
+    ...
+    const Mat J_ri2 = gtoint::coulomb_matrix_ri(orb, aux, D);  // one-shot: plain Coulomb fit
+```
+
+Output (`df_fit`):
+
+    electrons Tr(DS) = 10.0000000000          (rho|rho) = 138.3000939219
+    [plain]       electrons in fit = 10.0007395326   fit error = 2.064193e-04   relative 1.492547e-06   Cholesky, condition 5.532e+07
+    [constrained] electrons in fit = 10.0000000000   fit error = 2.065163e-04   relative 1.493247e-06
+    trace(J direct) = 187.0386834381   trace(J RI) = 187.0388535428   max |J RI - J direct| = 9.026324e-05
+
+The plain Coulomb fit does not conserve the electron number (10.00074); `conserve_charge` restores it
+exactly at a negligible change of the fit error. The RI error of `J` (9e-5 here) is the property of the
+fitting basis, not of the integrals. `examples/c_df` runs the same workflow through the C ABI
+(`gtoint_fitter_create`, `gtoint_fitter_fit`, `gtoint_fitter_coulomb_matrix`, `gtoint_build_jk`) with a
+diagonal model density.
+
+## 5. Operators and parameters
+
+All signs and definitions: [conventions.md](conventions.md#4-operators-and-sign-conventions).
+
+```cpp
+    const std::vector<gtoint::PointCharge> charges = {{+1.0, {0.0, 0.0, 3.0}}, {-0.5, {1.0, 0.0, -2.0}}};
+    const auto V = gtoint::nuclear(orb, charges);  // -sum_C q_C <mu|1/|r-R_C||nu>
+    const std::array<double, 3> origin = {0.0, 0.0, 0.0};
+    const auto dip = gtoint::multipole(orb, origin, 1);  // [3][mu][nu]: x, y, z
+    gtoint::ExecOptions opt;
+    opt.omega = 0.4;
+    const auto lr = gtoint::coulomb_2c(aux, opt);
+    opt.omega = -0.4;
+    const auto sr = gtoint::coulomb_2c(aux, opt);
+```
+
+* **Nuclear attraction** takes any list of point charges (positive = attractive, negative allowed, any
+  positions, e.g. an embedding point-charge field); `charge = +Z` for nuclei. The charge list is processed
+  inside the kernel (no loop over charges needed on your side).
+* **Multipoles** up to order 4 about an arbitrary origin; the integrals are `<mu|(r-O)^...|nu>` without
+  the electron's negative charge. Orders 0-2 are compared with libcint in the test suite, orders 3-4 with
+  overlaps of shifted-power shells.
+* **Range separation** `omega`: `0` -> `1/r`, `> 0` -> `erf(omega r)/r`, `< 0` -> `erfc(|omega| r)/r`;
+  `erf + erfc = 1/r`: for `(P|Q)` of water/def2-universal-jkfit with `omega = +-0.4` the largest deviation of the sum
+  from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `gtoint_exec_options`, or the
+  `omega` argument of the older C functions).
+
+## 6. Screening
+
+The Coulomb and three-centre drivers (`coulomb_2c/3c/4c`, `overlap_3c`, the packed and pair-list variants,
+the contracted drivers, `build_jk`) screen shell blocks by default through `ExecOptions::screening`:
+
+| field | default | meaning |
+|---|---|---|
+| `enabled` | `true` | |
+| `threshold` | `1e-14` | absolute, in the natural unit of the integral; `<= 0` disables screening |
+| `mode` | `Rigorous` | `Rigorous` or `Estimate` |
+
+**What the default guarantees.** A shell block is skipped (written as exact zeros) only if a *rigorous*
+upper bound of the absolute value of every element of the block is below the threshold: Schwarz
+(`|(ab|cd)| <= Q_ab Q_cd`, `|(ab|P)| <= Q_ab Q_P`, `|(P|Q)| <= Q_P Q_Q`, valid for `1/r`, erf and erfc), and a
+Gaussian-envelope bound for the three-centre overlap. Hence `|screened - unscreened| < threshold` for every
+element (up to rounding of the bound), and blocks that *are* computed are bit-identical to the
+unscreened ones. One-electron drivers and all derivative drivers never screen.
+
+**Density-contracted drivers** additionally skip blocks whose bound times the density block maximum
+(`gamma`, `build_jk`) or the coefficient maximum (`J`) is below the threshold: each skipped block changes an
+element by at most `nfunc * threshold * max(1, w)`. Measured deviations at the default threshold relative
+to `max|result|` (water, benzene, decane, Fe(CO)5, water dimer at 10 A, SVP/TZVP + jkfit): Coulomb
+contraction <= 3e-15, three-centre overlap <= 2.2e-14, `J`/`K` <= 1e-15; at `1e-12` / `1e-9` the absolute
+error stays below 5e-12 / 6e-9 (`gamma`) and 8e-13 / 8e-10 (`J`, `K`).
+
+**Switching off:** `opt.screening = gtoint::Screening::off();` (or `enabled = false` or `threshold = 0`;
+C: `screening = GTOINT_SCREEN_OFF`). Every unique shell tuple is then computed. On the water example the
+default and the unscreened `coulomb_3c` are identical (difference 0); screening only removes blocks in
+larger or more extended systems.
+
+**`Mode::Estimate`** (`coulomb_3c*` and the pair-list helpers only; the other drivers treat it like
+`Rigorous`) adds a *non-rigorous* distance-dependent estimate (bra envelope charge times the far field of the
+auxiliary multipole beyond the extents of both distributions; for erfc the short-range potential of a distant
+`P` is taken as zero). It skips more blocks for long molecules and, above all, for erfc with large
+`|omega|`; its error is not guaranteed. Measured maximum error in the tests (water dimer at 10 A, decane,
+benzene; `1/r`, erf, erfc with `|omega| = 0.3`; thresholds 1e-14 .. 1e-8) <= 1.0 x threshold, the test
+enforces 10 x threshold. It is least tight for very diffuse auxiliary functions and cartesian high-`l`
+auxiliaries. The gain over `Rigorous` is small for `1/r` and erf. Use it only when you have checked your
+system class, and keep `Rigorous` for reference results.
+
+```cpp
+    gtoint::ExecOptions loose;
+    loose.screening.threshold = 1e-8;
+    loose.screening.mode = gtoint::Screening::Mode::Estimate;
+```
+
+## 7. Threading
+
+Library threads are OpenMP threads (`GTOINT_OPENMP` != `OFF`).
+
+* `ExecOptions::nthreads` (C: `nthreads` / `gtoint_exec_options::nthreads`): number of threads of the team;
+  `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. The library never
+  calls `omp_set_num_threads` and does not change the caller's OpenMP ICVs.
+* Work is cut into tasks of about equal estimated cost (shell pair x range of kets or auxiliary shells),
+  handed out dynamically, largest first; one scratch workspace per thread; pair data and Schwarz factors
+  are built once per call, in parallel.
+* **Determinism.** Every output element (including the zeros of screened blocks) is written exactly once by one
+  kernel call that does not depend on scheduling, so **results are bit-identical for every thread count**. For
+  the density-contracted drivers (`contract_3c_*`, `build_jk`, derivative gradients) the chunk boundaries and
+  the order in which partial sums are folded do not depend on the thread count, so these are bit-identical
+  too. The one exception is the factorisation of the fitting metric in `DensityFitter`: `gamma` is bit-identical,
+  but with MKL the Cholesky / solve results may differ in the last bits between thread counts
+  (`c` agrees to about `1e-16 x condition`); the solve is done vector by vector, so it does not depend on how
+  many densities are fitted together. Identical results between *different builds* (compiler, `GTOINT_ARCH`,
+  OpenMP on/off) are not claimed.
+* **Your OpenMP.** The drivers open their own `omp parallel num_threads(nt)` region. Called from inside
+  one of your parallel regions they follow the ordinary OpenMP nesting rules (by default a nested region is
+  executed by a single thread), so call them from serial code or pass `nthreads = 1` when you parallelise
+  over geometries or densities yourself. `Engine`/`DerivEngine` do no threading: use one per thread (OpenMP or
+  `std::thread`, section 4.2).
+* **MKL threads** (`GTOINT_BLAS=MKL`) are used only by the linear algebra of the density fitter. With
+  `nthreads > 0` the library sets MKL's *thread-local* thread count to `nthreads` for the duration of each
+  call (and restores it); with `nthreads <= 0` MKL keeps its own default (`MKL_NUM_THREADS`/`OMP_NUM_THREADS`).
+  With `GTOINT_OPENMP` = `LLVM` or `OFF`, MKL is the sequential variant. MKL threading is `intel_thread`,
+  i.e. Intel OpenMP: the same runtime as the drivers.
+
+## 8. Derivatives
+
+First derivatives with respect to centre coordinates, all classes (`derivatives.hpp`). Signs and layouts are
+in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
+
+* `d/dA` of a function centre (or point-charge position), **not** the electron gradient: **`d/dA = - libcint ip`**.
+* Whole tensors, "ip1" form (derivative with respect to the centre of the first function index):
+  `overlap_deriv`, `kinetic_deriv`, `nuclear_deriv` (function centres only), `multipole_deriv`,
+  `coulomb_2c_deriv`, `coulomb_3c_deriv_orb/aux`, `overlap_3c_deriv_orb/aux`, `coulomb_4c_deriv`
+  (memory `24 n^4` bytes: n = 100 needs 2.4 GB). Layout `[3][mu][nu]...`, i.e. `(x*n + mu)*n + nu`.
+  The derivative with respect to the *second* index follows by symmetry (`dS_{mu nu}/dB_nu = (dS/dA)[x][nu][mu]`).
+* Shell blocks `DerivEngine`: **all centres** `[centre][xyz][...]`; translational invariance is used to save one
+  centre of work, so the sum over centres is zero up to rounding (zero exactly in the printed example:
+  `dS/dA + dS/dB` for an O p shell and an H s shell, max |.| = 0). `nuclear_all` includes the derivative with
+  respect to every charge position.
+* Gradient helpers (density-contracted, no derivative tensor is formed), result `[natom][3]` = `dE/dR_atom`:
+  `overlap_gradient(b, W)`, `kinetic_gradient(b, D)`, `nuclear_gradient(b, q, D, qatom)`,
+  `coulomb_3c_gradient(orb, aux, D, c)` (RI-J term), `coulomb_2c_gradient(aux, c, c2)`. They need
+  `Shell::atom` (set by `make_basis`; `std::invalid_argument` otherwise). `nuclear_gradient` returns the
+  function-centre *and* charge-position parts (charge `k` goes to atom `qatom[k]`; empty `qatom`: atom `k`;
+  `-1`: dropped, for fixed external charges).
+* The derivative drivers do not screen; results are bit-identical for every thread count.
+
+`examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
+differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
+
+```cpp
+    const std::vector<double> gV = gtoint::nuclear_gradient(basis, q, D);  // Tr(D dV/dR_a)
+    const std::vector<double> gS = gtoint::overlap_gradient(basis, W);     // Tr(W dS/dR_a)
+    std::vector<double> g(3 * std::size_t(natom));
+    for (std::size_t i = 0; i < g.size(); ++i) g[i] = gV[i] - gS[i];
+```
+
+Output: `E = -100.0211269066`, O z-gradient `2.70194434` (analytic = finite difference to all printed digits),
+`max |analytic - finite difference| = 8.1e-09`, sum over atoms of every component ~1e-15 (translational
+invariance), gradient norm `4.1175126987`.
+
+## 9. Packed and pair-list outputs
+
+For large systems the dense `[mu][nu][P]` tensor wastes half its memory (`mu <-> nu`) and most of the rest
+on negligible blocks. Index formulas: [conventions.md](conventions.md#5-tensor-layouts).
+
+```cpp
+    const auto packed = gtoint::coulomb_3c_packed(orb, aux);
+    ... packed[gtoint::packed_pair_index(mu, nu) * naux + P] ...   // mu >= nu; pair = mu(mu+1)/2 + nu
+    const auto pairs = gtoint::coulomb_3c_significant_pairs(orb, aux, loose);   // std::vector<gtoint::ShellPair>{i, j}, i >= j
+    std::vector<double> blocks(gtoint::pair_blocks_size(orb, aux, pairs));
+    gtoint::coulomb_3c_pairs(orb, aux, pairs, blocks.data(), loose);
+```
+
+Water/def2-SVP + jkfit: packed size `n(n+1)/2 * naux = 33900` doubles (dense: 65088); packed values equal the dense
+ones (max difference 0). With `Estimate`/1e-8 all 78 shell pairs survive here (36386 doubles in the pair-list).
+`*_significant_pairs` keeps the shell pairs `i >= j` (sorted by `i`, then `j`) that have at least one auxiliary
+block above the screening threshold (all pairs with screening off); `pair_blocks_size` is
+`sum dim(i) dim(j) naux`. You may pass any pair list with `j <= i`. The C ABI: `gtoint_coulomb_3c_packed`,
+`gtoint_coulomb_3c_significant_pairs` (size query with `pairs = NULL`), `gtoint_pair_blocks_size`,
+`gtoint_coulomb_3c_pairs`, and the `*_overlap_3c_*` twins.
+
+## 10. Error handling
+
+**C++.** Exceptions derived from `std::exception`; nothing is swallowed.
+
+| exception | when |
+|---|---|
+| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0 or non-finite, wrong coefficient count, non-positive contraction norm: the message names the shell index); bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
+| `std::runtime_error` | unreadable or malformed basis-set file (with the line number); `Solver::Cholesky` on a metric that is not numerically positive definite |
+| `std::out_of_range` | element not in the `BasisSet` (`make_basis`), unknown `Z` in `element_symbol` |
+| `std::bad_alloc` | tensors or workspaces too large |
+
+A failed driver leaves its output buffer in an unspecified state. Printed examples:
+`gtoint::Basis: shell 0: exponents must be finite and > 0`; `gtoint: bases combined in one call must
+have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for element Z=60`.
+
+**C ABI.** No exception crosses it. Every function returns an `int`: `GTOINT_OK` (0),
+`GTOINT_ERR_INVALID_ARGUMENT` (1: null pointer, bad `l`/order/index, inconsistent bases), `GTOINT_ERR_BUFFER_TOO_SMALL` (2),
+`GTOINT_ERR_IO` (3: basis file unreadable/malformed, element missing), `GTOINT_ERR_OUT_OF_MEMORY` (4),
+`GTOINT_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `gtoint_last_error()` returns the message
+of the **calling thread** (valid until the next gtoint call on that thread; never NULL; `gtoint_deriv_last_error()`
+is an alias). **The contracted drivers (`gtoint_fitter_*`, `gtoint_build_jk`, `gtoint_contract_3c_*`,
+`gtoint_coulomb_matrix_ri`, `gtoint_fit_density`) report through a separate thread-local message,
+`gtoint_contracted_last_error()`**; check both or the right one (`examples/c_df/main.c` prints both).
+`*_create` sets `*out = NULL` on failure; `*_destroy(NULL)` is fine. Every output capacity is checked
+(`nout`, `nD`, `nc`, ...): too small gives `GTOINT_ERR_BUFFER_TOO_SMALL` and nothing is written; the
+engine functions then store the required size in `*nwritten`. Example (Python, `ctypes`):
+
+    expected error: gtoint status 3: cannot open basis file: data/basis\no-such-basis.gbs
+
+## 11. Memory and practical limits
+
+Doubles written (multiply by 8 for bytes); `n` orbital functions, `naux` auxiliary functions:
+
+| tensor | doubles | water/def2-SVP (n = 24) + jkfit (naux = 113) |
+|---|---|---|
+| `overlap` etc. | `n^2` | 576 |
+| `multipole` | `ncomp n^2` | |
+| `coulomb_3c` dense | `n^2 naux` | 65 088 (0.52 MB) |
+| `coulomb_3c_packed` | `n(n+1)/2 naux` | 33 900 (measured) |
+| pair list | `sum dim(i) dim(j) naux` | `pair_blocks_size(...)` |
+| `coulomb_4c` | `n^4` | 331 776 (2.65 MB); n = 100: 800 MB; n = 150: 4 GB |
+| `coulomb_4c_deriv` | `3 n^4` | n = 100: 2.4 GB |
+| contracted drivers | `O(ndens (n^2 + naux))` | independent of the 3-index tensor |
+
+Use `build_jk` instead of `coulomb_4c` beyond very small systems, and `contract_3c_*` / `DensityFitter` /
+`coulomb_matrix_ri` instead of dense `coulomb_3c`. The driver's own workspace (per thread) is small
+compared to these outputs. Size limits: C ABI counts are `int64_t` (`nbf`, `nout`) but shell counts, `ndens`
+and `nvec` are `int`; `Basis` itself uses `std::size_t`; max `l` 10 (derivatives 9). `(10,10|10,10)` four-centre blocks
+(L = 40, a 150 MB block) are not tested.
+
+## 12. Accuracy
+
+Integrals are evaluated to double precision (target ~1e-14 absolute at the kernels' own accuracy, see the
+tests: golden data, identities, comparison with libcint). Screening adds at most the threshold (section 6).
+Independent measurements, including digit loss of libcint for high total angular momentum (three-centre
+overlap `L = la+lb+lc > 7`, one-electron integrals `la+lb > 8`) where gtoint stays near 1e-14, are in
+[libcint_accuracy_notes.md](libcint_accuracy_notes.md). Timings against libcint: [benchmarks.md](benchmarks.md).
+If you compare with libcint, remember that the two programs differ in primitive and block cutoffs
+(libcint: `PTR_EXPCUTOFF`, default 60) and that for cartesian shells with `l >= 2` the *normalisation* differs
+unless you convert the coefficients (migration guide).
+
+## 13. How it works
+
+(Short version; design rationale and references: [literature.md](literature.md).)
+
+* **McMurchie-Davidson.** Products of Gaussians on two centres are expanded in Hermite Gaussians with
+  expansion coefficients `E^{ab}_t`; Coulomb-type integrals then reduce to Hermite integrals `R_{tuv}` generated
+  from Boys functions `F_m(T)` (Taylor expansion around tabulated grid points, upward recursion for large `T`, vectorised across arguments; accuracy of about 1 ulp against 60-digit references). Bra and ket interact only through
+  `R`, so contraction coefficients or a density can be folded in *before* the Hermite-to-cartesian step.
+  One-electron, nuclear attraction, `(P|Q)`, `(ab|P)`, `(ab|cd)` share this machinery; differentiation with
+  respect to a centre shifts a Hermite index.
+* **Pair data.** For every shell pair (and primitive pair) the centre, exponent sum, prefactor and `E` coefficients
+  are built once per call (in parallel) and reused by all tuples; negligible primitive pairs are dropped.
+  Auxiliary functions are used as solid-harmonic Hermite expansions.
+* **Batching.** The kernels work on batches of primitive quartets / shell tuples of the same class with
+  explicit SIMD (width 4/2/1, AVX2 on x86-64) so the lanes stay full also for low contraction degrees;
+  Boys functions and Hermite recursions are vectorised.
+* **Gauss-Hermite one-body kernels.** Overlap, kinetic, multipoles and the three-centre overlap are evaluated with
+  Gauss-Hermite quadrature of the one-dimensional factors (for the three-centre overlap this removed the
+  cancellation of the textbook recurrence at high angular momentum).
+* **Drivers.** Unique shell tuples only (permutational symmetry), cost-balanced tasks, Schwarz screening,
+  results written once per element; contracted drivers fold partial sums in chunk order.
+* **Derivatives.** Hermite method for Coulomb classes and the nuclear gradient helpers, cartesian
+  `l+1` / `l-1` shell combinations for the one-electron and three-centre-overlap derivatives.
