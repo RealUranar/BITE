@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+if("@GTOINT_BLAS@" STREQUAL "MKL")
+  set(MKL_LINK static)
+  set(MKL_INTERFACE lp64)
+  set(MKL_THREADING @GTOINT_MKL_THREADING@)
+  find_dependency(MKL CONFIG)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/gtointTargets.cmake")

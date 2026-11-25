@@ -1,0 +1,9 @@
+name: gtoint-env
+channels:
+   - https://software.repos.intel.com/python/conda
+   - conda-forge
+dependencies:
+   - ninja
+   - mkl-devel
+   - mkl-static
+   - intel-openmp

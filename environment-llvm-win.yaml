@@ -1,0 +1,9 @@
+name: gtoint-llvm
+channels:
+   - conda-forge
+dependencies:
+   # Separate prefix: conda-forge clang pulls llvm-openmp, which conflicts with intel-openmp.
+   - clang=22.1.8
+   - lld=22.1.8
+   - compiler-rt=22.1.8
+   - llvm-tools=22.1.8

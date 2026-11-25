@@ -1,0 +1,23 @@
+// gtoint - Gaussian molecular integrals. Public umbrella header.
+#pragma once
+
+#include "gtoint/config.hpp"
+
+namespace gtoint {
+
+struct Version {
+  int major;
+  int minor;
+  int patch;
+};
+
+/// Library version as numbers.
+Version version() noexcept;
+
+/// Library version as "major.minor.patch" (never null, never empty).
+const char* version_string() noexcept;
+
+/// One-line description of the build configuration (OpenMP / BLAS / arch).
+const char* build_info() noexcept;
+
+}  // namespace gtoint

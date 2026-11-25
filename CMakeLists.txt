@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.25)
+project(gtoint VERSION 0.1.0 LANGUAGES CXX DESCRIPTION "Gaussian molecular integrals")
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+include(Options)
+
+# ---- library -------------------------------------------------------------
+set(_gtoint_src_dirs core math md integrals drivers capi)
+set(GTOINT_SOURCES "")
+foreach(_d IN LISTS _gtoint_src_dirs)
+  file(GLOB _s CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_d}/*.cpp")
+  list(APPEND GTOINT_SOURCES ${_s})
+endforeach()
+
+configure_file(include/gtoint/config.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/gtoint/config.hpp" @ONLY)
+
+add_library(gtoint STATIC ${GTOINT_SOURCES})
+add_library(gtoint::gtoint ALIAS gtoint)
+target_include_directories(gtoint
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(gtoint PUBLIC cxx_std_20)
+gtoint_apply_options(gtoint)
+
+# ---- optional libcint reference (another task provides this file) --------
+if(GTOINT_WITH_LIBCINT_REF AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/LibcintRef.cmake")
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/LibcintRef.cmake")
+endif()
+
+# ---- tests ---------------------------------------------------------------
+if(GTOINT_BUILD_TESTS)
+  enable_testing()
+  add_library(gtoint_test_common INTERFACE)
+  target_include_directories(gtoint_test_common INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/doctest")
+
+  function(gtoint_add_test_exe kind)
+    file(GLOB _t CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${kind}/*.cpp")
+    set(_name gtoint_tests_${kind})
+    add_executable(${_name} "${CMAKE_CURRENT_SOURCE_DIR}/tests/main.cpp" ${_t})
+    target_link_libraries(${_name} PRIVATE gtoint::gtoint gtoint_test_common ${ARGN})
+    gtoint_apply_options(${_name})
+    if(WIN32 AND GTOINT_OPENMP STREQUAL "IOMP")
+      # the app directory wins the DLL search: guarantees libiomp5md from the env, never another runtime
+      add_custom_command(TARGET ${_name} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${GTOINT_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:${_name}>")
+    endif()
+    if(WIN32 AND CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+      # VS puts its own (different) ASan DLL on PATH; use the one matching clang
+      get_filename_component(_llvm_root "${CMAKE_CXX_COMPILER}/../../.." ABSOLUTE)
+      file(GLOB _asan_dll "${_llvm_root}/lib/clang/*/lib/windows/clang_rt.asan_dynamic-x86_64.dll")
+      if(_asan_dll)
+        add_custom_command(TARGET ${_name} POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_asan_dll} "$<TARGET_FILE_DIR:${_name}>")
+      endif()
+    endif()
+    add_test(NAME ${kind} COMMAND ${_name})
+    set_tests_properties(${kind} PROPERTIES LABELS ${kind})
+  endfunction()
+
+  gtoint_add_test_exe(unit)
+  gtoint_add_test_exe(properties)
+  gtoint_add_test_exe(golden)
+  if(GTOINT_WITH_LIBCINT_REF AND TARGET cint_ref)
+    gtoint_add_test_exe(ref cint_ref)
+  endif()
+endif()
+
+# ---- bench / tools / reference: only when they carry a CMakeLists.txt ------
+if(GTOINT_BUILD_BENCH AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+  add_subdirectory(bench)
+endif()
+foreach(_d tools reference)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_d}/CMakeLists.txt")
+    add_subdirectory(${_d})
+  endif()
+endforeach()
+
+# ---- install / package config -------------------------------------------
+install(TARGETS gtoint gtoint_openmp gtoint_blas EXPORT gtointTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY include/gtoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} FILES_MATCHING PATTERN "*.hpp")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/gtoint/config.hpp"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gtoint)
+install(EXPORT gtointTargets NAMESPACE gtoint:: FILE gtointTargets.cmake
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
+configure_package_config_file(cmake/gtointConfig.cmake.in
+  "${CMAKE_CURRENT_BINARY_DIR}/gtointConfig.cmake"
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/gtointConfigVersion.cmake"
+  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/gtointConfig.cmake"
+              "${CMAKE_CURRENT_BINARY_DIR}/gtointConfigVersion.cmake"
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gtoint)

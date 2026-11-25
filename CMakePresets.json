@@ -1,0 +1,71 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "common-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "windows-base",
+      "hidden": true,
+      "inherits": "common-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "environment": {
+        "PATH": "${sourceDir}/.mambaenv/llvm/Library/bin;${sourceDir}/.mambaenv/env/Library/bin;${sourceDir}/.mambaenv/env;$penv{PATH}"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "${sourceDir}/.mambaenv/llvm/Library/bin/clang-cl.exe",
+        "CMAKE_LINKER": "${sourceDir}/.mambaenv/llvm/Library/bin/lld-link.exe",
+        "CMAKE_AR": "${sourceDir}/.mambaenv/llvm/Library/bin/llvm-lib.exe",
+        "CMAKE_MAKE_PROGRAM": "${sourceDir}/.mambaenv/env/Library/bin/ninja.exe",
+        "GTOINT_ENV_PREFIX": "${sourceDir}/.mambaenv/env"
+      }
+    },
+    {
+      "name": "win-clang-debug",
+      "displayName": "Windows clang-cl Debug",
+      "inherits": "windows-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "win-clang-release",
+      "displayName": "Windows clang-cl Release (full optimisation + debug info)",
+      "inherits": "windows-base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    },
+    {
+      "name": "win-clang-asan",
+      "displayName": "Windows clang-cl ASan (builds + unit smoke passes; ASan DLL copied next to exes)",
+      "inherits": "windows-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL",
+        "CMAKE_CXX_FLAGS": "/DWIN32 /D_WINDOWS /EHsc -fsanitize=address",
+        "CMAKE_EXE_LINKER_FLAGS": "/libpath:${sourceDir}/.mambaenv/llvm/lib/clang/22/lib/windows clang_rt.asan_dynamic-x86_64.lib clang_rt.asan_dynamic_runtime_thunk-x86_64.lib /wholearchive:clang_rt.asan_dynamic_runtime_thunk-x86_64.lib"
+      }
+    },
+    {
+      "name": "linux-clang-release",
+      "displayName": "Linux clang Release (UNTESTED placeholder)",
+      "inherits": "common-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "macos-clang-release",
+      "displayName": "macOS clang Release (UNTESTED placeholder)",
+      "inherits": "common-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    }
+  ]
+}

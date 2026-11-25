@@ -1,0 +1,9 @@
+build/
+.mambaenv/
+logs/
+*.log
+.vs/
+.vscode/
+.idea/
+*.user
+CMakeUserPresets.json
