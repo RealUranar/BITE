@@ -156,6 +156,14 @@ ShellPairData make_shell_pair_data(const ShellView& a, const ShellView& b, Angul
 /// arrays and wj (solid-harmonic Hermite kets), which makes the build very cheap.
 ShellPairData make_one_centre_data(const ShellView& a, Angular ang, Workspace& ws, bool with_hermite = false);
 
+/// Single-use helper (ShellView kernels with ONE primitive pair): with E the Hermite -> AO block that
+/// make_shell_pair_data stores for that primitive pair (coefficient product `scale`, cart->sph folded in;
+/// 1-D tables from oo2p = 1/(2p), PA = P - A, PB = P - B, Gaussian factor K in the x table),
+///     acc[row * ldw + c] = sum_h E[h][row] W[h * ldw + c],   row < nfa * nfb, c < ldw, h < nherm(la + lb)
+/// (h in box layout; acc OVERWRITTEN). Only the non-zero entries of E are visited (E is never stored).
+void pair_block_product(Angular ang, int la, int lb, double oo2p, const double PA[3], const double PB[3], double K,
+                        double scale, const double* W, int ldw, double* acc, Workspace& ws);
+
 /// Exponent-independent degree-group tables of a one-centre shell (see header):
 ///   f = sum_j wj[j] sum_g val[g] Lambda_{(hx,hy,hz)[g]}, entries grouped by Hermite triple h'.
 struct KetTable {

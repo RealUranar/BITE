@@ -1,25 +1,35 @@
 // First derivatives of contracted shell blocks with respect to the function centres (internal header).
 //
 // ============================================================================================
-// Method
+// Methods
 // ============================================================================================
-// The derivative of an unnormalised cartesian primitive with respect to its centre A is
-//     d/dA_x [x_A^i y_A^j z_A^k e^{-a r_A^2}] = 2a x_A^{i+1} y_A^j z_A^k e^{..} - i x_A^{i-1} y_A^j z_A^k e^{..}
-// so the derivative of a contracted cartesian shell s (l, coefficients d_kp) is a fixed combination of
-// two auxiliary contracted cartesian shells on the same centre (DerivShell):
-//     s+ : l+1, coefficients 2 a_p d_kp          s- : l-1, coefficients d_kp (absent for l = 0)
-//     d/dA_x s_(i,j,k) = s+_(i+1,j,k) - i s-_(i-1,j,k)    (likewise y, z).
-// Every derivative block is therefore assembled from ordinary CARTESIAN blocks of the existing
-// (validated) kernels over these auxiliary shells; the cart->sph transformation of the ORIGINAL l is
-// applied at the end to every index (all indices are carried cartesian until then).
+// (1) Auxiliary-shell method (overlap, kinetic, nuclear attraction, multipoles, three-centre overlap, and the
+//     test-only reference implementation deriv_ref::* of the Coulomb classes). The derivative of an unnormalised cartesian
+//     primitive with respect to its centre A is
+//         d/dA_x [x_A^i y_A^j z_A^k e^{-a r_A^2}] = 2a x_A^{i+1} y_A^j z_A^k e^{..} - i x_A^{i-1} y_A^j z_A^k e^{..}
+//     so the derivative of a contracted cartesian shell s (l, coefficients d_kp) is a fixed combination of
+//     two auxiliary contracted cartesian shells on the same centre (DerivShell):
+//         s+ : l+1, coefficients 2 a_p d_kp          s- : l-1, coefficients d_kp (absent for l = 0)
+//         d/dA_x s_(i,j,k) = s+_(i+1,j,k) - i s-_(i-1,j,k)    (likewise y, z),
+//     and the derivative block is assembled from ordinary CARTESIAN blocks of the existing kernels over
+//     these auxiliary shells (cart->sph of the original l at the end).
 //
-// Translational invariance: for translation-invariant operators (overlap, kinetic, Coulomb, three-centre
-// overlap) the derivatives with respect to all centres sum to zero. When ALL centres are requested,
-// the centre with the highest angular momentum (whose l+1 auxiliary blocks are the most expensive; ties:
-// the last such centre) is obtained as minus the sum of the others (in the cartesian blocks, before the
-// spherical transformation). The nuclear attraction derivative with respect to a point-charge position
-// C is computed the same way per charge: d/dC = -(d/dA + d/dB) of the single-charge block. The
-// multipole origin derivative is never formed explicitly: d/dO = -(d/dA + d/dB) (document for users).
+// (2) Hermite method (Coulomb classes (a|b), (ab|c), (ab|cd); deriv_fast_*.cpp):
+//   * One-centre functions (auxiliary shells, both sides of (a|b)) are solid-harmonic Hermite expansions
+//     f = sum wj Int_j[f][h'] Lambda_h'(r; a, C) (pair_data.hpp), and d/dC_x Lambda_h' = Lambda_{h'+e_x}:
+//     the centre derivative is exactly a shift of the Hermite index by one. It costs one Hermite order more
+//     in the R recursion and a re-indexed gather; no l+-1 shells are formed.
+//   * Two-centre pairs (a, b): the product a b of every output function pair is re-expanded per primitive
+//     pair in Hermite Gaussians of order <= la + lb + 1 for d/dA_x (and/or d/dB_x) of the product
+//     ("derivative bra" E^A / E^B, contraction and cart->sph folded in exactly as in ShellPairData::E).
+//     These matrices are built ONCE per pair (make_deriv_pair) and are consumed by the unmodified energy
+//     kernels through ShellPairData views whose "rows" are [x][output function pair]: one kernel call
+//     gives all three Cartesian directions, reusing one R evaluation for all of them.
+//   * Translational invariance: (ab|c): dB = -(dA + dC); (a|b): dB = -dA; (ab|cd) with all four centres:
+//     dD = -(dA + dB + dC) (single centres are computed directly). Numerical safety: the derived centre carries the
+//     absolute rounding error of the computed ones, |err| <~ 1e-16 (|dA| + |dC|) elementwise; it is never
+//     amplified (no division), and the tests compare it against libcint and finite differences at the
+//     scale of the block (see tests/ref/test_deriv_fast_*.cpp).
 //
 // ============================================================================================
 // Contract (in addition to the kernel contract of kernels.hpp)
@@ -84,8 +94,7 @@ void nuclear_deriv(const ShellView& a, const ShellView& b, std::span<const Point
                    Workspace& ws, double* out);
 /// Function centres AND every point-charge position:           out[2 + nq][3][a][b]
 ///   centre 0 = A, 1 = B, 2 + k = position of charge k (derivative of the -q_k/|r-C_k| term).
-/// Translational invariance: A + B + sum_k C_k = 0. About twice the cost of nuclear_deriv (the blocks
-/// are formed per charge).
+/// Translational invariance: A + B + sum_k C_k = 0.
 void nuclear_deriv_all(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang,
                        Workspace& ws, double* out);
 /// d<a|(x-Ox)^i (y-Oy)^j (z-Oz)^k|b> w.r.t. A and B      out[2][3][ncomp][a][b]  (order 0..4)
@@ -95,6 +104,8 @@ void multipole_deriv(const ShellView& a, const ShellView& b, const double origin
 /// d(a|b)                                   out[2][3][a][b]   (exactly: B = -A)
 void coulomb_2c_deriv(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws,
                       double* out);
+/// d(a|b) for prebuilt one-centre data (make_one_centre_data)     out[2][3][a][b]
+void coulomb_2c_deriv(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out);
 /// d(ab|c)                                  out[nsel][3][a][b][c]
 void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, double omega, Angular ang,
                       unsigned mask, Workspace& ws, double* out);
@@ -106,16 +117,68 @@ void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
                       double omega, Angular ang, unsigned mask, Workspace& ws, double* out);
 
 // ---- pair-reusing entry points ---------------------------------------------------------------------
-// A DerivPair holds the CARTESIAN pair data of (a, b) and of the auxiliary pairs (a+-, b), (a, b+-) that
-// the derivative kernels need, built once and reused for many third / ket shells (drivers, DerivEngine).
-// `need` (bits) selects what is built:
+// `need` (bits) selects what a derivative pair contains:
 enum : unsigned {
-  kPairNeedA = 1u,     ///< (a+, b), (a-, b): derivative w.r.t. A
-  kPairNeedB = 2u,     ///< (a, b+), (a, b-): derivative w.r.t. B
-  kPairNeedBase = 4u,  ///< (a, b): derivative w.r.t. the other centres of the integral
-  kPairNeedAll = 7u
+  kPairNeedA = 1u,     ///< derivative w.r.t. A
+  kPairNeedB = 2u,     ///< derivative w.r.t. B
+  kPairNeedBase = 4u,  ///< the plain pair (derivative w.r.t. the other centres of the integral)
+  kPairNeedAll = 7u,
+  kPairNeedCombined = 8u  ///< with A|B: build ONLY the combined view dab (no da / db): four-centre drivers
 };
 
+/// Coulomb derivative pair (Hermite method). `base` (the ordinary pair data, output Angular) is always
+/// built. Derivative views (ShellPairData with L = la+lb+1 and rows [x][row] (3 nrows) or
+/// [A x,y,z | B x,y,z][row] (6 nrows); Eu/wc/E1 null) - consumable by the pair-data kernels:
+///   need & (A|B) == A      -> da   (dA)
+///   need & (A|B) == B      -> db   (dB)
+///   need & (A|B) == A|B    -> da, db and dab (dA and dB in one view; da, db are separate arrays);
+///                             with kPairNeedCombined only dab
+/// `built` holds the need bits actually available (kPairNeedBase is always set).
+struct DerivPair {
+  Angular ang = Angular::Spherical;
+  unsigned built = 0;
+  ShellPairData base{};
+  ShellPairData da{}, db{}, dab{};
+  ShellView a{}, b{};  ///< the shells (views of the caller's basis; not owned)
+};
+/// Arrays live in ws (lifetime rules of ShellPairData). Throws std::invalid_argument for l outside the
+/// supported range of a differentiated shell (only checked for the shells whose derivative is needed).
+DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need, Workspace& ws);
+
+/// d(ab|c) for a prebuilt pair. mask over (A, B, C); the pair must contain a bra derivative (da, db or
+/// dab) if A or B is selected (std::logic_error otherwise). C is always available (Hermite shift).
+void coulomb_3c_deriv(const DerivPair& ab, const ShellView& c, double omega, unsigned mask, Workspace& ws,
+                      double* out);
+/// Same for prebuilt one-centre data of c (make_one_centre_data, same Angular).
+void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega, unsigned mask, Workspace& ws,
+                      double* out);
+/// d(ab|cd) for two prebuilt pairs; mask over (A, B, C, D). Full mask with ab.dab and cd.da (or cd.db):
+/// A, B from one (dAB|cd) call, C (or D) from (ab|dC), the last centre by translational invariance. Otherwise
+/// every selected centre is computed directly: A/B need ab.da/db/dab, C/D need cd.da/db/dab
+/// (std::logic_error otherwise).
+void coulomb_4c_deriv(const DerivPair& ab, const DerivPair& cd, double omega, unsigned mask, Workspace& ws,
+                      double* out);
+
+/// Density-contracted (ab|c) gradient pieces (RI-J), all centres:
+///   g[centre][x] = sum_{rows r, cols f} w[r] cvec[f] d(ab|c)[r][f] / d centre_x,   centres A, B, C
+/// with the contracted bra (contract_deriv_bra) of one pair and one density block w. No block is formed.
+struct ContractedBra {
+  const DerivPair* pair = nullptr;
+  const double* DE = nullptr;   ///< [nprim][nherm(L)]     sum_r w[r] E[k][h][r]
+  const double* DEA = nullptr;  ///< [nprim][nherm(L+1)][3] sum_r w[r] E^A[k][h'][x*nrows + r]
+};
+/// w: [nrows] density weights of the pair block (row order of the pair data). The pair needs da (or dab).
+ContractedBra contract_deriv_bra(const DerivPair& ab, const double* w, Workspace& ws);
+/// Adds the gradient pieces of (ab|c) to g[3][3] (centres A, B, C). cvec: [block_dim(c)] weights.
+void coulomb_3c_deriv_contracted(const ContractedBra& ab, const ShellPairData& c, const double* cvec, double omega,
+                                 Workspace& ws, double g[3][3]);
+/// Density-contracted nuclear attraction gradient of one pair (operator -sum_C q_C/|r-C|):
+///   gAB[0|1][x] += sum_r w[r] dV[r]/d(A|B)_x,   gq[3 c + x] += sum_r w[r] dV[r]/dC_x   (every charge c)
+/// with the contracted bra of the pair (A derivative). Translational invariance: A + B + sum_c C = 0.
+void nuclear_deriv_contracted(const ContractedBra& ab, std::span<const PointCharge> q, Workspace& ws, double gAB[2][3],
+                              double* gq);
+
+// ---- three-centre overlap (auxiliary-shell method) ----------------------------------------------------
 template <class PairT>
 struct DerivPairT {
   Angular ang = Angular::Spherical;  ///< OUTPUT type (the stored pair data are cartesian)
@@ -123,23 +186,22 @@ struct DerivPairT {
   unsigned built = 0;
   PairT base{}, ap{}, am{}, bp{}, bm{};  ///< am / bm only valid if a.has_minus / b.has_minus
 };
-using DerivPair = DerivPairT<ShellPairData>;            ///< Coulomb (make_shell_pair_data)
 using DerivOverlapPair = DerivPairT<OverlapPairData>;   ///< three-centre overlap (make_overlap_pair_data)
-
-/// Arrays live in ws (lifetime rules of ShellPairData). Throws std::invalid_argument for l outside the
-/// supported range of a differentiated shell (only checked for the shells whose derivative is needed).
-DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need, Workspace& ws);
 DerivOverlapPair make_deriv_overlap_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need,
                                          Workspace& ws);
-
-/// d(ab|c) for a prebuilt pair. mask over (A, B, C); the pair must contain what the selected centres
-/// need (std::logic_error otherwise; with the full mask the invariance-derived centre needs nothing).
-void coulomb_3c_deriv(const DerivPair& ab, const ShellView& c, double omega, unsigned mask, Workspace& ws,
-                      double* out);
 /// d int a b c for a prebuilt overlap pair; mask over (A, B, C).
 void overlap_3c_deriv(const DerivOverlapPair& ab, const ShellView& c, unsigned mask, Workspace& ws, double* out);
-/// d(ab|cd) for two prebuilt pairs; mask over (A, B, C, D).
-void coulomb_4c_deriv(const DerivPair& ab, const DerivPair& cd, double omega, unsigned mask, Workspace& ws,
-                      double* out);
+
+// ---- test-only reference (auxiliary-shell method: the original implementation of the Coulomb derivatives,
+//      validated against libcint and finite differences) ---------------------------------------------------
+namespace deriv_ref {
+using DerivPair = DerivPairT<ShellPairData>;
+DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need, Workspace& ws);
+void coulomb_2c_deriv(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws, double* out);
+void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, double omega, Angular ang,
+                      unsigned mask, Workspace& ws, double* out);
+void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, double omega,
+                      Angular ang, unsigned mask, Workspace& ws, double* out);
+}  // namespace deriv_ref
 
 }  // namespace gtoint::kernel

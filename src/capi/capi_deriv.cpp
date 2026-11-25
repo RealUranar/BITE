@@ -1,7 +1,10 @@
-// C ABI of the derivative drivers and gradient helpers (gtoint.h, "derivatives" section). No exception
-// escapes; errors set the thread-local message of gtoint_last_error (same rules as capi.cpp).
+// C ABI of the derivative drivers, gradient helpers and the derivative engine (gtoint.h, "derivatives"
+// section). No exception escapes; errors set the thread-local message of gtoint_last_error() (shared with
+// capi.cpp through capi/deriv_capi_error.hpp); gtoint_deriv_last_error() is an alias of it.
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <new>
@@ -12,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "capi/deriv_capi_error.hpp"
 #include "gtoint/derivatives.hpp"
 #include "gtoint/gtoint.h"
 #include "gtoint/gtoint.hpp"
@@ -20,14 +24,13 @@
 struct gtoint_basis {
   gtoint::Basis basis;
 };
-
-// Error messages: capi.cpp keeps the message of gtoint_last_error() in an internal thread_local that this
-// translation unit cannot reach (capi.cpp is owned elsewhere); the derivative functions therefore keep their
-// own thread-local message, returned by gtoint_deriv_last_error() (documented in gtoint.h).
+struct gtoint_deriv_engine {
+  gtoint::DerivEngine engine;
+};
 
 namespace {
 
-thread_local std::string g_deriv_error;
+void set_error(std::string m) { gtoint::capi::set_last_error(std::move(m)); }
 
 struct DerivError {
   int code;
@@ -45,22 +48,22 @@ int guard(F&& f) noexcept {
     f();
     return GTOINT_OK;
   } catch (const DerivError& e) {
-    g_deriv_error = e.msg;
+    set_error(e.msg);
     return e.code;
   } catch (const std::bad_alloc&) {
-    g_deriv_error = "out of memory";
+    set_error("out of memory");
     return GTOINT_ERR_OUT_OF_MEMORY;
   } catch (const std::invalid_argument& e) {
-    g_deriv_error = e.what();
+    set_error(e.what());
     return GTOINT_ERR_INVALID_ARGUMENT;
   } catch (const std::out_of_range& e) {
-    g_deriv_error = e.what();
+    set_error(e.what());
     return GTOINT_ERR_INVALID_ARGUMENT;
   } catch (const std::exception& e) {
-    g_deriv_error = e.what();
+    set_error(e.what());
     return GTOINT_ERR_INTERNAL;
   } catch (...) {
-    g_deriv_error = "unknown error";
+    set_error("unknown error");
     return GTOINT_ERR_INTERNAL;
   }
 }
@@ -135,11 +138,127 @@ int three_index(const gtoint_basis* orb, const gtoint_basis* aux, double* out, i
   });
 }
 
+// ---- derivative engine helpers (same rules as the gtoint_engine_* functions of capi.cpp) ----
+gtoint::ShellView dshell(const gtoint_deriv_engine* e, const gtoint_basis* b, int i) {
+  require(e != nullptr, "engine handle is NULL");
+  const gtoint::Basis& bs = B(b);
+  require(i >= 0 && static_cast<std::size_t>(i) < bs.nshell(), "shell index out of range");
+  require(bs.angular() == e->engine.angular(), "basis angular type (cartesian/spherical) differs from the engine's");
+  return bs.shell(static_cast<std::size_t>(i));
+}
+std::size_t ddim(const gtoint_deriv_engine* e, const gtoint::ShellView& s) {
+  return static_cast<std::size_t>(e->engine.dim(s));
+}
+// capacity check BEFORE computing, then copy
+template <class Compute>
+void dengine_block(std::size_t needed, double* out, int64_t nout, int64_t* nwritten, Compute&& compute) {
+  if (nwritten) *nwritten = static_cast<int64_t>(needed);
+  check_capacity(out, nout, needed);
+  const std::span<const double> r = compute();
+  if (r.size() != needed) fail(GTOINT_ERR_INTERNAL, "derivative engine block size mismatch");
+  if (needed != 0) std::memcpy(out, r.data(), needed * sizeof(double));
+}
+
 }  // namespace
 
 extern "C" {
 
-const char* gtoint_deriv_last_error(void) { return g_deriv_error.c_str(); }
+const char* gtoint_deriv_last_error(void) { return gtoint_last_error(); }
+
+// ---- shell-block derivative engine ---------------------------------------------------------------------
+int gtoint_deriv_engine_create(gtoint_deriv_engine** out, int spherical) {
+  if (out) *out = nullptr;
+  return guard([&] {
+    require(out != nullptr, "out is NULL");
+    *out = new gtoint_deriv_engine{
+        gtoint::DerivEngine(spherical ? gtoint::Angular::Spherical : gtoint::Angular::Cartesian)};
+  });
+}
+int gtoint_deriv_engine_destroy(gtoint_deriv_engine* engine) {
+  delete engine;
+  return GTOINT_OK;
+}
+int gtoint_deriv_engine_overlap(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb, int ib,
+                                double* out, int64_t nout, int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib);
+    dengine_block(mul(6, mul(ddim(e, a), ddim(e, b))), out, nout, nwritten, [&] { return e->engine.overlap(a, b); });
+  });
+}
+int gtoint_deriv_engine_kinetic(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb, int ib,
+                                double* out, int64_t nout, int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib);
+    dengine_block(mul(6, mul(ddim(e, a), ddim(e, b))), out, nout, nwritten, [&] { return e->engine.kinetic(a, b); });
+  });
+}
+int gtoint_deriv_engine_nuclear(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb, int ib,
+                                int ncharge, const double* charge, const double* xyz, double* out, int64_t nout,
+                                int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib);
+    const std::vector<gtoint::PointCharge> q = charges_of(ncharge, charge, xyz);
+    dengine_block(mul(6, mul(ddim(e, a), ddim(e, b))), out, nout, nwritten, [&] { return e->engine.nuclear(a, b, q); });
+  });
+}
+int gtoint_deriv_engine_nuclear_all(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
+                                    int ib, int ncharge, const double* charge, const double* xyz, double* out,
+                                    int64_t nout, int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib);
+    const std::vector<gtoint::PointCharge> q = charges_of(ncharge, charge, xyz);
+    dengine_block(mul(mul(2 + q.size(), 3), mul(ddim(e, a), ddim(e, b))), out, nout, nwritten,
+                  [&] { return e->engine.nuclear_all(a, b, q); });
+  });
+}
+int gtoint_deriv_engine_multipole(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
+                                  int ib, const double* origin, int order, double* out, int64_t nout,
+                                  int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib);
+    require(origin != nullptr, "origin is NULL");
+    require(order >= 0 && order <= 4, "multipole order must be in [0, 4]");
+    const std::size_t nc = static_cast<std::size_t>((order + 1) * (order + 2) / 2);
+    const std::array<double, 3> o{origin[0], origin[1], origin[2]};
+    dengine_block(mul(6 * nc, mul(ddim(e, a), ddim(e, b))), out, nout, nwritten,
+                  [&] { return e->engine.multipole(a, b, o, order); });
+  });
+}
+int gtoint_deriv_engine_coulomb_2c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
+                                   int ib, double omega, double* out, int64_t nout, int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib);
+    dengine_block(mul(6, mul(ddim(e, a), ddim(e, b))), out, nout, nwritten,
+                  [&] { return e->engine.coulomb(a, b, omega); });
+  });
+}
+int gtoint_deriv_engine_coulomb_3c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
+                                   int ib, const gtoint_basis* bc, int ic, double omega, double* out, int64_t nout,
+                                   int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib), c = dshell(e, bc, ic);
+    dengine_block(mul(9, mul(mul(ddim(e, a), ddim(e, b)), ddim(e, c))), out, nout, nwritten,
+                  [&] { return e->engine.coulomb(a, b, c, omega); });
+  });
+}
+int gtoint_deriv_engine_overlap_3c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
+                                   int ib, const gtoint_basis* bc, int ic, double* out, int64_t nout,
+                                   int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib), c = dshell(e, bc, ic);
+    dengine_block(mul(9, mul(mul(ddim(e, a), ddim(e, b)), ddim(e, c))), out, nout, nwritten,
+                  [&] { return e->engine.overlap(a, b, c); });
+  });
+}
+int gtoint_deriv_engine_coulomb_4c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia, const gtoint_basis* bb,
+                                   int ib, const gtoint_basis* bc, int ic, const gtoint_basis* bd, int id, double omega,
+                                   double* out, int64_t nout, int64_t* nwritten) {
+  return guard([&] {
+    const gtoint::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib), c = dshell(e, bc, ic), d = dshell(e, bd, id);
+    dengine_block(mul(12, mul(mul(mul(ddim(e, a), ddim(e, b)), ddim(e, c)), ddim(e, d))), out, nout, nwritten,
+                  [&] { return e->engine.coulomb(a, b, c, d, omega); });
+  });
+}
 
 // ---- whole-tensor derivative drivers --------------------------------------------------------------------
 int gtoint_overlap_deriv(const gtoint_basis* basis, double* out, int64_t nout, int nthreads) {

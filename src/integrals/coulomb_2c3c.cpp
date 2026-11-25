@@ -22,6 +22,10 @@
 //
 // Fast paths: all-s segmented classes ((ss|s), (s|s), omega = 0) are evaluated directly from F_0; the
 // ShellView (ss|s) entry does not even build pair data (single-use calls). s kets skip the gather.
+// ShellView (ab|c) entry (single use): the one-centre data of a small segmented c live on the stack, and
+// for one significant primitive in a and b with la + lb <= 3 no pair data is built at all
+// (coulomb_3c_sv1: sparse bra Hermite -> AO product, pair_data.hpp: pair_block_product).
+// Lists of auxiliary shells for one pair: coulomb_3c_batch.cpp (batched across the shells).
 // Note: hot loops keep bounds in locals and use __restrict, because clang-cl compiles with
 // -fno-strict-aliasing (any double store may otherwise alias int tables and loop bounds).
 #include <atomic>
@@ -46,6 +50,8 @@ constexpr double kTwoPi52 = 34.986836655249725693;  // 2 pi^(5/2)
 static_assert(30 <= md::box_max_L);
 
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
+constexpr int kStackPrims = 16;  // ShellView (ab|c) entry: one-centre data of c on the stack up to this K
+constexpr int kSv1MaxLb = 3;     // ShellView (ab|c) entry: single-primitive-pair path up to la + lb = 3
 
 // ---- small SIMD wrapper (4 doubles); scalar fallback for compilers without vector extensions ----
 #if defined(__clang__) || defined(__GNUC__)
@@ -465,6 +471,96 @@ void coulomb_2c_core(const ShellPairData& a, const ShellPairData& b, double omeg
     }
 }
 
+// Index of the only primitive with a non-zero coefficient of a segmented shell; -1 if there are several
+// or none.
+int single_prim(const ShellView& s) noexcept {
+  if (s.ncontr != 1) return -1;
+  int k1 = -1;
+  for (int k = 0; k < s.nprim; ++k)
+    if (s.coefs[k] != 0.0) {
+      if (k1 >= 0) return -1;
+      k1 = k;
+    }
+  return k1;
+}
+
+// (ab|c) from ShellViews when a and b have ONE significant primitive each (segmented) and c is a segmented
+// one-centre shell (single-use calls; no pair data): one bra primitive pair, the ket primitives
+// contracted in the seeds as in coulomb_3c_core, the ket step into W[h][col] (bra Hermite index slowest)
+// and the bra Hermite -> AO step as a sparse product (pair_block_product): the pair block E is never
+// built, only its non-zero entries are visited.
+void coulomb_3c_sv1(const ShellView& a, int ia, const ShellView& b, int ib, const ShellPairData& c, double omega,
+                    Angular ang, Workspace& ws, double* out) {
+  const int la = a.l, lb = b.l, lc = c.la, Lb = la + lb, L0 = Lb + lc;
+  const int nf = c.nfa, nrows = (ang == Angular::Spherical ? nsph(la) * nsph(lb) : ncart(la) * ncart(lb));
+  const double ea = a.exps[ia], eb = b.exps[ib];
+  const double p = ea + eb, ip = 1.0 / p;
+  double AB2 = 0.0;
+  for (int x = 0; x < 3; ++x) AB2 += (a.center[x] - b.center[x]) * (a.center[x] - b.center[x]);
+  const double K = std::exp(-(ea * eb * ip) * AB2);
+  if (!(K > 0.0) || c.nprim == 0) {
+    std::memset(out, 0, sz(nrows) * sz(nf) * sizeof(double));
+    return;
+  }
+  double P[3], PA[3], PB[3], PC[3];
+  for (int x = 0; x < 3; ++x) {
+    P[x] = (ea * a.center[x] + eb * b.center[x]) * ip;
+    PA[x] = P[x] - a.center[x];
+    PB[x] = P[x] - b.center[x];
+    PC[x] = P[x] - c.A[x];
+  }
+  const double R2 = PC[0] * PC[0] + PC[1] * PC[1] + PC[2] * PC[2];
+  const int nj = c.nj, kc_n = c.nprim, ns = L0 + 1;
+  const double sign = (lc & 1) ? -1.0 : 1.0;
+  Workspace::Scope scope(ws);
+  const int nhb = md::nherm(Lb), nh0 = md::nherm(L0), ldw = (nf + 3) & ~3;
+  double* base = ws.alloc(sz(nj) * sz(ns) + sz(nj) * sz(nh0) + sz(nh0) + sz(nhb) * sz(ldw) + sz(nrows) * sz(ldw));
+  double* seeds = base;                     // [j][n]
+  double* Rj = seeds + sz(nj) * sz(ns);     // [j][box(L0 - 2j)]
+  double* S = Rj + sz(nj) * sz(nh0);
+  double* W = S + nh0;                      // [h][ldw]
+  double* acc = W + sz(nhb) * sz(ldw);      // [row][ldw]
+  // seeds, ket primitives contracted in
+  if (kc_n == 1 && nj == 1) {
+    const double q = c.p[0], s = 1.0 / (p + q);
+    md::hermite_seeds_scaled(L0, p * q * s, R2, omega, sign * kTwoPi52 / (p * q) * std::sqrt(s) * c.wj[0], seeds);
+  } else {
+    std::memset(seeds, 0, sz(nj) * sz(ns) * sizeof(double));
+    double g[md::box_max_L + 1];
+    for (int kk = 0; kk < kc_n; ++kk) {
+      const double q = c.p[kk], s = 1.0 / (p + q);
+      md::hermite_seeds_scaled(L0, p * q * s, R2, omega, sign * kTwoPi52 / (p * q) * std::sqrt(s), g);
+      for (int j = 0; j < nj; ++j) {
+        const double w = c.wj[sz(j) * sz(kc_n) + sz(kk)];
+        double* s2 = seeds + sz(j) * sz(ns);
+        for (int n = 0; n < ns - 2 * j; ++n) s2[n] += w * g[n];
+      }
+    }
+  }
+  for (int j = 0; j < nj; ++j) md::hermite_r_box(L0 - 2 * j, seeds + sz(j) * sz(ns), PC, Rj + sz(j) * sz(nh0), S);
+  // ket step: W[h][f] = sum_g Int[f][g] R_{j(g)}[idx[g][h]]
+  const KetTable& kt = ket_table(lc, ang);
+  const GatherPlan& plan = gather_plan(ang, lc, Lb);
+  std::memset(W, 0, sz(nhb) * sz(ldw) * sizeof(double));
+  const int* idx_all = plan.idx.data();
+  int gi = 0;
+  for (int j = 0; j < nj; ++j) {
+    const double* __restrict R = Rj + sz(j) * sz(nh0);
+    for (int x = 0; x < kt.ngroups[j]; ++x, ++gi) {
+      const KetTable::Group& G = kt.groups[j][x];
+      const int* __restrict idx = idx_all + sz(gi) * sz(nhb);
+      for (int e = G.begin; e < G.end; ++e) {
+        const double v = kt.val[e];
+        double* __restrict w = W + kt.f[e];
+        for (int h = 0; h < nhb; ++h) w[sz(h) * sz(ldw)] += v * R[idx[h]];
+      }
+    }
+  }
+  pair_block_product(ang, la, lb, 0.5 * ip, PA, PB, K, a.coefs[ia] * b.coefs[ib], W, ldw, acc, ws);
+  for (int r = 0; r < nrows; ++r)
+    for (int f = 0; f < nf; ++f) out[sz(r) * sz(nf) + sz(f)] = acc[sz(r) * sz(ldw) + sz(f)];
+}
+
 // (ss|s) with segmented shells from ShellViews: no pair data at all (single-use calls).
 void coulomb_sss(const ShellView& a, const ShellView& b, const ShellView& c, Angular ang, double* out) {
   const double f = ang == Angular::Spherical ? 0.28209479177387814347 : 1.0;  // sqrt(1/(4 pi)) per index
@@ -521,9 +617,54 @@ void coulomb_3c(const ShellView& a, const ShellView& b, const ShellView& c, doub
     return;
   }
   Workspace::Scope scope(ws);
-  const ShellPairData ab = make_shell_pair_data(a, b, ang, ws);
+  // (the sparse bra product beats pair data + dense product only for small bra classes: measured gain
+  // for la + lb <= 3, break-even at 4, clearly slower at 6)
+  const bool lok = a.l >= 0 && b.l >= 0 && a.l + b.l <= kSv1MaxLb && c.ncontr == 1;
+  const int ia = lok ? single_prim(a) : -1;
+  const int ib = ia >= 0 ? single_prim(b) : -1;
+  const bool sv1 = ia >= 0 && ib >= 0;  // one primitive pair, segmented third shell: no pair data
+  const ShellPairData ab = sv1 ? ShellPairData{} : make_shell_pair_data(a, b, ang, ws);
+  if (c.ncontr == 1 && c.nprim <= kStackPrims && c.l >= 0 && c.l <= 10) {
+    // single-use call, small segmented third shell: its one-centre data on the stack (the same values
+    // as make_one_centre_data: significant primitives, wj = coef (2q)^-l q^j)
+    double p[kStackPrims], wj[6 * kStackPrims];
+    ShellPairData dc;
+    dc.la = c.l;
+    dc.nfa = ang == Angular::Spherical ? nsph(c.l) : ncart(c.l);
+    dc.ang = ang;
+    dc.one_centre = true;
+    for (int x = 0; x < 3; ++x) dc.A[x] = dc.B[x] = c.center[x];
+    dc.L = c.l;
+    dc.nherm = md::nherm(c.l);
+    dc.nrows = dc.nfa;
+    dc.nrows_pad = (dc.nrows + 3) & ~3;
+    dc.nj = ang == Angular::Spherical ? 1 : c.l / 2 + 1;
+    int idx[kStackPrims], m = 0;
+    for (int k = 0; k < c.nprim; ++k)
+      if (c.coefs[k] != 0.0) idx[m++] = k;
+    dc.nprim = m;
+    for (int i = 0; i < m; ++i) {
+      const double q = c.exps[idx[i]];
+      p[i] = q;
+      double base = 1.0;
+      const double inv2q = 0.5 / q;
+      for (int x = 0; x < c.l; ++x) base *= inv2q;
+      double qj = base;
+      for (int j = 0; j < dc.nj; ++j, qj *= q) wj[sz(j) * sz(m) + sz(i)] = c.coefs[idx[i]] * qj;
+    }
+    dc.p = p;
+    dc.wj = wj;
+    if (sv1)
+      coulomb_3c_sv1(a, ia, b, ib, dc, omega, ang, ws, out);
+    else
+      coulomb_3c_core(ab, dc, omega, ws, out);
+    return;
+  }
   const ShellPairData dc = make_one_centre_data(c, ang, ws);
-  coulomb_3c_core(ab, dc, omega, ws, out);
+  if (sv1)
+    coulomb_3c_sv1(a, ia, b, ib, dc, omega, ang, ws, out);
+  else
+    coulomb_3c_core(ab, dc, omega, ws, out);
 }
 
 void coulomb_3c(const ShellPairData& ab, const ShellView& c, double omega, Workspace& ws, double* out) {

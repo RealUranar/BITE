@@ -93,10 +93,10 @@ double schwarz_pair(const kernel::ShellPairData& ab, double omega, kernel::Works
   if (ab.nprim == 0) return 0.0;
   kernel::Workspace::Scope scope(ws);
   const std::size_t n = static_cast<std::size_t>(ab.nrows);
-  double* blk = ws.alloc(n * n);
-  kernel::coulomb_4c(ab, ab, omega, ws, blk, 0.0);  // no primitive-quartet screening: exact diagonal
+  double* dg = ws.alloc(n);
+  kernel::coulomb_4c_diag(ab, omega, ws, dg);  // diagonal of (ab|ab) only, no primitive-quartet screening
   double m = 0.0;
-  for (std::size_t r = 0; r < n; ++r) m = std::max(m, std::fabs(blk[r * n + r]));
+  for (std::size_t r = 0; r < n; ++r) m = std::max(m, std::fabs(dg[r]));
   return std::sqrt(m);
 }
 

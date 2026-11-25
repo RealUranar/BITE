@@ -2,6 +2,8 @@
 #include "integrals/pair_data.hpp"
 
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -38,6 +40,66 @@ int* alloc_int(Workspace& ws, int n) {
   return p;
 }
 
+// md::hermite_e_1d_from with compile-time (la, lb): operation for operation the same recursion (so the
+// tables are bit-identical), but with constant loop bounds the compiler emits straight-line code.
+template <int LA, int LB>
+void e1d_fixed(double oo2p, double XPA, double XPB, double e00, double* E) noexcept {
+  constexpr int L = LA + LB, ld = L + 1;
+  auto at = [E](int i, int j) noexcept { return E + (i * (LB + 1) + j) * ld; };
+  {
+    double* d = at(0, 0);
+    d[0] = e00;
+    for (int t = 1; t <= L; ++t) d[t] = 0.0;
+  }
+  for (int i = 0; i < LA; ++i) {
+    const double* s = at(i, 0);
+    double* d = at(i + 1, 0);
+    for (int t = 0; t <= i + 1; ++t) {
+      double v = 0.0;
+      if (t >= 1) v += oo2p * s[t - 1];
+      if (t <= i) v += XPA * s[t];
+      if (t + 1 <= i) v += (t + 1) * s[t + 1];
+      d[t] = v;
+    }
+    for (int t = i + 2; t <= L; ++t) d[t] = 0.0;
+  }
+  for (int i = 0; i <= LA; ++i)
+    for (int j = 0; j < LB; ++j) {
+      const double* s = at(i, j);
+      double* d = at(i, j + 1);
+      const int tmax = i + j + 1;
+      d[0] = XPB * s[0] + (tmax >= 2 ? s[1] : 0.0);
+      for (int t = 1; t <= tmax; ++t) {
+        double v = oo2p * s[t - 1];
+        if (t < tmax) v += XPB * s[t];
+        if (t + 1 < tmax) v += (t + 1) * s[t + 1];
+        d[t] = v;
+      }
+      for (int t = tmax + 1; t <= L; ++t) d[t] = 0.0;
+    }
+}
+
+using E1dFn = void (*)(double, double, double, double, double*) noexcept;
+constexpr int kE1dFixed = 4;  // la, lb < 4: fixed-size variants
+template <int... I>
+constexpr std::array<E1dFn, sizeof...(I)> e1d_table(std::integer_sequence<int, I...>) {
+  return {&e1d_fixed<I / kE1dFixed, I % kE1dFixed>...};
+}
+constexpr std::array<E1dFn, kE1dFixed * kE1dFixed> kE1d = e1d_table(std::make_integer_sequence<int, kE1dFixed * kE1dFixed>{});
+
+// The 1-D table builder for (la, lb): fixed-size variant if available, else md::hermite_e_1d_from.
+struct E1d {
+  int la, lb;
+  E1dFn fn;
+  E1d(int a, int b) noexcept : la(a), lb(b), fn(a < kE1dFixed && b < kE1dFixed ? kE1d[sz(a * kE1dFixed + b)] : nullptr) {}
+  void operator()(double oo2p, double XPA, double XPB, double e00, double* E) const noexcept {
+    if (fn)
+      fn(oo2p, XPA, XPB, e00, E);
+    else
+      md::hermite_e_1d_from(la, lb, oo2p, XPA, XPB, e00, E);
+  }
+};
+
 // Indices of primitives with a non-zero coefficient in at least one contraction.
 int significant_prims(const ShellView& s, int* idx) {
   int n = 0;
@@ -72,6 +134,7 @@ struct BlockPlan {
   std::vector<int> pix, piy, piz;
   std::vector<int> udst, up;
   std::vector<double> ucoef;
+  std::vector<int> uh, ur;  // udst split into h and row (pair_block_product)
 };
 
 std::atomic<const BlockPlan*> g_block_plans[2][kMaxL + 1][kMaxL + 1];
@@ -151,6 +214,8 @@ const BlockPlan& block_plan(Angular ang, int la, int lb) {
             np->udst.push_back(h * np->nrp0 + np->row[sz(e)]);
             np->up.push_back(pidx);
             np->ucoef.push_back(np->coef[sz(e)]);
+            np->uh.push_back(h);
+            np->ur.push_back(np->row[sz(e)]);
           }
         }
   slot.store(np, std::memory_order_release);
@@ -365,6 +430,7 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   const double AB2 = AB[0] * AB[0] + AB[1] * AB[1] + AB[2] * AB[2];
   int n = 0;
   double bmax = 0.0;
+  const E1d e1d(la, lb);
   for (int i = 0; i < na; ++i)
     for (int j = 0; j < nb; ++j) {
       const int ka = ia_list[i], kb = ib_list[j];
@@ -385,7 +451,7 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
       for (int x = 0; x < 3; ++x) {
         P[x] = (ea * d.A[x] + eb * d.B[x]) * ip;
         // the full Gaussian-product factor K goes into the x table
-        md::hermite_e_1d_from(la, lb, oo2p, P[x] - d.A[x], P[x] - d.B[x], x == 0 ? K : 1.0, e + sz(x) * e1);
+        e1d(oo2p, P[x] - d.A[x], P[x] - d.B[x], x == 0 ? K : 1.0, e + sz(x) * e1);
       }
       const double s = std::sqrt(2.0 * pp);
       const double pq = kPi * ip;
@@ -497,6 +563,65 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   d.wc = wc;
   return d;
 }
+
+// acc[r*LDW + c] += cf * W[h*LDW + c] for all updates (compile-time row width)
+template <int LDW>
+void apply_updates(int nu, const int* __restrict uh, const int* __restrict ur, const int* __restrict up,
+                   const double* __restrict uc, const double* __restrict val, const double* __restrict W,
+                   double* __restrict acc) noexcept {
+  for (int u = 0; u < nu; ++u) {
+    const double cf = uc[u] * val[up[u]];
+    const double* __restrict w = W + sz(uh[u]) * LDW;
+    double* __restrict a = acc + sz(ur[u]) * LDW;
+    for (int c = 0; c < LDW; ++c) a[c] += cf * w[c];
+  }
+}
+
+}  // namespace
+
+void pair_block_product(Angular ang, int la, int lb, double oo2p, const double PA[3], const double PB[3], double K,
+                        double scale, const double* W, int ldw, double* acc, Workspace& ws) {
+  const BlockPlan& bp = block_plan(ang, la, lb);
+  Workspace::Scope scope(ws);
+  const std::size_t e1 = md::e_size(la, lb);
+  double* E1 = ws.alloc(3 * e1 + bp.pix.size());
+  double* val = E1 + 3 * e1;
+  const E1d e1d(la, lb);
+  for (int x = 0; x < 3; ++x) e1d(oo2p, PA[x], PB[x], x == 0 ? K : 1.0, E1 + sz(x) * e1);
+  {
+    const double* __restrict Ex = E1;
+    const double* __restrict Ey = E1 + e1;
+    const double* __restrict Ez = E1 + 2 * e1;
+    const int np = static_cast<int>(bp.pix.size());
+    const int* __restrict ix = bp.pix.data();
+    const int* __restrict iy = bp.piy.data();
+    const int* __restrict iz = bp.piz.data();
+    double* __restrict v = val;
+    for (int i = 0; i < np; ++i) v[i] = scale * Ex[ix[i]] * Ey[iy[i]] * Ez[iz[i]];
+  }
+  const std::size_t nacc = sz(bp.nrows0) * sz(ldw);
+  for (std::size_t i = 0; i < nacc; ++i) acc[i] = 0.0;
+  const int nu = static_cast<int>(bp.uh.size());
+  const int* uh = bp.uh.data();
+  const int* ur = bp.ur.data();
+  const int* up = bp.up.data();
+  const double* uc = bp.ucoef.data();
+  switch (ldw) {
+    case 4: apply_updates<4>(nu, uh, ur, up, uc, val, W, acc); return;
+    case 8: apply_updates<8>(nu, uh, ur, up, uc, val, W, acc); return;
+    case 12: apply_updates<12>(nu, uh, ur, up, uc, val, W, acc); return;
+    case 16: apply_updates<16>(nu, uh, ur, up, uc, val, W, acc); return;
+    default: break;
+  }
+  for (int u = 0; u < nu; ++u) {
+    const double cf = uc[u] * val[up[u]];
+    const double* w = W + sz(uh[u]) * sz(ldw);
+    double* a = acc + sz(ur[u]) * sz(ldw);
+    for (int c = 0; c < ldw; ++c) a[c] += cf * w[c];
+  }
+}
+
+namespace {
 
 // ---- ket tables -------------------------------------------------------------------------------
 

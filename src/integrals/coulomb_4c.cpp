@@ -51,6 +51,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
 #include "md/hermite_box.hpp"
+#include "md/hermite_scaled_batch.hpp"
 
 namespace gtoint::kernel {
 
@@ -60,6 +61,7 @@ constexpr double kTwoPi52 = 34.986836655249725693;  // 2 pi^(5/2)
 constexpr int kMaxL = 10;                           // per shell
 constexpr int kMaxLTotal = 40;                      // Boys function limit for la+lb+lc+ld
 constexpr int kMaxLPair = 2 * kMaxL;
+constexpr int kScalarLanes = 3;                    // batches with at most this many lanes: scalar R
 
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 inline std::size_t r8(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}; }
@@ -167,6 +169,7 @@ void gemm_seg(int M, int N, int nseg, const Seg* seg, std::size_t ais, std::size
 struct Plan4 {
   int nhx = 0, nhy = 0;
   std::vector<int> idx;
+  std::vector<int> idxb;    // the same in box(LX + LY) layout (md/hermite_box.hpp; scalar R path)
   std::vector<double> sgn;  // (-1)^{|h|}, box(LX) order
 };
 
@@ -192,7 +195,10 @@ const Plan4& plan4(int LX, int LY) {
         np->sgn.push_back(((t + u + v) & 1) ? -1.0 : 1.0);
         for (int t2 = 0; t2 <= LY; ++t2)
           for (int u2 = 0; u2 <= LY - t2; ++u2)
-            for (int v2 = 0; v2 <= LY - t2 - u2; ++v2) np->idx.push_back(md::herm_index(t + t2, u + u2, v + v2));
+            for (int v2 = 0; v2 <= LY - t2 - u2; ++v2) {
+              np->idx.push_back(md::herm_index(t + t2, u + u2, v + v2));
+              np->idxb.push_back(md::box_index(LX + LY, t + t2, u + u2, v + v2));
+            }
       }
   slot.store(np, std::memory_order_release);
   return *np;
@@ -436,6 +442,117 @@ void gemm1(int nhx, int nl, const double* R, std::size_t ldr, const int* ls, con
   }
 }
 
+// Scaled Hermite integrals of a batch of nl lanes (alpha, PC, scale; the arrays hold r8(nl) entries):
+//   R[n*ldr + s] = scale[s] R_n(alpha[s], PC[s]),  n < nherm(L)
+// few lanes: scalar unrolled box recursion per lane (the 8-lane SIMD blocks would be mostly padding),
+// rows then in box(L) layout; omega = 0: prescaled SIMD batch (scale in the seeds, one Boys call);
+// omega != 0: md::hermite_r_batch, then the scale. Returns the matching gather plan (plan.idx or idxb).
+// scratch: max(hermite_r_batch_scratch_size(L), hermite_r_batch_scaled_scratch(L, nl)) doubles.
+const int* lane_r(int L, int nl, double* alpha, double* PCx, double* PCy, double* PCz, double* scale, double omega,
+                  double* Rb, std::size_t ldr, double* scratch, const Plan4& plan) noexcept {
+  const int nR = md::nherm(L);
+  if (nl <= kScalarLanes) {
+    double sd[kMaxLTotal + 1];
+    double* Rt = scratch;
+    double* St = scratch + nR;
+    for (int s = 0; s < nl; ++s) {
+      const double pcv[3] = {PCx[s], PCy[s], PCz[s]};
+      md::hermite_seeds_scaled(L, alpha[s], pcv[0] * pcv[0] + pcv[1] * pcv[1] + pcv[2] * pcv[2], omega, scale[s], sd);
+      md::hermite_r_box(L, sd, pcv, Rt, St);
+      for (int n = 0; n < nR; ++n) Rb[sz(n) * ldr + sz(s)] = Rt[n];
+    }
+    return plan.idxb.data();
+  }
+  if (omega == 0.0) {
+    for (std::size_t s = sz(nl); s < r8(sz(nl)); ++s) {  // lane padding of the prescaled batch
+      alpha[s] = 1.0;
+      PCx[s] = PCy[s] = PCz[s] = scale[s] = 0.0;
+    }
+    md::hermite_r_batch_scaled(L, sz(nl), alpha, PCx, PCy, PCz, scale, Rb, ldr, scratch);
+    return plan.idx.data();
+  }
+  md::hermite_r_batch(L, sz(nl), alpha, PCx, PCy, PCz, omega, Rb, ldr, scratch);
+  const double* __restrict sc = scale;
+  for (int n = 0; n < nR; ++n) {
+    double* __restrict r = Rb + sz(n) * ldr;
+    for (int s = 0; s < nl; ++s) r[s] *= sc[s];
+  }
+  return plan.idx.data();
+}
+
+// ---- diagonal of (ab|ab) ----------------------------------------------------------------------------
+//   diag[r] = (ab|ab)[r][r] = sum_{k,l} f_r(k,l),  f_r(k,l) = f_r(l,k)   (bra = ket)
+// so only l >= k is evaluated (weight 2 for l > k, folded into the lane scale); per bra primitive k:
+//   W_k[h][r] = (-1)^{|h|} sum_{l >= k} sum_{h'} w_kl R~_kl[h + h'] E[l][h'][r]   (gemm1, as coulomb_4c)
+//   diag[r] += sum_h E[k][h][r] W_k[h][r]
+// i.e. the second (outer) product of the full block is replaced by an elementwise one. No primitive
+// screening (exact diagonal, the Schwarz-factor use).
+void coulomb_4c_diag_core(const ShellPairData& ab, double omega, Workspace& ws, double* diag) {
+  check_pairs(ab, ab);
+  const int nr = ab.nrows, nrp = ab.nrows_pad, nP = ab.nprim, nh = ab.nherm;
+  if (nP == 0) {
+    std::memset(diag, 0, sz(nr) * sizeof(double));
+    return;
+  }
+  const int L = 2 * ab.L, nR = md::nherm(L);
+  const Plan4& plan = plan4(ab.L, ab.L);
+  // lanes (k, l >= k) of all bra primitives at once (k-major), in batches of whole k ranges
+  const int nall = nP * (nP + 1) / 2;
+  const int maxlanes = std::min(nall, std::max(nP, static_cast<int>(std::max<std::size_t>(8, 16384 / sz(nR)))));
+  const std::size_t ldr = r8(sz(maxlanes));
+  const std::size_t n_lane = 5 * ldr, n_Rb = sz(nR) * ldr;
+  const std::size_t n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L), md::hermite_r_batch_scaled_scratch(L, ldr)));
+  const std::size_t n_W = r8(sz(nh) * sz(nrp)), n_acc = r8(sz(nrp)), n_int = r8((ldr + 1) / 2);
+  Workspace::Scope scope(ws);
+  double* base = ws.alloc(n_lane + n_Rb + n_scr + n_W + n_acc + n_int);
+  double* alpha = base;
+  double* PCx = alpha + ldr;
+  double* PCy = PCx + ldr;
+  double* PCz = PCy + ldr;
+  double* scale = PCz + ldr;
+  double* Rb = base + n_lane;
+  double* scratch = Rb + n_Rb;
+  double* W = scratch + n_scr;
+  double* acc = W + n_W;
+  int* lane_l = reinterpret_cast<int*>(acc + n_acc);
+  for (int j = 0; j < nrp; ++j) acc[j] = 0.0;
+  const std::size_t estride = sz(nh) * sz(nrp);
+  const double* sgn = plan.sgn.data();
+  int k0 = 0;
+  while (k0 < nP) {
+    int k1 = k0, nl = 0;
+    while (k1 < nP && (k1 == k0 || nl + (nP - k1) <= maxlanes)) nl += nP - k1++;
+    int i = 0;
+    for (int k = k0; k < k1; ++k) {
+      const double pk = ab.p[k], xk = ab.Px[k], yk = ab.Py[k], zk = ab.Pz[k];
+      for (int l = k; l < nP; ++l, ++i) {
+        const double q = ab.p[l];
+        const double s = 1.0 / (pk + q);
+        alpha[i] = pk * q * s;
+        PCx[i] = ab.Px[l] - xk;
+        PCy[i] = ab.Py[l] - yk;
+        PCz[i] = ab.Pz[l] - zk;
+        scale[i] = (l > k ? 2.0 : 1.0) * (kTwoPi52 / (pk * q) * std::sqrt(s));
+        lane_l[i] = l;
+      }
+    }
+    const int* idx = lane_r(L, nl, alpha, PCx, PCy, PCz, scale, omega, Rb, ldr, scratch, plan);
+    int off = 0;
+    for (int k = k0; k < k1; ++k) {
+      const int c = nP - k;
+      gemm1(nh, c, Rb + off, ldr, lane_l + off, ab.E, estride, idx, nh, sgn, nrp, W);
+      off += c;
+      const double* __restrict ek = ab.E + sz(k) * estride;
+      const double* __restrict w = W;
+      double* __restrict a = acc;
+      for (int h = 0; h < nh; ++h)
+        for (int j = 0; j < nrp; ++j) a[j] += ek[sz(h) * sz(nrp) + sz(j)] * w[sz(h) * sz(nrp) + sz(j)];
+    }
+    k0 = k1;
+  }
+  for (int r = 0; r < nr; ++r) diag[r] = acc[r];
+}
+
 void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double omega, double thr, Workspace& ws,
                      double* out) {
   check_pairs(ab, cd);
@@ -491,7 +608,7 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
   const std::size_t n_seg = r8(sz(maxmem) * (sizeof(Seg) / sizeof(double)));
   const std::size_t n_est = scr ? r8(nXY) : 0;
   const std::size_t n_lane = 5 * ldr, n_Rb = sz(nR) * ldr;
-  const std::size_t n_scr = r8(md::hermite_r_batch_scratch_size(L)), n_W = r8(sz(maxmem) * wblk);
+  const std::size_t n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L), md::hermite_r_batch_scaled_scratch(L, sz(maxlanes)))), n_W = r8(sz(maxmem) * wblk);
   const std::size_t n_C = r8(std::max(sz(nrX) * sz(nrYp), sz(nrY) * sz(nrXp)));
   // large Hermite blocks: explicit gather T[h][(s, h')] (row blocks of HB, lane groups of cs) + dense
   // segmented GEMM, which reuses each gathered value for all column tiles
@@ -545,7 +662,6 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
 
   bool first = true;
   if (total > 0) {
-    const int* idx_all = plan.idx.data();
     const double* sgn = plan.sgn.data();
     const std::size_t estride = sz(nhY) * sz(nrYp);
     const double* __restrict Yp = Y.p;
@@ -608,14 +724,7 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
       if (nl == 0) continue;
 
       // ---- R for the whole batch, scaled per lane ----
-      md::hermite_r_batch(L, sz(nl), alpha, PCx, PCy, PCz, omega, Rb, ldr, scratch);
-      {
-        const double* __restrict sc = scale;
-        for (int n = 0; n < nR; ++n) {
-          double* __restrict r = Rb + sz(n) * ldr;
-          for (int s = 0; s < nl; ++s) r[s] *= sc[s];
-        }
-      }
+      const int* idx_all = lane_r(L, nl, alpha, PCx, PCy, PCz, scale, omega, Rb, ldr, scratch, plan);
 
       // ---- per outer primitive: W_k[h][j] = (-1)^|h| sum_{l,h'} R~_kl[h+h'] E_Y[l][h'][j] ----
       for (int m = 0; m < nm; ++m) {
@@ -773,6 +882,10 @@ void check_l(const ShellView& s) {
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
                 double threshold) {
   coulomb_4c_core(ab, cd, omega, threshold, ws, out);
+}
+
+void coulomb_4c_diag(const ShellPairData& ab, double omega, Workspace& ws, double* diag) {
+  coulomb_4c_diag_core(ab, omega, ws, diag);
 }
 
 void coulomb_4c(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, double omega,

@@ -424,6 +424,15 @@ struct ThreeCentre {
       kernel::OverlapPairData opd{};
       kernel::ShellPairData cpd{};
       bool have_pd = false;
+      // Coulomb: all computed auxiliary shells of the task go to ONE batched kernel call (list entry),
+      // which writes straight into buf (row stride ncols); list arrays live in the thread's workspace
+      const kernel::ShellPairData** clist = nullptr;
+      size_t* coff = nullptr;
+      size_t nlist = 0;
+      if (kind == Kind3::Coulomb) {
+        clist = reinterpret_cast<const kernel::ShellPairData**>(st.ws.alloc(ke - kb));
+        coff = reinterpret_cast<size_t*>(st.ws.alloc(ke - kb));
+      }
       for (size_t s = tk.begin; s < tk.end; ++s) {
         const Seg& sg = segs[s];
         if (sg.k0 == sg.k1) {
@@ -439,18 +448,25 @@ struct ThreeCentre {
             cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
           have_pd = true;
         }
+        if (kind == Kind3::Coulomb) {
+          for (size_t k = sg.k0; k < sg.k1; ++k, ++nlist) {
+            clist[nlist] = &aux->d[k];
+            coff[nlist] = X.v[k].offset - col0;
+          }
+          continue;
+        }
         for (size_t k = sg.k0; k < sg.k1; ++k) {
           const size_t dk = X.dim[k];
           st.blk.resize(drow * dk);
           double* b = st.blk.data();
-          if (kind == Kind3::Coulomb)
-            kernel::coulomb_3c(cpd, aux->d[k], opt.omega, st.ws, b);
-          else
-            kernel::overlap_3c(opd, X.v[k], st.ws, b);
+          kernel::overlap_3c(opd, X.v[k], st.ws, b);
           double* dst = buf + (X.v[k].offset - col0);
           for (size_t row = 0; row < drow; ++row) std::memcpy(dst + row * ncols, b + row * dk, dk * sizeof(double));
         }
       }
+      if (nlist > 0)
+        kernel::coulomb_3c(cpd, std::span<const kernel::ShellPairData* const>(clist, nlist), coff, ncols, opt.omega,
+                           st.ws, buf);
       if (diag)  // exact symmetry in (mu, nu): lower triangle is the master
         for (size_t x = 0; x < di; ++x)
           for (size_t y = x + 1; y < dj; ++y) std::memcpy(buf + (x * dj + y) * ncols, buf + (y * dj + x) * ncols, ncols * sizeof(double));

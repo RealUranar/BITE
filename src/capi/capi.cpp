@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "gtoint/gtoint.hpp"
+#include "capi/deriv_capi_error.hpp"
 
 struct gtoint_basis {
   gtoint::Basis basis;
@@ -164,6 +165,9 @@ void engine_block(const gtoint_engine* e, std::size_t needed, double* out, int64
 }
 
 }  // namespace
+
+// one thread-local message for every C-API translation unit (capi/deriv_capi_error.hpp)
+void gtoint::capi::set_last_error(std::string msg) { g_last_error = std::move(msg); }
 
 extern "C" {
 

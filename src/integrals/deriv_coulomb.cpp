@@ -1,5 +1,6 @@
-// Derivatives of the three- and four-centre classes ((ab|c), int abc, (ab|cd)) with respect to the
-// function centres, ShellView and pair-reusing entry points. See deriv_kernels.hpp.
+// Three-centre overlap derivatives (auxiliary-shell method) and the test-only reference implementation
+// (deriv_ref::*) of the Coulomb derivatives by the same method (the original, validated implementation
+// the Hermite-method kernels of deriv_fast_coulomb.cpp are tested against). See deriv_kernels.hpp.
 #include <stdexcept>
 
 #include "integrals/deriv_detail.hpp"
@@ -103,46 +104,6 @@ void three_centre(const DerivPairT<PairT>& ab, const ShellView& c, unsigned mask
   });
 }
 
-}  // namespace
-
-DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need, Workspace& ws) {
-  return make_pair_t<ShellPairData>(a, b, ang, need, ws);
-}
-
-DerivOverlapPair make_deriv_overlap_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need,
-                                         Workspace& ws) {
-  return make_pair_t<OverlapPairData>(a, b, ang, need, ws);
-}
-
-void coulomb_3c_deriv(const DerivPair& ab, const ShellView& c, double omega, unsigned mask, Workspace& ws,
-                      double* out) {
-  three_centre(ab, c, mask, ws, out, [&](const ShellPairData& p, const ShellView& x, double* o) {
-    coulomb_3c(p, x, omega, ws, o);
-  });
-}
-
-void overlap_3c_deriv(const DerivOverlapPair& ab, const ShellView& c, unsigned mask, Workspace& ws, double* out) {
-  three_centre(ab, c, mask, ws, out, [&](const OverlapPairData& p, const ShellView& x, double* o) {
-    overlap_3c(p, x, ws, o);
-  });
-}
-
-void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, double omega, Angular ang,
-                      unsigned mask, Workspace& ws, double* out) {
-  Workspace::Scope scope(ws);
-  const DerivPair ab = make_deriv_pair(a, b, ang, need3(spec3(a, b, c, mask, ang)), ws);
-  coulomb_3c_deriv(ab, c, omega, mask, ws, out);
-}
-
-void overlap_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, Angular ang, unsigned mask,
-                      Workspace& ws, double* out) {
-  Workspace::Scope scope(ws);
-  const DerivOverlapPair ab = make_deriv_overlap_pair(a, b, ang, need3(spec3(a, b, c, mask, ang)), ws);
-  overlap_3c_deriv(ab, c, mask, ws, out);
-}
-
-namespace {
-
 Spec spec4(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, unsigned mask,
            Angular ang) {
   Spec s;
@@ -161,22 +122,45 @@ Spec spec4(const ShellView& a, const ShellView& b, const ShellView& c, const She
 
 }  // namespace
 
-void coulomb_4c_deriv(const DerivPair& ab, const DerivPair& cd, double omega, unsigned mask, Workspace& ws,
-                      double* out) {
-  if (ab.ang != cd.ang) throw std::invalid_argument("gtoint::kernel: derivative pairs built for different Angular types");
-  const Spec s = spec4(ab.a.base, ab.b.base, cd.a.base, cd.b.base, mask, ab.ang);
-  if (deriv::direct(s, 0) || deriv::direct(s, 1)) require(cd, kPairNeedBase);
-  if (deriv::direct(s, 2) || deriv::direct(s, 3)) require(ab, kPairNeedBase);
-  deriv::assemble(s, ws, out, [&](int i, int sg, double* o) {
-    if (i < 2)
-      coulomb_4c(side(ab, i, sg), cd.base, omega, ws, o);
-    else
-      coulomb_4c(ab.base, side(cd, i - 2, sg), omega, ws, o);
+// ---- three-centre overlap -------------------------------------------------------------------------------
+
+DerivOverlapPair make_deriv_overlap_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need,
+                                         Workspace& ws) {
+  return make_pair_t<OverlapPairData>(a, b, ang, need, ws);
+}
+
+void overlap_3c_deriv(const DerivOverlapPair& ab, const ShellView& c, unsigned mask, Workspace& ws, double* out) {
+  three_centre(ab, c, mask, ws, out, [&](const OverlapPairData& p, const ShellView& x, double* o) {
+    overlap_3c(p, x, ws, o);
   });
 }
 
-void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d,
-                      double omega, Angular ang, unsigned mask, Workspace& ws, double* out) {
+void overlap_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, Angular ang, unsigned mask,
+                      Workspace& ws, double* out) {
+  Workspace::Scope scope(ws);
+  const DerivOverlapPair ab = make_deriv_overlap_pair(a, b, ang, need3(spec3(a, b, c, mask, ang)), ws);
+  overlap_3c_deriv(ab, c, mask, ws, out);
+}
+
+// ---- test-only reference: Coulomb classes by the auxiliary-shell method ---------------------------------
+
+namespace deriv_ref {
+
+DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, unsigned need, Workspace& ws) {
+  return make_pair_t<ShellPairData>(a, b, ang, need, ws);
+}
+
+void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, double omega, Angular ang,
+                      unsigned mask, Workspace& ws, double* out) {
+  Workspace::Scope scope(ws);
+  const DerivPair ab = deriv_ref::make_deriv_pair(a, b, ang, need3(spec3(a, b, c, mask, ang)), ws);
+  three_centre(ab, c, mask, ws, out, [&](const ShellPairData& p, const ShellView& x, double* o) {
+    coulomb_3c(p, x, omega, ws, o);
+  });
+}
+
+void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, double omega,
+                      Angular ang, unsigned mask, Workspace& ws, double* out) {
   const Spec s = spec4(a, b, c, d, mask, ang);
   unsigned nab = 0, ncd = 0;
   if (deriv::direct(s, 0)) nab |= kPairNeedA;
@@ -186,9 +170,16 @@ void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
   if (ncd) nab |= kPairNeedBase;
   if (nab & (kPairNeedA | kPairNeedB)) ncd |= kPairNeedBase;
   Workspace::Scope scope(ws);
-  const DerivPair ab = make_deriv_pair(a, b, ang, nab, ws);
-  const DerivPair cdp = make_deriv_pair(c, d, ang, ncd, ws);
-  coulomb_4c_deriv(ab, cdp, omega, mask, ws, out);
+  const DerivPair ab = deriv_ref::make_deriv_pair(a, b, ang, nab, ws);
+  const DerivPair cd = deriv_ref::make_deriv_pair(c, d, ang, ncd, ws);
+  deriv::assemble(s, ws, out, [&](int i, int sg, double* o) {
+    if (i < 2)
+      coulomb_4c(side(ab, i, sg), cd.base, omega, ws, o);
+    else
+      coulomb_4c(ab.base, side(cd, i - 2, sg), omega, ws, o);
+  });
 }
+
+}  // namespace deriv_ref
 
 }  // namespace gtoint::kernel

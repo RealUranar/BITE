@@ -82,6 +82,14 @@ void coulomb_3c(const ShellPairData& ab, const ShellView& c, double omega, Works
 void coulomb_3c(const ShellPairData& ab, const ShellPairData& c, double omega, Workspace& ws, double* out);
 /// (a|b) for two prebuilt one-centre shells               out[a][b]
 void coulomb_2c(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out);
+/// (ab|c_i) for a prebuilt pair and a LIST of prebuilt one-centre auxiliary shells, batched across the
+/// shells (coulomb_3c_batch.cpp; SIMD over auxiliary primitives, one product per chunk of shells).
+/// Block i is written with row stride ldo at column offset col_off[i]:
+///     out[row * ldo + col_off[i] + col] = (ab|c_i)[row][col],  row < dim(a) dim(b), col < dim(c_i)
+/// (other elements untouched). Same values as the single-shell entry up to rounding (not bit-identical);
+/// every block is independent of the other shells in the list (bit-identical for any list composition).
+void coulomb_3c(const ShellPairData& ab, std::span<const ShellPairData* const> cs, const std::size_t* col_off,
+                std::size_t ldo, double omega, Workspace& ws, double* out);
 
 // ---- pair-reusing three-centre overlap (integrals/overlap_pair.hpp, overlap_3c.cpp) ----------
 // Same results (bit-identical: the ShellView kernel is implemented through it) and output layout as
@@ -101,6 +109,10 @@ inline constexpr double kQuartetThreshold = 1e-18;
 /// threshold: relative primitive-quartet screening threshold (0 = no quartet screening).
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
                 double threshold = kQuartetThreshold);
+/// Diagonal of (ab|ab) for a prebuilt pair (Schwarz factors):  diag[r] = (ab|ab)[r][r],  r < dim(a) dim(b)
+/// (coulomb_4c.cpp; exploits bra = ket: half the primitive quartets and no outer product; no primitive-
+/// quartet screening). Equal to the diagonal of coulomb_4c(ab, ab, omega, ws, out, 0.0) up to rounding.
+void coulomb_4c_diag(const ShellPairData& ab, double omega, Workspace& ws, double* diag);
 
 /// Number of multipole components of a given order: (order+1)(order+2)/2.
 constexpr int multipole_ncomp(int order) noexcept { return (order + 1) * (order + 2) / 2; }

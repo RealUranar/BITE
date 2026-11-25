@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <exception>
 #include <memory>
@@ -17,8 +19,11 @@
 #include <string>
 #include <vector>
 
+#include "drivers/parallel.hpp"
+#include "drivers/screening.hpp"
 #include "gtoint/config.hpp"
 #include "integrals/deriv_kernels.hpp"
+#include "math/cart2sph.hpp"
 
 #if GTOINT_HAVE_OPENMP
 #include <omp.h>
@@ -74,6 +79,20 @@ struct Pair {
   double cost;
 };
 
+// max over spherical components m of sum_c |C_l[m][c]| (1 for cartesian): |sph function| <= this * max |cart|
+double cart2sph_rowsum(int l, Angular ang) {
+  if (ang == Angular::Cartesian) return 1.0;
+  const double* C = math::cart2sph_matrix(l);
+  const int nc = ncart(l);
+  double m = 0.0;
+  for (int r = 0; r < nsph(l); ++r) {
+    double s = 0.0;
+    for (int c2 = 0; c2 < nc; ++c2) s += std::fabs(C[r * nc + c2]);
+    m = std::max(m, s);
+  }
+  return m;
+}
+
 std::vector<Pair> make_pairs(const Shells& a) {
   std::vector<Pair> p;
   for (size_t i = 0; i < a.size(); ++i)
@@ -81,13 +100,6 @@ std::vector<Pair> make_pairs(const Shells& a) {
       p.push_back({static_cast<unsigned>(i), static_cast<unsigned>(j), a.cost(i) * a.cost(j) * (a.v[i].l + a.v[j].l + 2)});
   std::stable_sort(p.begin(), p.end(), [](const Pair& x, const Pair& y) { return x.cost > y.cost; });
   return p;
-}
-
-std::vector<unsigned> order_by_cost(const Shells& s) {
-  std::vector<unsigned> o(s.size());
-  for (size_t i = 0; i < o.size(); ++i) o[i] = static_cast<unsigned>(i);
-  std::stable_sort(o.begin(), o.end(), [&](unsigned x, unsigned y) { return s.cost(x) > s.cost(y); });
-  return o;
 }
 
 struct ThreadState {
@@ -141,21 +153,25 @@ void parallel_tasks(size_t ntasks, int nthreads, F&& f) {
   if (err) std::rethrow_exception(err);
 }
 
-// chunking of the auxiliary loop of a pair task (load balance only; results independent of it)
-size_t aux_chunks(size_t npairs, size_t nk, int nthreads) {
-  const int nt = team_size(nthreads);
-  size_t nchunk = 1;
-  if (nt > 1 && npairs > 0) {
-    const size_t want = 8 * static_cast<size_t>(nt);
-    nchunk = (want + npairs - 1) / npairs;
-    nchunk = std::min(nchunk, std::max<size_t>(1, nk / 8));
+// one-centre (auxiliary) data of every shell, built once in parallel (one arena per task chunk)
+struct OneCentre {
+  std::vector<std::unique_ptr<Workspace>> arena;
+  std::vector<kernel::ShellPairData> d;
+  void build(const Shells& S, int nthreads) {
+    const size_t n = S.size();
+    d.resize(n);
+    const size_t nchunk = std::min<size_t>(n, 64);
+    arena.resize(nchunk);
+    for (auto& a : arena) a = std::make_unique<Workspace>();
+    parallel_tasks(nchunk, nthreads, [&](size_t t, ThreadState&) {
+      for (size_t k = t; k < n; k += nchunk) d[k] = kernel::make_one_centre_data(S.v[k], S.ang, *arena[t]);
+    });
   }
-  return std::max<size_t>(nchunk, 1);
-}
+};
 
 // ---- two-index ip1 drivers -------------------------------------------------------------------------------
 
-// fn(a, b, ws, blk) fills blk[2][3][ncomp][a][b] (centres A, B); operator symmetric in (a, b).
+// fn(i, j, ws, blk) fills blk[2][3][ncomp][a][b] for shells i, j (centres A, B); operator symmetric in (a, b).
 template <class Fn>
 void run2_ip1(const Shells& S, int ncomp, double* out, const ExecOptions& opt, Fn&& fn) {
   const size_t n = S.nbf, nc = static_cast<size_t>(ncomp);
@@ -170,7 +186,7 @@ void run2_ip1(const Shells& S, int ncomp, double* out, const ExecOptions& opt, F
     const size_t di = S.dim[pr.i], dj = S.dim[pr.j];
     const size_t blk = di * dj;
     st.blk.resize(2 * 3 * nc * blk);
-    fn(sa, sb, st.ws, st.blk.data());
+    fn(pr.i, pr.j, st.ws, st.blk.data());
     const double* dA = st.blk.data();
     const double* dB = dA + 3 * nc * blk;
     const bool diag = pr.i == pr.j;
@@ -190,6 +206,9 @@ void run2_ip1(const Shells& S, int ncomp, double* out, const ExecOptions& opt, F
 // ---- three-index ip drivers --------------------------------------------------------------------------------
 
 // kind 0: Coulomb, 1: three-centre overlap. which 0: d/d centre of mu (orbital), 1: d/d centre of P.
+// Tasks (drivers/parallel.hpp planner, as the energy drivers): an orbital shell pair (i >= j) and a contiguous
+// range of auxiliary shells of about equal cost; the pair data are built once per task, the blocks of the
+// range are collected in a row buffer [centre][x][mu nu][P range] and written as contiguous runs.
 void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out, const ExecOptions& opt) {
   require_same_angular(O, X);
   const size_t n = O.nbf, m = X.nbf;
@@ -200,58 +219,63 @@ void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out,
   else
     require_deriv_l(X);
   const std::vector<Pair> pairs = make_pairs(O);
-  const std::vector<unsigned> korder = order_by_cost(X);
-  const size_t nk = korder.size();
-  size_t nchunk = aux_chunks(pairs.size(), nk, opt.nthreads);
-  const size_t chunk = (nk + nchunk - 1) / nchunk;
-  nchunk = (nk + chunk - 1) / chunk;
-  const unsigned need = which == 0 ? (kernel::kPairNeedA | kernel::kPairNeedB) : kernel::kPairNeedBase;
+  // Coulomb: d/dA direct (derivative bra), d/dC by the Hermite shift, d/dB = -(A + C); aux derivative: plain pair
+  const unsigned need = kind == 0 ? (which == 0 ? kernel::kPairNeedA : kernel::kPairNeedBase)
+                                  : (which == 0 ? (kernel::kPairNeedA | kernel::kPairNeedB) : kernel::kPairNeedBase);
+  OneCentre aux1;
+  if (kind == 0) aux1.build(X, opt.nthreads);
   const unsigned mask = which == 0 ? kAB : kernel::kDerivC;
   const size_t ncen = which == 0 ? 2 : 1;
   const size_t n2m = n * n * m;
-  parallel_tasks(pairs.size() * nchunk, opt.nthreads, [&](size_t t, ThreadState& st) {
-    const Pair pr = pairs[t / nchunk];
-    const size_t c0 = (t % nchunk) * chunk, c1 = std::min(nk, c0 + chunk);
+  auto offset_end = [&](size_t k) { return k < X.size() ? X.v[k].offset : m; };
+  const std::vector<drv::Task> tasks = drv::plan_tasks(
+      pairs.size(), opt.nthreads, [&](size_t) { return std::pair<size_t, size_t>(0, X.size()); },
+      [&](size_t r, size_t k) { return pairs[r].cost * X.cost(k); });
+  drv::parallel_tasks(tasks.size(), opt.nthreads, [&](size_t t, drv::ThreadState& st) {
+    const drv::Task tk = tasks[t];
+    const Pair pr = pairs[tk.row];
     const ShellView& sa = O.v[pr.i];
     const ShellView& sb = O.v[pr.j];
-    const size_t di = O.dim[pr.i], dj = O.dim[pr.j];
+    const size_t di = O.dim[pr.i], dj = O.dim[pr.j], drow = di * dj;
     const bool diag = pr.i == pr.j;
-    Workspace::Scope scope(st.pair_ws);
+    const size_t col0 = offset_end(tk.begin), ncols = offset_end(tk.end) - col0;
+    st.buf.resize(ncen * 3 * drow * ncols);
+    double* buf = st.buf.data();
+    Workspace::Scope scope(st.ws);
     kernel::DerivPair cp{};
     kernel::DerivOverlapPair op{};
     if (kind == 0)
-      cp = kernel::make_deriv_pair(sa, sb, O.ang, need, st.pair_ws);
+      cp = kernel::make_deriv_pair(sa, sb, O.ang, need, st.ws);
     else
-      op = kernel::make_deriv_overlap_pair(sa, sb, O.ang, need, st.pair_ws);
-    for (size_t kk = c0; kk < c1; ++kk) {
-      const unsigned k = korder[kk];
-      const ShellView& sc = X.v[k];
-      const size_t dk = X.dim[k];
-      const size_t blk = di * dj * dk;
+      op = kernel::make_deriv_overlap_pair(sa, sb, O.ang, need, st.ws);
+    for (size_t k = tk.begin; k < tk.end; ++k) {
+      const size_t dk = X.dim[k], blk = drow * dk;
       st.blk.resize(ncen * 3 * blk);
       double* b = st.blk.data();
       if (kind == 0)
-        kernel::coulomb_3c_deriv(cp, sc, opt.omega, mask, st.ws, b);
+        kernel::coulomb_3c_deriv(cp, aux1.d[k], opt.omega, mask, st.ws, b);
       else
-        kernel::overlap_3c_deriv(op, sc, mask, st.ws, b);
-      for (size_t x = 0; x < 3; ++x) {
-        const double* g0 = b + x * blk;                                    // A (orb) or C (aux)
-        const double* g1 = which == 0 ? b + 3 * blk + x * blk : nullptr;   // B (orb)
-        double* o = out + x * n2m;
+        kernel::overlap_3c_deriv(op, X.v[k], mask, st.ws, b);
+      const size_t c0 = X.v[k].offset - col0;
+      for (size_t cx = 0; cx < ncen * 3; ++cx)
+        for (size_t row = 0; row < drow; ++row)
+          std::memcpy(buf + (cx * drow + row) * ncols + c0, b + cx * blk + row * dk, dk * sizeof(double));
+    }
+    if (which == 1 && diag)  // aux derivative of a diagonal pair: exact symmetry in (mu, nu), lower triangle master
+      for (size_t x = 0; x < 3; ++x)
         for (size_t p = 0; p < di; ++p)
-          for (size_t q = 0; q < dj; ++q) {
-            const double* src0 = g0 + (p * dj + q) * dk;
-            // aux derivative of a diagonal pair: lower triangle is the master (exact symmetry in mu, nu)
-            const double* srcs = (which == 1 && diag && q > p) ? g0 + (q * dj + p) * dk : src0;
-            double* d1 = o + ((sa.offset + p) * n + sb.offset + q) * m + sc.offset;
-            for (size_t z = 0; z < dk; ++z) d1[z] = srcs[z];
-            if (!diag) {
-              const double* src1 = which == 0 ? g1 + (p * dj + q) * dk : src0;
-              double* d2 = o + ((sb.offset + q) * n + sa.offset + p) * m + sc.offset;
-              for (size_t z = 0; z < dk; ++z) d2[z] = src1[z];
-            }
-          }
-      }
+          for (size_t q = p + 1; q < dj; ++q)
+            std::memcpy(buf + (x * drow + p * dj + q) * ncols, buf + (x * drow + q * dj + p) * ncols, ncols * sizeof(double));
+    const size_t bytes = ncols * sizeof(double);
+    for (size_t x = 0; x < 3; ++x) {
+      double* o = out + x * n2m;
+      const double* g0 = buf + x * drow * ncols;                                    // A (orb) or C (aux)
+      const double* g1 = which == 0 ? buf + (3 + x) * drow * ncols : g0;           // B (orb) or C (aux)
+      for (size_t p = 0; p < di; ++p)
+        for (size_t q = 0; q < dj; ++q) {
+          std::memcpy(o + ((sa.offset + p) * n + sb.offset + q) * m + col0, g0 + (p * dj + q) * ncols, bytes);
+          if (!diag) std::memcpy(o + ((sb.offset + q) * n + sa.offset + p) * m + col0, g1 + (p * dj + q) * ncols, bytes);
+        }
     }
   });
 }
@@ -266,60 +290,77 @@ struct DerivPairTable {
     const size_t nchunk = std::min<size_t>(np, 64);
     arena.resize(nchunk);
     for (auto& a : arena) a = std::make_unique<Workspace>();
+    // combined (dA, dB) view for the bra role and the dA view for the ket role: every quartet uses
+    // (dAB|cd) and (ab|dC cd), d/dD by translational invariance
+    const unsigned need = kernel::kPairNeedA | kernel::kPairNeedB;
     parallel_tasks(nchunk, nthreads, [&](size_t t, ThreadState&) {
       for (size_t p = t; p < np; p += nchunk)
-        d[p] = kernel::make_deriv_pair(O.v[pairs[p].i], O.v[pairs[p].j], O.ang, kernel::kPairNeedAll, *arena[t]);
+        d[p] = kernel::make_deriv_pair(O.v[pairs[p].i], O.v[pairs[p].j], O.ang, need, *arena[t]);
     });
   }
 };
 
+// out[(o0+u0) n^3 + (o1+u1) n^2 + (o2+u2) n + o3+u3] = blk[...], output slot s taking block axis perm[s];
+// contiguous runs over the last output index (as the energy driver's scatter4).
+void place4(double* out, size_t n, const double* blk, const size_t dim[4], const size_t off[4], const int perm[4]) {
+  const size_t stride[4] = {dim[1] * dim[2] * dim[3], dim[2] * dim[3], dim[3], 1};
+  const size_t x0 = static_cast<size_t>(perm[0]), x1 = static_cast<size_t>(perm[1]), x2 = static_cast<size_t>(perm[2]),
+               x3 = static_cast<size_t>(perm[3]);
+  const size_t n0 = dim[x0], n1 = dim[x1], n2 = dim[x2], n3 = dim[x3];
+  const size_t s0 = stride[x0], s1 = stride[x1], s2 = stride[x2], s3 = stride[x3];
+  for (size_t u0 = 0; u0 < n0; ++u0)
+    for (size_t u1 = 0; u1 < n1; ++u1) {
+      double* row01 = out + ((off[x0] + u0) * n + off[x1] + u1) * n * n;
+      const double* src01 = blk + u0 * s0 + u1 * s1;
+      for (size_t u2 = 0; u2 < n2; ++u2) {
+        double* dst = row01 + (off[x2] + u2) * n + off[x3];
+        const double* src = src01 + u2 * s2;
+        for (size_t u3 = 0; u3 < n3; ++u3) dst[u3] = src[u3 * s3];
+      }
+    }
+}
+
+// Unique quartets (bra pair p >= ket pair q); one kernel call gives all four centre derivatives, each written to
+// its two places of the ip1 tensor (first index = differentiated function). Places that coincide (equal shells)
+// carry mathematically identical values and are written once.
 void run4_ip1(const Shells& O, double* out, const ExecOptions& opt) {
   const size_t n = O.nbf;
   require_out(out, 3 * n * n * n * n);
   if (n == 0) return;
   require_deriv_l(O);
-  const std::vector<Pair> pairs = make_pairs(O);
+  std::vector<Pair> pairs;  // natural order (neighbouring quartets write neighbouring places)
+  for (unsigned i = 0; i < O.size(); ++i)
+    for (unsigned j = 0; j <= i; ++j) pairs.push_back({i, j, O.cost(i) * O.cost(j) * (O.v[i].l + O.v[j].l + 2)});
   const size_t np = pairs.size();
   const DerivPairTable tab(O, pairs, opt.nthreads);
-  std::vector<size_t> row_start(np + 1);
-  for (size_t p = 0; p < np; ++p) row_start[p + 1] = row_start[p] + (np - p);
-  const size_t ntasks = row_start[np];
-  const size_t n2 = n * n, n3 = n2 * n, n4 = n3 * n;
-  parallel_tasks(ntasks, opt.nthreads, [&](size_t t, ThreadState& st) {
-    const size_t p =
-        static_cast<size_t>(std::upper_bound(row_start.begin(), row_start.end(), t) - row_start.begin()) - 1;
-    const size_t q = p + (t - row_start[p]);
-    const Pair bra = pairs[p], ket = pairs[q];
-    const ShellView& sa = O.v[bra.i];
-    const ShellView& sb = O.v[bra.j];
-    const ShellView& sc = O.v[ket.i];
-    const ShellView& sd = O.v[ket.j];
-    const size_t di = O.dim[bra.i], dj = O.dim[bra.j], dk = O.dim[ket.i], dl = O.dim[ket.j];
-    const size_t blk = di * dj * dk * dl;
-    st.blk.resize(12 * blk);
-    kernel::coulomb_4c_deriv(tab.d[p], tab.d[q], opt.omega, kABCD, st.ws, st.blk.data());
-    const size_t oa = sa.offset, ob = sb.offset, oc = sc.offset, od = sd.offset;
-    for (size_t x = 0; x < 3; ++x) {
-      const double* GA = st.blk.data() + (0 * 3 + x) * blk;
-      const double* GB = st.blk.data() + (1 * 3 + x) * blk;
-      const double* GC = st.blk.data() + (2 * 3 + x) * blk;
-      const double* GD = st.blk.data() + (3 * 3 + x) * blk;
-      double* o = out + x * n4;
-      size_t e = 0;
-      for (size_t a = 0; a < di; ++a)
-        for (size_t b = 0; b < dj; ++b)
-          for (size_t c = 0; c < dk; ++c)
-            for (size_t d = 0; d < dl; ++d, ++e) {
-              const size_t I = oa + a, J = ob + b, K = oc + c, L = od + d;
-              o[I * n3 + J * n2 + K * n + L] = GA[e];
-              o[I * n3 + J * n2 + L * n + K] = GA[e];
-              o[J * n3 + I * n2 + K * n + L] = GB[e];
-              o[J * n3 + I * n2 + L * n + K] = GB[e];
-              o[K * n3 + L * n2 + I * n + J] = GC[e];
-              o[K * n3 + L * n2 + J * n + I] = GC[e];
-              o[L * n3 + K * n2 + I * n + J] = GD[e];
-              o[L * n3 + K * n2 + J * n + I] = GD[e];
-            }
+  const size_t n4 = n * n * n * n;
+  const std::vector<drv::Task> tasks = drv::plan_tasks(
+      np, opt.nthreads, [&](size_t p) { return std::pair<size_t, size_t>(0, p + 1); },
+      [&](size_t p, size_t q) { return pairs[p].cost * pairs[q].cost; }, /*sort_by_cost=*/false);
+  // places of each centre block: centre c -> output slot order
+  static constexpr int perms[8][4] = {{0, 1, 2, 3}, {0, 1, 3, 2}, {1, 0, 2, 3}, {1, 0, 3, 2},
+                                      {2, 3, 0, 1}, {2, 3, 1, 0}, {3, 2, 0, 1}, {3, 2, 1, 0}};
+  drv::parallel_tasks(tasks.size(), opt.nthreads, [&](size_t t, drv::ThreadState& st) {
+    const drv::Task tk = tasks[t];
+    const size_t p = tk.row;
+    for (size_t q = tk.begin; q < tk.end; ++q) {
+      const Pair bra = pairs[p], ket = pairs[q];
+      const size_t dim[4] = {O.dim[bra.i], O.dim[bra.j], O.dim[ket.i], O.dim[ket.j]};
+      const size_t off[4] = {O.v[bra.i].offset, O.v[bra.j].offset, O.v[ket.i].offset, O.v[ket.j].offset};
+      const size_t blk = dim[0] * dim[1] * dim[2] * dim[3];
+      st.blk.resize(12 * blk);
+      kernel::coulomb_4c_deriv(tab.d[p], tab.d[q], opt.omega, kABCD, st.ws, st.blk.data());
+      size_t sig[8][4];
+      for (int pl = 0; pl < 8; ++pl) {
+        for (int s = 0; s < 4; ++s) sig[pl][s] = off[perms[pl][s]];
+        bool dup = false;
+        for (int r = 0; r < pl && !dup; ++r)
+          dup = sig[r][0] == sig[pl][0] && sig[r][1] == sig[pl][1] && sig[r][2] == sig[pl][2] && sig[r][3] == sig[pl][3];
+        if (dup) continue;
+        const int cen = perms[pl][0];
+        for (size_t x = 0; x < 3; ++x)
+          place4(out + x * n4, n, st.blk.data() + (static_cast<size_t>(cen) * 3 + x) * blk, dim, off, perms[pl]);
+      }
     }
   });
 }
@@ -405,6 +446,30 @@ void grad2(const Shells& S, const double* M, int natom, double* out, const ExecO
   });
 }
 
+// Density-contracted nuclear attraction gradient of shell pair (i >= j): gab[0|1] += A / B pieces,
+// gq[3k + x] += charge-position pieces (Hermite method, kernel::nuclear_deriv_contracted).
+void nuclear_pair_contracted(const Shells& S, size_t i, size_t j, const double* D, std::span<const PointCharge> charges,
+                             ThreadState& st, double gab[2][3], double* gq) {
+  const ShellView& sa = S.v[i];
+  const ShellView& sb = S.v[j];
+  const size_t n = S.nbf, di = S.dim[i], dj = S.dim[j];
+  const bool diag = i == j;
+  std::vector<double>& w = st.w;
+  w.resize(di * dj);
+  double wmax = 0.0;
+  for (size_t x = 0; x < di; ++x)
+    for (size_t y = 0; y < dj; ++y) {
+      const size_t mu = sa.offset + x, nu = sb.offset + y;
+      w[x * dj + y] = diag ? D[mu * n + nu] : D[mu * n + nu] + D[nu * n + mu];
+      wmax = std::max(wmax, std::fabs(w[x * dj + y]));
+    }
+  if (wmax == 0.0) return;
+  Workspace::Scope scope(st.pair_ws);
+  const kernel::DerivPair pd = kernel::make_deriv_pair(sa, sb, S.ang, kernel::kPairNeedA, st.pair_ws);
+  const kernel::ContractedBra cb = kernel::contract_deriv_bra(pd, w.data(), st.pair_ws);
+  kernel::nuclear_deriv_contracted(cb, charges, st.ws, gab, gq);
+}
+
 }  // namespace
 
 // =================================================================================================
@@ -413,22 +478,22 @@ void grad2(const Shells& S, const double* M, int natom, double* out, const ExecO
 
 void overlap_deriv(const Basis& basis, double* out, const ExecOptions& opt) {
   const Shells S(basis);
-  run2_ip1(S, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::overlap_deriv(a, b, S.ang, ws, o);
+  run2_ip1(S, 1, out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
+    kernel::overlap_deriv(S.v[i], S.v[j], S.ang, ws, o);
   });
 }
 
 void kinetic_deriv(const Basis& basis, double* out, const ExecOptions& opt) {
   const Shells S(basis);
-  run2_ip1(S, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::kinetic_deriv(a, b, S.ang, ws, o);
+  run2_ip1(S, 1, out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
+    kernel::kinetic_deriv(S.v[i], S.v[j], S.ang, ws, o);
   });
 }
 
 void nuclear_deriv(const Basis& basis, std::span<const PointCharge> charges, double* out, const ExecOptions& opt) {
   const Shells S(basis);
-  run2_ip1(S, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::nuclear_deriv(a, b, charges, S.ang, ws, o);
+  run2_ip1(S, 1, out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
+    kernel::nuclear_deriv(S.v[i], S.v[j], charges, S.ang, ws, o);
   });
 }
 
@@ -436,15 +501,18 @@ void multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, in
                      const ExecOptions& opt) {
   if (order < 0 || order > 4) throw std::invalid_argument("gtoint::multipole_deriv: order must be in [0, 4]");
   const Shells S(basis);
-  run2_ip1(S, kernel::multipole_ncomp(order), out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::multipole_deriv(a, b, origin.data(), order, S.ang, ws, o);
+  run2_ip1(S, kernel::multipole_ncomp(order), out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
+    kernel::multipole_deriv(S.v[i], S.v[j], origin.data(), order, S.ang, ws, o);
   });
 }
 
 void coulomb_2c_deriv(const Basis& aux, double* out, const ExecOptions& opt) {
   const Shells S(aux);
-  run2_ip1(S, 1, out, opt, [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-    kernel::coulomb_2c_deriv(a, b, opt.omega, S.ang, ws, o);
+  require_deriv_l(S);
+  OneCentre one;
+  one.build(S, opt.nthreads);
+  run2_ip1(S, 1, out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
+    kernel::coulomb_2c_deriv(one.d[i], one.d[j], opt.omega, ws, o);
   });
 }
 
@@ -457,15 +525,9 @@ void nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charg
   require_deriv_l(S);
   const int nslots = static_cast<int>(nq);
   run_rows(S.size(), nslots, out, opt, [&](size_t i, ThreadState& st, double* g) {
-    const ShellView& sa = S.v[i];
     for (size_t j = 0; j <= i; ++j) {
-      const ShellView& sb = S.v[j];
-      const size_t di = S.dim[i], dj = S.dim[j], blk = di * dj;
-      st.blk.resize((2 + nq) * 3 * blk);
-      kernel::nuclear_deriv_all(sa, sb, charges, S.ang, st.ws, st.blk.data());
-      for (size_t k = 0; k < nq; ++k)
-        for (size_t x = 0; x < 3; ++x)
-          g[3 * k + x] += contract2(st.blk.data() + ((2 + k) * 3 + x) * blk, D, n, sa.offset, di, sb.offset, dj, i == j);
+      double gab[2][3] = {{0, 0, 0}, {0, 0, 0}};
+      nuclear_pair_contracted(S, i, j, D, charges, st, gab, g);
     }
   });
 }
@@ -589,11 +651,26 @@ void nuclear_gradient(const Basis& basis, std::span<const PointCharge> charges, 
       throw std::invalid_argument("gtoint::nuclear_gradient: charge atom index of charge " + std::to_string(k) +
                                   " outside [-1, natom)");
   }
-  grad2(S, D, natom, out, opt, 2 + nq,
-        [&](const ShellView& a, const ShellView& b, Workspace& ws, double* o) {
-          kernel::nuclear_deriv_all(a, b, charges, S.ang, ws, o);
-        },
-        [&](size_t k) { return qa[k]; });
+  require_out(D, S.nbf * S.nbf);
+  require_out(out, 3 * static_cast<size_t>(natom));
+  require_deriv_l(S);
+  run_rows(S.size(), natom, out, opt, [&](size_t i, ThreadState& st, double* g) {
+    std::vector<double>& gq = st.blk;  // per-charge pieces of one row
+    gq.assign(3 * nq, 0.0);
+    double gab_row[2][3] = {{0, 0, 0}, {0, 0, 0}};
+    for (size_t j = 0; j <= i; ++j) {
+      double gab[2][3] = {{0, 0, 0}, {0, 0, 0}};
+      nuclear_pair_contracted(S, i, j, D, charges, st, gab, gq.data());
+      for (size_t x = 0; x < 3; ++x) {
+        gab_row[0][x] += gab[0][x];
+        g[3 * static_cast<size_t>(S.v[j].atom) + x] += gab[1][x];
+      }
+    }
+    for (size_t x = 0; x < 3; ++x) g[3 * static_cast<size_t>(S.v[i].atom) + x] += gab_row[0][x];
+    for (size_t k = 0; k < nq; ++k)
+      if (qa[k] >= 0)
+        for (size_t x = 0; x < 3; ++x) g[3 * static_cast<size_t>(qa[k]) + x] += gq[3 * k + x];
+  });
 }
 
 void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom,
@@ -608,6 +685,38 @@ void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, co
   require_out(out, 3 * static_cast<size_t>(natom));
   require_deriv_l(O);
   require_deriv_l(X);
+  // one-centre data of the auxiliary shells, built once
+  OneCentre aux1;
+  aux1.build(X, opt.nthreads);
+  // Screening (Schwarz x density, per (pair, aux shell) contribution, threshold of opt.screening):
+  //   |g pieces| <= 2 (Qd_ab Q_P + Q_ab Qd_P) sum_r |w_r| sum_f |c_f|
+  // Q_P: exact (P|P) Schwarz factor; Qd_P: same for d/dC (cartesian c+ / c- shells, times the cart->sph row
+  // sums); Q_ab, Qd_ab: rigorous Gaussian-envelope bounds of the pair and of its d/dA (drivers/screening.hpp).
+  const double tau = (opt.screening.enabled && opt.screening.threshold > 0.0 && std::isfinite(opt.screening.threshold))
+                         ? opt.screening.threshold
+                         : 0.0;
+  std::vector<double> qp, qdp, csum;
+  std::vector<drv::Envelope> envO;
+  if (tau > 0.0) {
+    qp.resize(X.size());
+    qdp.resize(X.size());
+    csum.resize(X.size());
+    envO.resize(O.size());
+    for (size_t i = 0; i < O.size(); ++i) envO[i] = drv::shell_envelope(O.v[i], O.ang);
+    parallel_tasks(X.size(), opt.nthreads, [&](size_t k, ThreadState& st) {
+      Workspace::Scope sc(st.ws);
+      qp[k] = drv::schwarz_aux(aux1.d[k], opt.omega, st.ws);
+      const kernel::DerivShell ds = kernel::make_deriv_shell(X.v[k], st.ws);
+      double q = drv::schwarz_aux(kernel::make_one_centre_data(ds.plus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+      if (ds.has_minus)
+        q += X.v[k].l *
+             drv::schwarz_aux(kernel::make_one_centre_data(ds.minus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+      qdp[k] = cart2sph_rowsum(X.v[k].l, X.ang) * q;
+      double cs = 0.0;
+      for (size_t f = 0; f < X.dim[k]; ++f) cs += std::fabs(c[X.v[k].offset + f]);
+      csum[k] = cs;
+    });
+  }
   run_rows(O.size(), natom, out, opt, [&](size_t i, ThreadState& st, double* g) {
     const ShellView& sa = O.v[i];
     for (size_t j = 0; j <= i; ++j) {
@@ -615,35 +724,40 @@ void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, co
       const size_t di = O.dim[i], dj = O.dim[j];
       const bool diag = i == j;
       Workspace::Scope scope(st.pair_ws);
-      const kernel::DerivPair pd = kernel::make_deriv_pair(sa, sb, O.ang, kernel::kPairNeedAll, st.pair_ws);
+      double qab = 0.0, qdab = 0.0;
+      if (tau > 0.0) {
+        qab = drv::schwarz_envelope(drv::pair_envelope(envO[i], envO[j]));
+        const kernel::DerivShell ds = kernel::make_deriv_shell(sa, st.pair_ws);
+        double q = drv::schwarz_envelope(drv::pair_envelope(drv::shell_envelope(ds.plus, Angular::Cartesian), envO[j]));
+        if (ds.has_minus)
+          q += sa.l * drv::schwarz_envelope(drv::pair_envelope(drv::shell_envelope(ds.minus, Angular::Cartesian), envO[j]));
+        qdab = cart2sph_rowsum(sa.l, O.ang) * q;
+      }
+      const kernel::DerivPair pd = kernel::make_deriv_pair(sa, sb, O.ang, kernel::kPairNeedA, st.pair_ws);
       // symmetrised density weights of the pair block
       std::vector<double>& w = st.w;
       const size_t nw = di * dj;
       w.resize(nw);
+      double wmax = 0.0;
       for (size_t x = 0; x < di; ++x)
         for (size_t y = 0; y < dj; ++y) {
           const size_t mu = sa.offset + x, nu = sb.offset + y;
           w[x * dj + y] = diag ? D[mu * n + nu] : D[mu * n + nu] + D[nu * n + mu];
+          wmax = std::max(wmax, std::fabs(w[x * dj + y]));
         }
+      if (wmax == 0.0) continue;
+      double wsum = 0.0;
+      for (double x : w) wsum += std::fabs(x);
+      // density-contracted derivative bra (once per pair), then one contracted kernel call per aux shell
+      const kernel::ContractedBra cb = kernel::contract_deriv_bra(pd, w.data(), st.pair_ws);
       for (size_t k = 0; k < X.size(); ++k) {
         const ShellView& sc = X.v[k];
-        const size_t dk = X.dim[k], blk = di * dj * dk;
-        st.blk.resize(9 * blk);
-        double* b = st.blk.data();
-        kernel::coulomb_3c_deriv(pd, sc, opt.omega, kABC, st.ws, b);
+        if (tau > 0.0 && 2.0 * (qdab * qp[k] + qab * qdp[k]) * wsum * csum[k] < tau) continue;
+        double gk[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+        kernel::coulomb_3c_deriv_contracted(cb, aux1.d[k], c + sc.offset, opt.omega, st.ws, gk);
         const int atoms[3] = {sa.atom, sb.atom, sc.atom};
         for (size_t cen = 0; cen < 3; ++cen)
-          for (size_t x = 0; x < 3; ++x) {
-            const double* gb = b + (cen * 3 + x) * blk;
-            double s = 0.0;
-            for (size_t pq = 0; pq < nw; ++pq) {
-              const double* row = gb + pq * dk;
-              double t = 0.0;
-              for (size_t z = 0; z < dk; ++z) t += row[z] * c[sc.offset + z];
-              s += w[pq] * t;
-            }
-            g[3 * static_cast<size_t>(atoms[cen]) + x] += s;
-          }
+          for (size_t x = 0; x < 3; ++x) g[3 * static_cast<size_t>(atoms[cen]) + x] += gk[cen][x];
       }
     }
   });
@@ -658,13 +772,15 @@ void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, in
   require_out(c2, m);
   require_out(out, 3 * static_cast<size_t>(natom));
   require_deriv_l(S);
+  OneCentre one;
+  one.build(S, opt.nthreads);
   run_rows(S.size(), natom, out, opt, [&](size_t i, ThreadState& st, double* g) {
     const ShellView& sa = S.v[i];
     for (size_t j = 0; j <= i; ++j) {
       const ShellView& sb = S.v[j];
       const size_t di = S.dim[i], dj = S.dim[j], blk = di * dj;
       st.blk.resize(6 * blk);
-      kernel::coulomb_2c_deriv(sa, sb, opt.omega, S.ang, st.ws, st.blk.data());
+      kernel::coulomb_2c_deriv(one.d[i], one.d[j], opt.omega, st.ws, st.blk.data());
       const bool diag = i == j;
       const int atoms[2] = {sa.atom, sb.atom};
       for (size_t cen = 0; cen < 2; ++cen)

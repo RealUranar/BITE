@@ -251,8 +251,9 @@ GTOINT_API int gtoint_engine_coulomb_4c(gtoint_engine* e, const gtoint_basis* ba
  *   shell_atom[nshell] gives the atom of every shell (NULL: the basis' own atoms, set by
  *   gtoint_basis_from_gaussian94; gtoint_basis_create leaves them unset -> error). Every atom index must
  *   be < natom. Matrices are n x n row-major and need not be symmetric.
- * Differentiated shells must have l <= 9. Errors: these functions report their message through
- * gtoint_deriv_last_error() (thread-local; gtoint_last_error() is not updated by them). */
+ * Differentiated shells must have l <= 9. Errors: reported like every other function, through
+ * gtoint_last_error() (thread-local). gtoint_deriv_last_error() is kept for compatibility: an alias that
+ * returns exactly gtoint_last_error(). */
 GTOINT_API const char* gtoint_deriv_last_error(void);
 
 GTOINT_API int gtoint_overlap_deriv(const gtoint_basis* basis, double* out, int64_t nout, int nthreads);
@@ -289,7 +290,141 @@ GTOINT_API int gtoint_coulomb_3c_gradient(const gtoint_basis* orb, const int* or
 GTOINT_API int gtoint_coulomb_2c_gradient(const gtoint_basis* aux, const int* shell_atom, int natom, double omega,
                                           const double* c, const double* c2, double* out, int64_t nout,
                                           int nthreads);
+
+/* ---- shell-block derivative engine (gtoint::DerivEngine) ---------------------------------------- *
+ * Same rules as gtoint_engine_* (one per thread; shells addressed as (basis, index) with the engine's
+ * angular type; *nwritten = size of the block, may be NULL; nout too small: nothing written,
+ * GTOINT_ERR_BUFFER_TOO_SMALL and *nwritten = REQUIRED size). Blocks (row-major, last index fastest,
+ * dim = functions of the shell) hold ALL centres, d/d(centre):
+ *   overlap, kinetic, nuclear, coulomb_2c     [2][3][a][b]           centres A, B (nuclear: function part)
+ *   nuclear_all                               [2+ncharge][3][a][b]   A, B, then every charge position
+ *   multipole (order 0..4)                    [2][3][ncomp][a][b]    A, B (origin derivative = -(A + B))
+ *   coulomb_3c, overlap_3c                    [3][3][a][b][c]        A, B, C
+ *   coulomb_4c                                [4][3][a][b][c][d]     A, B, C, D                        */
+typedef struct gtoint_deriv_engine gtoint_deriv_engine; /* opaque, one per thread */
+GTOINT_API int gtoint_deriv_engine_create(gtoint_deriv_engine** out, int spherical);
+GTOINT_API int gtoint_deriv_engine_destroy(gtoint_deriv_engine* engine);
+GTOINT_API int gtoint_deriv_engine_overlap(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                           const gtoint_basis* bb, int ib, double* out, int64_t nout,
+                                           int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_kinetic(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                           const gtoint_basis* bb, int ib, double* out, int64_t nout,
+                                           int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_nuclear(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                           const gtoint_basis* bb, int ib, int ncharge, const double* charge,
+                                           const double* xyz, double* out, int64_t nout, int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_nuclear_all(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                               const gtoint_basis* bb, int ib, int ncharge, const double* charge,
+                                               const double* xyz, double* out, int64_t nout, int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_multipole(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                             const gtoint_basis* bb, int ib, const double* origin, int order,
+                                             double* out, int64_t nout, int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_coulomb_2c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                              const gtoint_basis* bb, int ib, double omega, double* out,
+                                              int64_t nout, int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_coulomb_3c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                              const gtoint_basis* bb, int ib, const gtoint_basis* bc, int ic,
+                                              double omega, double* out, int64_t nout, int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_overlap_3c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                              const gtoint_basis* bb, int ib, const gtoint_basis* bc, int ic,
+                                              double* out, int64_t nout, int64_t* nwritten);
+GTOINT_API int gtoint_deriv_engine_coulomb_4c(gtoint_deriv_engine* e, const gtoint_basis* ba, int ia,
+                                              const gtoint_basis* bb, int ib, const gtoint_basis* bc, int ic,
+                                              const gtoint_basis* bd, int id, double omega, double* out,
+                                              int64_t nout, int64_t* nwritten);
 /* ===== end of derivatives ===================================================================== */
+
+/* ===== contracted drivers (gtoint/density_fitting.hpp, gtoint/fock.hpp) ======================= *
+ * Three-index integrals contracted on the fly (the tensor is never stored), density fitting and
+ * integral-direct J/K. n = nbf(orb), m = nbf(aux); several densities / vectors are stored one after
+ * another (D: ndens*n*n, gamma / c: ndens*m, J / K: ndens*n*n), every matrix row-major.
+ *   gtoint_contract_3c_density       gamma[d][P] = sum_mn D[d][m][n] T[m][n][P]
+ *   gtoint_contract_3c_coefficients  J[d][m][n]  = sum_P c[d][P] T[m][n][P]
+ *     T = (mn|P) (GTOINT_METRIC_COULOMB, operator by opt->omega) or <mnP> (GTOINT_METRIC_OVERLAP).
+ *     Only the symmetric part of D contributes (non-symmetric input is fine). Screening: the rigorous
+ *     bound of the dense drivers, and additionally bound * max|D block| (or max|c shell|) < threshold
+ *     (default 1e-14); GTOINT_SCREEN_OFF = exact. Results are bit-identical for every thread count.
+ *   gtoint_function_integrals        out[mu] = int chi_mu d^3r (nout >= nbf)
+ *   gtoint_fitter_*                  factorised metric M ((P|Q) or <P|Q>) of an auxiliary basis, reusable:
+ *     fit: c = M^-1 gamma (Cholesky; pseudo-inverse via eigen-decomposition if the metric is not
+ *     positive definite or its condition estimate exceeds max_condition), optional exact charge
+ *     conservation sum_P c_P int chi_P = Tr(D S). results: ndens entries or NULL. A gtoint_fitter is
+ *     immutable after creation (thread-safe for concurrent use).
+ *   gtoint_coulomb_matrix_ri         RI-J: J = sum_P c_P (mn|P) with the Coulomb-metric fit
+ *   gtoint_build_jk                  J[d][m][n] = sum_ls (mn|ls) D_ls, K[d][m][n] = sum_ls (ml|ns) D_ls
+ *     (D symmetrised; J or K may be NULL = not computed; 8-fold symmetry, Schwarz + density-weighted
+ *     screening, range separation by opt->omega; bit-identical for every thread count).
+ * Input arrays carry their length (nD, nc, ngamma: GTOINT_ERR_INVALID_ARGUMENT if too short); outputs
+ * their capacity (GTOINT_ERR_BUFFER_TOO_SMALL). A NULL gtoint_exec_options / gtoint_fit_options means
+ * the defaults. Errors: message through gtoint_contracted_last_error() (thread-local). */
+typedef enum gtoint_metric { GTOINT_METRIC_COULOMB = 0, GTOINT_METRIC_OVERLAP = 1 } gtoint_metric;
+typedef enum gtoint_fit_solver {
+  GTOINT_FIT_SOLVER_AUTO = 0,
+  GTOINT_FIT_SOLVER_CHOLESKY = 1, /* fails (GTOINT_ERR_INTERNAL) if M is not positive definite */
+  GTOINT_FIT_SOLVER_EIGEN = 2
+} gtoint_fit_solver;
+typedef enum gtoint_fit_method { GTOINT_FIT_CHOLESKY = 0, GTOINT_FIT_EIGEN_PSEUDOINVERSE = 1 } gtoint_fit_method;
+
+typedef struct gtoint_fit_options {
+  gtoint_exec_options exec; /* threads, omega, screening of all integrals involved */
+  int metric;               /* gtoint_metric */
+  int conserve_charge;      /* non-zero: Lagrange constraint sum_P c_P int chi_P = Tr(D S) */
+  int solver;               /* gtoint_fit_solver */
+  double max_condition;     /* pseudo-inverse cut lambda_max / max_condition (default 1e12) */
+} gtoint_fit_options;
+
+typedef struct gtoint_fit_info {
+  int method;         /* gtoint_fit_method */
+  double condition;   /* Cholesky: 1-norm condition estimate; eigen: lambda_max / lambda_min */
+  double lambda_min;  /* eigen path only */
+  double lambda_max;
+  int64_t ndropped;   /* eigenvectors dropped by the pseudo-inverse */
+} gtoint_fit_info;
+
+typedef struct gtoint_fit_result {
+  double charge_target; /* Tr(D S) (charge conservation only) */
+  double charge_fit;    /* sum_P c_P int chi_P */
+  double lagrange;      /* Lagrange multiplier of the charge constraint */
+  double projection;    /* c^T gamma */
+  double metric_norm;   /* c^T M c (Coulomb metric: (rho_fit|rho_fit)) */
+  double residual;      /* max|M c - gamma - lagrange n| / max|gamma| */
+} gtoint_fit_result;
+
+typedef struct gtoint_fitter gtoint_fitter; /* opaque */
+
+GTOINT_API const char* gtoint_contracted_last_error(void);
+/* exec = gtoint_exec_options_init defaults, metric Coulomb, no charge conservation, solver auto, 1e12 */
+GTOINT_API int gtoint_fit_options_init(gtoint_fit_options* opt);
+
+GTOINT_API int gtoint_contract_3c_density(const gtoint_basis* orb, const gtoint_basis* aux, int metric,
+                                          const gtoint_exec_options* opt, int ndens, const double* D, int64_t nD,
+                                          double* gamma, int64_t ngamma);
+GTOINT_API int gtoint_contract_3c_coefficients(const gtoint_basis* orb, const gtoint_basis* aux, int metric,
+                                               const gtoint_exec_options* opt, int nvec, const double* c, int64_t nc,
+                                               double* J, int64_t nJ);
+GTOINT_API int gtoint_function_integrals(const gtoint_basis* basis, double* out, int64_t nout);
+
+GTOINT_API int gtoint_fitter_create(gtoint_fitter** out, const gtoint_basis* aux, const gtoint_fit_options* opt);
+GTOINT_API int gtoint_fitter_destroy(gtoint_fitter* fitter);
+GTOINT_API int gtoint_fitter_naux(const gtoint_fitter* fitter, int64_t* naux);
+GTOINT_API int gtoint_fitter_info(const gtoint_fitter* fitter, gtoint_fit_info* info);
+GTOINT_API int gtoint_fitter_fit(const gtoint_fitter* fitter, const gtoint_basis* orb, int ndens, const double* D,
+                                 int64_t nD, double* c, int64_t nc, gtoint_fit_result* results);
+/* c = M^-1 gamma for nvec vectors; with conserve_charge and charges != NULL (nvec values) constrained */
+GTOINT_API int gtoint_fitter_solve(const gtoint_fitter* fitter, int nvec, const double* gamma, int64_t ngamma,
+                                   const double* charges, double* c, int64_t nc, gtoint_fit_result* results);
+/* RI-J with this fitter: J = sum_P c_P (mn|P), c = fit(D) (Coulomb 3c integrals whatever the metric) */
+GTOINT_API int gtoint_fitter_coulomb_matrix(const gtoint_fitter* fitter, const gtoint_basis* orb, int ndens,
+                                            const double* D, int64_t nD, double* J, int64_t nJ);
+GTOINT_API int gtoint_fit_density(const gtoint_basis* orb, const gtoint_basis* aux, const gtoint_fit_options* opt,
+                                  int ndens, const double* D, int64_t nD, double* c, int64_t nc,
+                                  gtoint_fit_result* results);
+GTOINT_API int gtoint_coulomb_matrix_ri(const gtoint_basis* orb, const gtoint_basis* aux,
+                                        const gtoint_exec_options* opt, int ndens, const double* D, int64_t nD,
+                                        double* J, int64_t nJ);
+GTOINT_API int gtoint_build_jk(const gtoint_basis* orb, const gtoint_exec_options* opt, int ndens, const double* D,
+                               int64_t nD, double* J, int64_t nJ, double* K, int64_t nK);
+/* ===== end of contracted drivers ============================================================== */
 
 #ifdef __cplusplus
 }

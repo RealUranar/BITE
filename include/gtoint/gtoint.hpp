@@ -7,6 +7,8 @@
 #include "gtoint/engine.hpp"
 #include "gtoint/drivers.hpp"
 #include "gtoint/derivatives.hpp"
+#include "gtoint/density_fitting.hpp"
+#include "gtoint/fock.hpp"
 
 namespace gtoint {
 

@@ -60,9 +60,21 @@
 // Results are bit-identical for every thread count. Differentiated shells must have l <= 9
 // (max_angular_momentum - 1); std::invalid_argument otherwise.
 //
-// Method: the centre derivative of a cartesian Gaussian is a combination of the shells l+1 (coefficients
-// 2a d) and l-1; every derivative block is assembled from the validated cartesian kernels over these
-// auxiliary shells (cost per differentiated centre ~ the l+1 block plus the l-1 block, cartesian).
+// Method:
+//  * Coulomb classes ((P|Q), (ab|P), (ab|cd)) and the nuclear-attraction gradient helpers: Hermite method.
+//    One-centre (auxiliary) functions are solid-harmonic Hermite expansions whose centre derivative is a
+//    shift of the Hermite index; orbital pairs get a "derivative bra" (Hermite expansion of d/dA (a b),
+//    order la + lb + 1, built once per pair) that the energy kernels consume directly, so one kernel call
+//    yields all three Cartesian directions. Remaining centres follow from translational invariance
+//    ((ab|P): B = -(A + P); (P|Q): Q = -P; (ab|cd), all centres: D = -(A + B + C)).
+//  * coulomb_3c_gradient / nuclear_gradient / nuclear_charge_deriv contract the density with the derivative
+//    bra once per pair and the coefficient vector with the auxiliary functions before the Hermite step: no
+//    derivative block is ever formed.
+//  * Overlap, kinetic, multipole, three-centre overlap and the function-centre nuclear blocks: the centre
+//    derivative of a cartesian Gaussian is a combination of the shells l+1 (coefficients 2a d) and l-1,
+//    assembled from the validated cartesian kernels over these auxiliary shells.
+// The derivative drivers do not screen (every block is computed exactly); their tasks are planned like the
+// energy drivers' (cost-balanced pair x auxiliary-range tasks, contiguous row writes).
 #pragma once
 
 #include <array>

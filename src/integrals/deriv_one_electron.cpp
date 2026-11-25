@@ -1,6 +1,6 @@
-// Derivatives of the one-electron classes (overlap, kinetic, nuclear attraction, multipoles) and of the
-// two-centre Coulomb integral with respect to the function centres (and point-charge positions).
-// Method: auxiliary l+-1 shells + existing cartesian kernels, see deriv_kernels.hpp.
+// Derivatives of the one-electron classes (overlap, kinetic, nuclear attraction, multipoles) with respect to
+// the function centres (and point-charge positions), and the test-only reference of the two-centre Coulomb
+// derivative. Method: auxiliary l+-1 shells + existing cartesian kernels, see deriv_kernels.hpp.
 #include <cstring>
 #include <stdexcept>
 
@@ -106,8 +106,9 @@ void multipole_deriv(const ShellView& a, const ShellView& b, const double origin
   });
 }
 
-void coulomb_2c_deriv(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws,
-                      double* out) {
+// test-only reference (the Hermite-shift kernel lives in deriv_fast_coulomb.cpp)
+void deriv_ref::coulomb_2c_deriv(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws,
+                                 double* out) {
   two_index(a, b, 1, true, ang, ws, out, [&](const ShellView& x, const ShellView& y, double* o) {
     coulomb_2c(x, y, omega, Angular::Cartesian, ws, o);
   });
