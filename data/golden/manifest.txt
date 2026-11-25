@@ -1,0 +1,840 @@
+# gtoint golden-data manifest (written by gtoint_refgen; do not edit by hand)
+# Arrays are NumPy .npy v1 files next to this file (float64 values, int64 indices).
+# storage : full = complete tensor; sampled = elements `index` (flat, row-major) of the tensor of `shape`;
+#           blocks = random-shell blocks; index = (block, flat element inside the block) pairs, at most samples_per_block per block.
+# source  : libcint (independent reference, strict tolerance) | gtoint-self (regression values of the
+#           validated prototype: self-consistency, NOT independent; checked against libcint only loosely at
+#           generation time).
+# tol     : elementwise  |d| <= tol_abs + tol_rel*|ref|;  blockmax  |d| <= tol_abs + tol_rel*scale,
+#           scale = max|block| of the shell block holding the element (file `scale`).
+# units   : bohr (atoms, origin), exponents bohr^-2.  Operators: see include/gtoint/engine.hpp;
+#           dipole = <a|(r-O)|b> [x y z], second_moment = <a|(r-O)(r-O)|b> [xx xy xz yy yz zz],
+#           nuclear = -sum_C Z_C <a|1/|r-R_C||b>, omega>0 erf, omega<0 erfc range separation.
+format = 1
+ndatasets = 38
+
+[dataset]
+name = water_svp_sph_overlap
+file = water_svp_sph_overlap.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = overlap
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 24 24
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=3.33e-16 worst_ratio=1.25e-04 (n=576)
+
+[dataset]
+name = water_svp_sph_kinetic
+file = water_svp_sph_kinetic.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = kinetic
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 24 24
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.42e-14 worst_ratio=3.33e-04 (n=576)
+
+[dataset]
+name = water_svp_sph_nuclear
+file = water_svp_sph_nuclear.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = nuclear
+omega = 0
+origin = 0 0 0
+charges = nuclei
+shape = 24 24
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.04e-13 worst_ratio=8.60e-04 (n=576)
+
+[dataset]
+name = water_svp_sph_dipole
+file = water_svp_sph_dipole.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = dipole
+omega = 0
+origin = 0.25 -0.5 0.75
+charges = -
+shape = 3 24 24
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=6.66e-16 worst_ratio=7.85e-05 (n=1728)
+
+[dataset]
+name = water_svp_sph_second_moment
+file = water_svp_sph_second_moment.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = second_moment
+omega = 0
+origin = 0.25 -0.5 0.75
+charges = -
+shape = 6 24 24
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.78e-15 worst_ratio=1.05e-04 (n=3456)
+
+[dataset]
+name = water_svp_cart_overlap
+file = water_svp_cart_overlap.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = cartesian
+operator = overlap
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 25 25
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=4.44e-16 worst_ratio=1.78e-05 (n=625)
+
+[dataset]
+name = water_svp_cart_kinetic
+file = water_svp_cart_kinetic.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = cartesian
+operator = kinetic
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 25 25
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.07e-14 worst_ratio=2.22e-04 (n=625)
+
+[dataset]
+name = water_svp_cart_nuclear
+file = water_svp_cart_nuclear.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = cartesian
+operator = nuclear
+omega = 0
+origin = 0 0 0
+charges = nuclei
+shape = 25 25
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.05e-13 worst_ratio=5.12e-04 (n=625)
+
+[dataset]
+name = water_svp_cart_dipole
+file = water_svp_cart_dipole.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = cartesian
+operator = dipole
+omega = 0
+origin = 0.25 -0.5 0.75
+charges = -
+shape = 3 25 25
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.11e-15 worst_ratio=1.36e-04 (n=1875)
+
+[dataset]
+name = water_svp_cart_second_moment
+file = water_svp_cart_second_moment.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = cartesian
+operator = second_moment
+omega = 0
+origin = 0.25 -0.5 0.75
+charges = -
+shape = 6 25 25
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=2.66e-15 worst_ratio=1.40e-04 (n=3750)
+
+[dataset]
+name = water_jkfit_sph_coulomb_2c
+file = water_jkfit_sph_coulomb_2c.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-universal-jkfit
+aux = -
+angular = spherical
+operator = coulomb_2c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 113 113
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=5.63e-13 worst_ratio=9.05e-03 (n=12769)
+
+[dataset]
+name = water_jkfit_sph_coulomb_2c_wp0.3
+file = water_jkfit_sph_coulomb_2c_wp0.3.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-universal-jkfit
+aux = -
+angular = spherical
+operator = coulomb_2c
+omega = 0.29999999999999999
+origin = 0 0 0
+charges = -
+shape = 113 113
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.56e-13 worst_ratio=8.02e-03 (n=12769)
+
+[dataset]
+name = water_jkfit_sph_coulomb_2c_wm0.3
+file = water_jkfit_sph_coulomb_2c_wm0.3.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-universal-jkfit
+aux = -
+angular = spherical
+operator = coulomb_2c
+omega = -0.29999999999999999
+origin = 0 0 0
+charges = -
+shape = 113 113
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=7.18e-13 worst_ratio=1.47e-02 (n=12769)
+
+[dataset]
+name = water_svp_jkfit_sph_coulomb_3c
+file = water_svp_jkfit_sph_coulomb_3c.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = def2-universal-jkfit
+angular = spherical
+operator = coulomb_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 24 24 113
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.16e-13 worst_ratio=4.18e-03 (n=65088)
+
+[dataset]
+name = water_svp_jkfit_sph_overlap_3c
+file = water_svp_jkfit_sph_overlap_3c.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = def2-universal-jkfit
+angular = spherical
+operator = overlap_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 24 24 113
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=7.93e-15 worst_ratio=7.78e-03 (n=65088)
+
+[dataset]
+name = water_sto3g_sph_coulomb_4c
+file = water_sto3g_sph_coulomb_4c.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = sto-3g
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 7 7 7 7
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=8.77e-15 worst_ratio=1.74e-04 (n=2401)
+
+[dataset]
+name = water_sto3g_cart_coulomb_4c
+file = water_sto3g_cart_coulomb_4c.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = sto-3g
+aux = -
+angular = cartesian
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 7 7 7 7
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=8.55e-15 worst_ratio=1.71e-04 (n=2401)
+
+[dataset]
+name = benzene_svp_sph_overlap
+file = benzene_svp_sph_overlap.npy
+molecule = benzene
+atoms = 6 2.6399473961022011 0 0 ; 1 4.6884105151965354 0 0 ; 6 1.3199736980511008 2.2862615096790861 0 ; 1 2.3442052575982681 4.0602826095302875 0 ; 6 -1.3199736980510999 2.2862615096790861 0 ; 1 -2.3442052575982668 4.0602826095302875 0 ; 6 -2.6399473961022011 3.2330031285539504e-16 0 ; 1 -4.6884105151965354 5.7416469305242301e-16 0 ; 6 -1.3199736980511017 -2.2862615096790857 0 ; 1 -2.3442052575982699 -4.0602826095302866 0 ; 6 1.3199736980511008 -2.2862615096790861 0 ; 1 2.3442052575982681 -4.0602826095302875 0
+basis = def2-svp
+aux = -
+angular = spherical
+operator = overlap
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 114 114
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=4.44e-16 worst_ratio=1.05e-04 (n=12996)
+
+[dataset]
+name = benzene_svp_sph_kinetic
+file = benzene_svp_sph_kinetic.npy
+molecule = benzene
+atoms = 6 2.6399473961022011 0 0 ; 1 4.6884105151965354 0 0 ; 6 1.3199736980511008 2.2862615096790861 0 ; 1 2.3442052575982681 4.0602826095302875 0 ; 6 -1.3199736980510999 2.2862615096790861 0 ; 1 -2.3442052575982668 4.0602826095302875 0 ; 6 -2.6399473961022011 3.2330031285539504e-16 0 ; 1 -4.6884105151965354 5.7416469305242301e-16 0 ; 6 -1.3199736980511017 -2.2862615096790857 0 ; 1 -2.3442052575982699 -4.0602826095302866 0 ; 6 1.3199736980511008 -2.2862615096790861 0 ; 1 2.3442052575982681 -4.0602826095302875 0
+basis = def2-svp
+aux = -
+angular = spherical
+operator = kinetic
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 114 114
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.22e-15 worst_ratio=2.83e-04 (n=12996)
+
+[dataset]
+name = benzene_svp_sph_nuclear
+file = benzene_svp_sph_nuclear.npy
+molecule = benzene
+atoms = 6 2.6399473961022011 0 0 ; 1 4.6884105151965354 0 0 ; 6 1.3199736980511008 2.2862615096790861 0 ; 1 2.3442052575982681 4.0602826095302875 0 ; 6 -1.3199736980510999 2.2862615096790861 0 ; 1 -2.3442052575982668 4.0602826095302875 0 ; 6 -2.6399473961022011 3.2330031285539504e-16 0 ; 1 -4.6884105151965354 5.7416469305242301e-16 0 ; 6 -1.3199736980511017 -2.2862615096790857 0 ; 1 -2.3442052575982699 -4.0602826095302866 0 ; 6 1.3199736980511008 -2.2862615096790861 0 ; 1 2.3442052575982681 -4.0602826095302875 0
+basis = def2-svp
+aux = -
+angular = spherical
+operator = nuclear
+omega = 0
+origin = 0 0 0
+charges = nuclei
+shape = 114 114
+storage = full
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+gen_dev = max_abs=1.99e-13 worst_ratio=1.80e-03 (n=12996)
+
+[dataset]
+name = water_svp_jkfit_sph_coulomb_3c_samp_wp0.3
+file = water_svp_jkfit_sph_coulomb_3c_samp_wp0.3.npy
+index = water_svp_jkfit_sph_coulomb_3c_samp.idx.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = def2-universal-jkfit
+angular = spherical
+operator = coulomb_3c
+omega = 0.29999999999999999
+origin = 0 0 0
+charges = -
+shape = 24 24 113
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 5000
+gen_dev = max_abs=1.89e-14 worst_ratio=7.69e-04 (n=5000)
+
+[dataset]
+name = water_svp_jkfit_sph_coulomb_3c_samp_wm0.3
+file = water_svp_jkfit_sph_coulomb_3c_samp_wm0.3.npy
+index = water_svp_jkfit_sph_coulomb_3c_samp.idx.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = def2-universal-jkfit
+angular = spherical
+operator = coulomb_3c
+omega = -0.29999999999999999
+origin = 0 0 0
+charges = -
+shape = 24 24 113
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 5000
+gen_dev = max_abs=8.34e-14 worst_ratio=4.29e-03 (n=5000)
+
+[dataset]
+name = water_svp_sph_coulomb_4c_samp
+file = water_svp_sph_coulomb_4c_samp.npy
+index = water_svp_sph_coulomb_4c_samp.idx.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 24 24 24 24
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 20000
+gen_dev = max_abs=2.81e-14 worst_ratio=1.24e-03 (n=20000)
+
+[dataset]
+name = water_svp_sph_coulomb_4c_samp_wp0.3
+file = water_svp_sph_coulomb_4c_samp_wp0.3.npy
+index = water_svp_sph_coulomb_4c_samp.idx.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = 0.29999999999999999
+origin = 0 0 0
+charges = -
+shape = 24 24 24 24
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 20000
+gen_dev = max_abs=6.72e-15 worst_ratio=4.00e-04 (n=20000)
+
+[dataset]
+name = water_svp_sph_coulomb_4c_samp_wm0.3
+file = water_svp_sph_coulomb_4c_samp_wm0.3.npy
+index = water_svp_sph_coulomb_4c_samp.idx.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = def2-svp
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = -0.29999999999999999
+origin = 0 0 0
+charges = -
+shape = 24 24 24 24
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 20000
+gen_dev = max_abs=2.82e-14 worst_ratio=1.74e-03 (n=20000)
+
+[dataset]
+name = benzene_svp_jkfit_sph_coulomb_3c_samp
+file = benzene_svp_jkfit_sph_coulomb_3c_samp.npy
+index = benzene_svp_jkfit_sph_coulomb_3c_samp.idx.npy
+molecule = benzene
+atoms = 6 2.6399473961022011 0 0 ; 1 4.6884105151965354 0 0 ; 6 1.3199736980511008 2.2862615096790861 0 ; 1 2.3442052575982681 4.0602826095302875 0 ; 6 -1.3199736980510999 2.2862615096790861 0 ; 1 -2.3442052575982668 4.0602826095302875 0 ; 6 -2.6399473961022011 3.2330031285539504e-16 0 ; 1 -4.6884105151965354 5.7416469305242301e-16 0 ; 6 -1.3199736980511017 -2.2862615096790857 0 ; 1 -2.3442052575982699 -4.0602826095302866 0 ; 6 1.3199736980511008 -2.2862615096790861 0 ; 1 2.3442052575982681 -4.0602826095302875 0
+basis = def2-svp
+aux = def2-universal-jkfit
+angular = spherical
+operator = coulomb_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 114 114 558
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 20000
+gen_dev = max_abs=1.19e-13 worst_ratio=2.61e-03 (n=20000)
+
+[dataset]
+name = benzene_svp_sph_coulomb_4c_samp
+file = benzene_svp_sph_coulomb_4c_samp.npy
+index = benzene_svp_sph_coulomb_4c_samp.idx.npy
+molecule = benzene
+atoms = 6 2.6399473961022011 0 0 ; 1 4.6884105151965354 0 0 ; 6 1.3199736980511008 2.2862615096790861 0 ; 1 2.3442052575982681 4.0602826095302875 0 ; 6 -1.3199736980510999 2.2862615096790861 0 ; 1 -2.3442052575982668 4.0602826095302875 0 ; 6 -2.6399473961022011 3.2330031285539504e-16 0 ; 1 -4.6884105151965354 5.7416469305242301e-16 0 ; 6 -1.3199736980511017 -2.2862615096790857 0 ; 1 -2.3442052575982699 -4.0602826095302866 0 ; 6 1.3199736980511008 -2.2862615096790861 0 ; 1 2.3442052575982681 -4.0602826095302875 0
+basis = def2-svp
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 114 114 114 114
+storage = sampled
+source = libcint
+tol_mode = elementwise
+tol_abs = 9.9999999999999998e-13
+tol_rel = 1e-10
+nsamples = 10000
+gen_dev = max_abs=3.61e-15 worst_ratio=6.05e-04 (n=10000)
+
+[dataset]
+name = water_pv6z_sph_overlap_samp
+file = water_pv6z_sph_overlap_samp.npy
+index = water_pv6z_sph_1e_samp.idx.npy
+scale = water_pv6z_sph_overlap_samp.scale.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = cc-pv6z
+aux = -
+angular = spherical
+operator = overlap
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 322 322
+storage = sampled
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 20000
+gen_dev = max_abs=1.29e-14 worst_ratio=6.23e-03 (n=20000)
+
+[dataset]
+name = water_pv6z_sph_kinetic_samp
+file = water_pv6z_sph_kinetic_samp.npy
+index = water_pv6z_sph_1e_samp.idx.npy
+scale = water_pv6z_sph_kinetic_samp.scale.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = cc-pv6z
+aux = -
+angular = spherical
+operator = kinetic
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 322 322
+storage = sampled
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 20000
+gen_dev = max_abs=3.92e-13 worst_ratio=2.25e-01 (n=20000)
+
+[dataset]
+name = water_pv6z_sph_nuclear_samp
+file = water_pv6z_sph_nuclear_samp.npy
+index = water_pv6z_sph_1e_samp.idx.npy
+scale = water_pv6z_sph_nuclear_samp.scale.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = cc-pv6z
+aux = -
+angular = spherical
+operator = nuclear
+omega = 0
+origin = 0 0 0
+charges = nuclei
+shape = 322 322
+storage = sampled
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 20000
+gen_dev = max_abs=2.17e-13 worst_ratio=4.97e-06 (n=20000)
+
+[dataset]
+name = water_pv6z_rifit_sph_coulomb_3c_samp
+file = water_pv6z_rifit_sph_coulomb_3c_samp.npy
+index = water_pv6z_rifit_sph_coulomb_3c_samp.idx.npy
+scale = water_pv6z_rifit_sph_coulomb_3c_samp.scale.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = cc-pv6z
+aux = cc-pv6z-rifit
+angular = spherical
+operator = coulomb_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 322 322 563
+storage = sampled
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 5000
+gen_dev = max_abs=3.86e-14 worst_ratio=4.44e-03 (n=5000)
+
+[dataset]
+name = water_pv6z_sph_coulomb_4c_samp
+file = water_pv6z_sph_coulomb_4c_samp.npy
+index = water_pv6z_sph_coulomb_4c_samp.idx.npy
+scale = water_pv6z_sph_coulomb_4c_samp.scale.npy
+molecule = water
+atoms = 8 0 0 0.22166487441860283 ; 1 0 1.4309006215666331 -0.88665949767441132 ; 1 0 -1.4309006215666331 -0.88665949767441132
+basis = cc-pv6z
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 322 322 322 322
+storage = sampled
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 2000
+gen_dev = max_abs=1.26e-15 worst_ratio=1.56e-04 (n=2000)
+note = 400 shell quartets containing at least one g/h/i shell, 5 random elements each
+
+[dataset]
+name = random_3c_coulomb_sph
+file = random_3c_coulomb_sph.npy
+index = random_3c_coulomb_sph.idx.npy
+scale = random_3c_coulomb_sph.scale.npy
+shells = random_3c_coulomb_sph.shells.npy
+molecule = random shells
+basis = -
+aux = -
+angular = spherical
+operator = coulomb_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 
+storage = blocks
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 4794
+samples_per_block = 500
+classes = 0 0 0 ; 1 0 1 ; 1 1 2 ; 2 1 3 ; 2 2 2 ; 3 2 4 ; 3 3 5 ; 4 3 6 ; 4 4 6 ; 5 4 7 ; 5 5 7 ; 6 6 8 ; 6 0 8 ; 0 6 8
+gen_dev = max_abs=1.99e-14 worst_ratio=3.72e-03 (n=14)
+note = random shells: exponents log-uniform 0.08..60, centres in [-1.2,1.2]^3 bohr, mt19937_64 seed 1001; shell parameters are stored (shells file), the RNG is not needed to use the data
+
+[dataset]
+name = random_3c_overlap_sph
+file = random_3c_overlap_sph.npy
+index = random_3c_overlap_sph.idx.npy
+scale = random_3c_overlap_sph.scale.npy
+shells = random_3c_overlap_sph.shells.npy
+molecule = random shells
+basis = -
+aux = -
+angular = spherical
+operator = overlap_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 
+storage = blocks
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 4586
+samples_per_block = 500
+classes = 0 0 0 ; 1 0 1 ; 1 1 2 ; 2 1 3 ; 2 2 2 ; 3 2 4 ; 3 3 5 ; 4 3 6 ; 4 4 6 ; 5 4 5 ; 5 5 5 ; 6 6 4 ; 6 0 6 ; 0 6 6
+gen_dev = max_abs=3.92e-12 worst_ratio=2.88e-03 (n=14)
+note = random shells: exponents log-uniform 0.08..60, centres in [-1.2,1.2]^3 bohr, mt19937_64 seed 1002; shell parameters are stored (shells file), the RNG is not needed to use the data
+
+[dataset]
+name = random_4c_coulomb_sph
+file = random_4c_coulomb_sph.npy
+index = random_4c_coulomb_sph.idx.npy
+scale = random_4c_coulomb_sph.scale.npy
+shells = random_4c_coulomb_sph.shells.npy
+molecule = random shells
+basis = -
+aux = -
+angular = spherical
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 
+storage = blocks
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 6516
+samples_per_block = 500
+classes = 0 0 0 0 ; 1 1 1 1 ; 2 1 2 1 ; 2 2 2 2 ; 3 2 3 2 ; 3 3 3 3 ; 4 3 2 1 ; 4 4 2 2 ; 4 4 4 4 ; 5 5 3 3 ; 5 4 5 4 ; 6 6 6 6 ; 6 0 6 0 ; 6 6 0 0
+gen_dev = max_abs=1.82e-12 worst_ratio=1.23e-04 (n=14)
+note = random shells: exponents log-uniform 0.08..60, centres in [-1.2,1.2]^3 bohr, mt19937_64 seed 1003; shell parameters are stored (shells file), the RNG is not needed to use the data
+
+[dataset]
+name = random_3c_coulomb_cart
+file = random_3c_coulomb_cart.npy
+index = random_3c_coulomb_cart.idx.npy
+scale = random_3c_coulomb_cart.scale.npy
+shells = random_3c_coulomb_cart.shells.npy
+molecule = random shells
+basis = -
+aux = -
+angular = cartesian
+operator = coulomb_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 
+storage = blocks
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 5372
+samples_per_block = 500
+classes = 0 0 0 ; 1 0 1 ; 1 1 2 ; 2 1 3 ; 2 2 2 ; 3 2 4 ; 3 3 5 ; 4 3 6 ; 4 4 6 ; 5 4 7 ; 5 5 7 ; 6 6 8 ; 6 0 8 ; 0 6 8
+gen_dev = max_abs=3.27e-13 worst_ratio=5.88e-06 (n=14)
+note = random shells: exponents log-uniform 0.08..60, centres in [-1.2,1.2]^3 bohr, mt19937_64 seed 1004; shell parameters are stored (shells file), the RNG is not needed to use the data
+
+[dataset]
+name = random_3c_overlap_cart
+file = random_3c_overlap_cart.npy
+index = random_3c_overlap_cart.idx.npy
+scale = random_3c_overlap_cart.scale.npy
+shells = random_3c_overlap_cart.shells.npy
+molecule = random shells
+basis = -
+aux = -
+angular = cartesian
+operator = overlap_3c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 
+storage = blocks
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 5372
+samples_per_block = 500
+classes = 0 0 0 ; 1 0 1 ; 1 1 2 ; 2 1 3 ; 2 2 2 ; 3 2 4 ; 3 3 5 ; 4 3 6 ; 4 4 6 ; 5 4 5 ; 5 5 5 ; 6 6 4 ; 6 0 6 ; 0 6 6
+gen_dev = max_abs=2.67e-11 worst_ratio=3.07e-03 (n=14)
+note = random shells: exponents log-uniform 0.08..60, centres in [-1.2,1.2]^3 bohr, mt19937_64 seed 1005; shell parameters are stored (shells file), the RNG is not needed to use the data
+
+[dataset]
+name = random_4c_coulomb_cart
+file = random_4c_coulomb_cart.npy
+index = random_4c_coulomb_cart.idx.npy
+scale = random_4c_coulomb_cart.scale.npy
+shells = random_4c_coulomb_cart.shells.npy
+molecule = random shells
+basis = -
+aux = -
+angular = cartesian
+operator = coulomb_4c
+omega = 0
+origin = 0 0 0
+charges = -
+shape = 
+storage = blocks
+source = gtoint-self
+tol_mode = blockmax
+tol_abs = 1e-13
+tol_rel = 9.9999999999999994e-12
+nsamples = 6516
+samples_per_block = 500
+classes = 0 0 0 0 ; 1 1 1 1 ; 2 1 2 1 ; 2 2 2 2 ; 3 2 3 2 ; 3 3 3 3 ; 4 3 2 1 ; 4 4 2 2 ; 4 4 4 4 ; 5 5 3 3 ; 5 4 5 4 ; 6 6 6 6 ; 6 0 6 0 ; 6 6 0 0
+gen_dev = max_abs=6.60e-14 worst_ratio=1.85e-04 (n=14)
+note = random shells: exponents log-uniform 0.08..60, centres in [-1.2,1.2]^3 bohr, mt19937_64 seed 1006; shell parameters are stored (shells file), the RNG is not needed to use the data

@@ -96,6 +96,19 @@ if(GTOINT_BUILD_TESTS)
     if(_refsrc)
       target_sources(gtoint_tests_ref PRIVATE ${_refsrc})
     endif()
+    # golden-data generator (not part of the library, not built by default: target gtoint_refgen)
+    file(GLOB _refgen CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/reference/refgen/*.cpp")
+    if(_refgen)
+      add_executable(gtoint_refgen EXCLUDE_FROM_ALL ${_refgen}
+        "${CMAKE_CURRENT_SOURCE_DIR}/reference/libcint_adapter.cpp")
+      target_link_libraries(gtoint_refgen PRIVATE gtoint::gtoint gtoint_test_common cint_ref)
+      gtoint_apply_options(gtoint_refgen)
+      if(WIN32 AND GTOINT_OPENMP STREQUAL "IOMP")
+        add_custom_command(TARGET gtoint_refgen POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${GTOINT_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:gtoint_refgen>")
+      endif()
+    endif()
   endif()
 endif()
 
