@@ -29,20 +29,38 @@ solid-harmonic Hermite kets, early contraction, batched SIMD Boys/R (`boys_simd.
 (`one_body_gh.cpp`, `overlap_pair.*`; also fixed the ∫abc cancellation: now ≤ 1.2e-14).
 Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call overhead).
 
-## Running
-- opus: screened + multithreaded drivers (`src/drivers/screening.*`, `drivers.cpp`), packed 3c
-  output, `mt` benchmark suite vs libcint OpenMP loop. Build dir `build\t-drv`, bench pin 6.
-- opus: first derivatives, all classes (`include/gtoint/derivatives.hpp`, `src/integrals/deriv_*`,
-  `src/drivers/deriv_*`, `reference/libcint_adapter_deriv.*`). Build dir `build\t-deriv`.
+## Feature/speed work after `speed-2` (tag `speed-3`, 49/49 tests, `bench/results/speed-3.json`)
+- Screened multithreaded drivers (`src/drivers/screening.*`, `parallel.hpp`): rigorous Schwarz,
+  default threshold 1e-14, `Screening::off()` exact, optional Estimate mode; packed and pair-list
+  3c outputs; bit-identical for any thread count. `mt` benchmark suite.
+- First derivatives, all classes (`include/gtoint/derivatives.hpp`): DerivEngine, ip1-style
+  drivers, per-atom gradient helpers, C ABI; then sped up (aux-centre derivative as Hermite
+  shift, translational invariance, contracted RI-J gradient). `deriv` benchmark suite.
+- Density-contracted drivers (`density_fitting.hpp`, `fock.hpp`): `contract_3c_density`,
+  `contract_3c_coefficients`, `DensityFitter` (Coulomb/overlap metric, charge constraint,
+  pseudo-inverse fallback), `coulomb_matrix_ri`, `build_jk`; `linalg.*` (MKL or fallback).
+- Kernel pass 2: batched (ab|P) list entry (`coulomb_3c_batch.cpp`), low-L paths,
+  `coulomb_4c_diag`. Single-thread vs libcint now: (ab|P) 0.45–0.68, (ab|cd) 0.44–0.55,
+  (P|Q) 0.83–0.86, 1e 0.13–0.89, ∫abP 0.64; still > 1: micro (dd|f) K=1 1.33, (ff|g) K=1 1.03.
+
+## Running (second test/fix round)
+- sonnet: configuration matrix (debug, ASan, UBSan, OpenMP off, BLAS none, arch portable/native,
+  SIMD width 1/2, no libcint), warnings/integer-overflow audit, portability wrappers, ARM64
+  syntax check, WSL Linux build if a toolchain is already installed, Linux/mac presets.
+  Build dirs `build\r-*`.
+- opus: `gtoint_stress` differential stress tool (all entry routes vs each other, vs the
+  `prototype-v0` kernels as oracle, vs libcint/identities), defect fixes + regression tests,
+  `docs/verification.md`. Build dir `build\s-stress`.
+- sonnet: `README.md`, `docs/guide.md`, `docs/conventions.md`, `docs/migrating_from_libcint.md`,
+  examples (`df_fit`, `gradient`, `c_df`, Fortran/ctypes sketches). Build dir `build\d-docs`.
 
 ## Next
-- Contracted drivers on top of the screening infrastructure: γ_P = Σ D_ab (ab|P), J_ab = Σ c_P
-  (ab|P), RI density fit (solve (P|Q) c = γ; Coulomb or overlap metric), direct J/K build from
-  4c with density screening; MKL (dpotrf/dgemm) with fallback. New files
-  `include/gtoint/density_fitting.hpp`, `src/drivers/contracted*.cpp`.
-- Fix round: items below, ASan preset run, width-1/2 SIMD builds, `GTOINT_OPENMP=OFF` build,
-  aarch64 syntax check, Linux/mac presets, user guide (`docs/guide.md`), final benchmark table in
-  `docs/benchmarks.md`, re-generate golden data check, code-review pass over public headers.
+- Verify + commit the three results; act on the header-inconsistency list from the docs agent.
+- Final clean benchmark run of all suites (`all`, `mt`, `deriv`, `contracted`) on an idle machine,
+  refresh `docs/benchmarks.md`; regenerate/check golden data; final report to Daniel.
+- Possible further speed work if budget allows: J-engine for contracted 3c (no J-engine yet),
+  batched ∫abP list, 3c/4c derivative-driver screening, dense 4c fill (62 % efficiency at 8
+  threads), (dd|f)/(ff|g) K=1 overhead.
 
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
