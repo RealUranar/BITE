@@ -281,47 +281,16 @@ void multipole(const ShellView& a, const ShellView& b, const double origin[3], i
   one_body(OneBody::Multipole, a, b, origin, order, ang, ws, out);
 }
 
+// Batched over the point charges (SIMD across charges, charge-weighted Hermite integrals summed
+// before the Hermite->cartesian contraction): implemented in nuclear_batch.cpp.
+void nuclear_batched(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang,
+                     Workspace& ws, double* out);
+
 void nuclear(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang, Workspace& ws,
              double* out) {
   check_l(a);
   check_l(b);
-  Workspace::Scope scope(ws);
-  const int la = a.l, lb = b.l, L = la + lb;
-  const int nca = ncart(la), ncb = ncart(lb);
-  const std::size_t contr_size = sz(cart_block_dim(a)) * sz(cart_block_dim(b));
-  double* contr = (ang == Angular::Cartesian) ? out : ws.alloc(contr_size);
-  std::memset(contr, 0, contr_size * sizeof(double));
-  if (!q.empty()) {
-    const int nh = md::nherm(L);
-    double* prim = ws.alloc(sz(nca) * sz(ncb));
-    const std::size_t esz = md::e_size(la, lb);
-    double* E = ws.alloc(3 * esz);
-    double* R = ws.alloc(sz(nh));
-    double* Rsum = ws.alloc(sz(nh));
-    double* scratch = ws.alloc(sz(nh));
-    for (int ia = 0; ia < a.nprim; ++ia)
-      for (int ib = 0; ib < b.nprim; ++ib) {
-        const double ea = a.exps[ia], eb = b.exps[ib];
-        const double p = ea + eb;
-        md::hermite_e_3d(la, lb, ea, eb, a.center, b.center, E);
-        if (E[0] * E[esz] * E[2 * esz] == 0.0) continue;
-        double P[3];
-        for (int d = 0; d < 3; ++d) P[d] = (ea * a.center[d] + eb * b.center[d]) / p;
-        std::memset(Rsum, 0, sz(nh) * sizeof(double));
-        for (const PointCharge& c : q) {
-          if (c.charge == 0.0) continue;
-          const double PC[3] = {P[0] - c.position[0], P[1] - c.position[1], P[2] - c.position[2]};
-          md::hermite_r(L, p, PC, 0.0, R, scratch);
-          const double w = -c.charge;
-          for (int h = 0; h < nh; ++h) Rsum[h] += w * R[h];
-        }
-        md::hermite_contract_e3_r(la, lb, E, Rsum, prim);
-        const ContractionIndex idx[2] = {contraction_index(a, ia), contraction_index(b, ib)};
-        accumulate_primitive(1, idx, 2.0 * md::pi / p, prim, contr);
-      }
-  }
-  const ShellView* sh[2] = {&a, &b};
-  finish_block(1, sh, ang, contr, out, ws);
+  nuclear_batched(a, b, q, ang, ws, out);
 }
 
 }  // namespace gtoint::kernel

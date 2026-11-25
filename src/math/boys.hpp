@@ -34,4 +34,19 @@ constexpr double boys_switch_T(int mmax) noexcept {
   return t > 36.0 ? t : 36.0;
 }
 
+namespace detail {
+/// Read-only view of the Taylor-grid table, shared with the SIMD kernels (math/boys_simd.cpp)
+/// so both use the very same correctly rounded entries:
+///   data[i*cols + j] = F_j(i*h),  i < rows,  j < cols = boys_max_m + boys_taylor_terms.
+/// Built on first use (thread-safe); the pointer stays valid for the program lifetime.
+inline constexpr int boys_taylor_terms = 10;
+struct BoysTableView {
+  const double* data;
+  int rows;
+  int cols;
+  double h;
+};
+BoysTableView boys_table_view() noexcept;
+}  // namespace detail
+
 }  // namespace gtoint::math

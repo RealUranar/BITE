@@ -184,6 +184,12 @@ inline void boys_one(const Table& tab, int mmax, double T, double* F, std::size_
 
 }  // namespace
 
+detail::BoysTableView detail::boys_table_view() noexcept {
+  static_assert(detail::boys_taylor_terms == kTerms, "table layout shared with boys_simd.cpp");
+  const Table& t = table();
+  return BoysTableView{&t.v[0][0], kPoints, kCols, kH};
+}
+
 void boys(int mmax, double T, double* F) noexcept { boys_one(table(), mmax, T, F, 1); }
 
 void boys_batch(int mmax, const double* T, std::size_t n, double* F) noexcept {
