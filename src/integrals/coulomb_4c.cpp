@@ -1,116 +1,779 @@
-// Four-centre electron-repulsion integrals (ab|cd), McMurchie-Davidson (see md/hermite.hpp).
+// Four-centre electron-repulsion integrals (ab|cd): McMurchie-Davidson on shell-pair data
+// (integrals/pair_data.hpp), early contraction in the Hermite basis, GEMM-shaped inner steps.
 //
-// For a bra primitive pair (p, P) and a ket primitive pair (q, Q), alpha = p q / (p + q):
-//   (ab|cd) = 2 pi^(5/2) / (p q sqrt(p + q))
-//             * sum_{tuv} Eab_{tuv} sum_{t'u'v'} (-1)^(t'+u'+v') Ecd_{t'u'v'} R_{t+t',u+u',v+v'}(alpha, P - Q)
-// with the range-separated operators handled inside the R seeds (md::hermite_r).
+// Formula (exact prefactors; alpha = p q / (p + q); P from the bra pair ab, Q from the ket pair cd):
+//   (ab|cd)[r_ab][r_cd] = sum_{k in ab, l in cd} 2 pi^(5/2) / (p_k q_l sqrt(p_k + q_l))
+//        sum_{h, h'} E_ab[k][h][r_ab] (-1)^{|h_cd|} E_cd[l][h'][r_cd] R_{h+h'}(alpha_kl, P_k - Q_l)
+// E_ab / E_cd carry the contraction coefficients (general contractions included) and cart->sph of both
+// shells of each pair, so no later transformation or contraction step exists.
 //
-// Structure (correctness-first prototype, no screening):
-//   1. every ket primitive pair: dense Hermite expansion of all cartesian component pairs, with the
-//      ket sign folded in (md::hermite_pair_expand(..., true, ...)), plus q and Q; stored once;
-//   2. every bra primitive pair (outer loop): its dense expansion, built once;
-//   3. every primitive quartet: R up to L = la+lb+lc+ld, contraction E_ab . R . E_cd into a
-//      primitive cartesian block [a][b][c][d] (contract_quartet: md::hermite_contract_r restricted
-//      to the non-zero Hermite boxes of each component pair), accumulated with the contraction weights
-//      (general contractions on every index) into the contracted cartesian block;
-//   4. finish_block: copy (cartesian) or transform every index to real spherical harmonics.
-// All scratch comes from the Workspace (the (ii|ii) cartesian block alone is 28^4 doubles).
+// Algorithm (one pair is the "outer" pair X, the other the "inner" pair Y; the choice minimises the
+// flop count of the two products below; the block is transposed at the end where needed):
+//   1. primitive-quartet screening: est_kl = bound_k bound_l sqrt(alpha_kl) (pair bounds: charge-like
+//      size with Hermite weights, see pair_data.hpp; sqrt(alpha) ~ the largest Coulomb potential of
+//      the smeared charge); quartets with est_kl < threshold * max est are skipped. An O(nX + nY)
+//      pre-test (extreme bounds and exponents) skips the per-quartet test when nothing can be removed.
+//   2. surviving (k, l) are batched (several outer primitives per batch when Y has few primitives):
+//      R_{tuv}(alpha_kl, P_Y - P_X) for all of them with md::hermite_r_batch (SIMD over the batch,
+//      bit-identical to the scalar recursion), then scaled per lane by the prefactor. Evaluating R at
+//      P_Y - P_X gives (-1)^{|h+h'|} R(P_X - P_Y), so the ket sign reduces to (-1)^{|h|} on the outer
+//      index h for either orientation (applied to the rows of W).
+//   3. per outer primitive k (early contraction of the inner pair in the Hermite basis):
+//        W_k[h][r_Y] = (-1)^{|h|} sum_{l, h'} R~_kl[h + h'] E_Y[l][h'][r_Y]
+//      small blocks: a register-tiled kernel that reads R~ through a cached index plan directly (no
+//      gathered matrix); large blocks (nherm_X * nherm_Y >= 700): explicit gather T_k[h][(l, h')] + dense
+//      segmented GEMM (each gathered value reused for all column tiles); s-type single-row inner pair:
+//      E_Y folded into the lane scale, W_k = sums over lanes; large blocks of generally contracted
+//      inner pairs: the product runs over the coefficient-free E (ShellPairData::Eu) per lane and the
+//      contraction weights are applied afterwards (ncontr_c * ncontr_d times fewer flops).
+//   4. C[r_X][r_Y] += sum_{k, h} E_X[k][h][r_X] W_k[h][r_Y]   (one segmented GEMM over all outer
+//      primitives of a batch, vectorised over r_Y or, transposed, over r_X; generally contracted large
+//      outer pairs again through Eu_X and the weights).
+//   The GEMMs use one register-tiled kernel (4 x 8 tiles, math/simd.hpp vectors) that runs over a list
+//   of (A, B) segments, so skipped primitives cost nothing and consecutive ones merge.
+//   Classes with L = 0 ((ss|ss), any contraction) use a direct path (Boys F_0 only, batched).
+// Note: hot loops keep bounds in locals and use __restrict (clang-cl compiles with -fno-strict-aliasing).
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
 #include <stdexcept>
+#include <vector>
 
 #include "integrals/kernels.hpp"
+#include "integrals/pair_data.hpp"
+#include "math/boys.hpp"
+#include "math/boys_simd.hpp"
+#include "math/simd.hpp"
 #include "md/hermite.hpp"
+#include "md/hermite_batch.hpp"
+#include "md/hermite_box.hpp"
 
 namespace gtoint::kernel {
 
 namespace {
 
-constexpr int kMaxL = 10;       // per-shell limit (spherical transformation)
-constexpr int kMaxLTotal = 40;  // Boys function limit for la+lb+lc+ld
+constexpr double kTwoPi52 = 34.986836655249725693;  // 2 pi^(5/2)
+constexpr int kMaxL = 10;                           // per shell
+constexpr int kMaxLTotal = 40;                      // Boys function limit for la+lb+lc+ld
+constexpr int kMaxLPair = 2 * kMaxL;
 
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
+inline std::size_t r8(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}; }
+
+// ---- 4-wide tiles on top of math/simd.hpp ---------------------------------------------------------
+#if GTOINT_SIMD_WIDTH <= 4
+constexpr int kNV = 4 / simd::width;
+struct T4 {
+  simd::vd v[kNV];
+};
+GTOINT_SIMD_INLINE T4 t4_load(const double* p) noexcept {
+  T4 r;
+  for (int i = 0; i < kNV; ++i) r.v[i] = simd::load(p + i * simd::width);
+  return r;
+}
+GTOINT_SIMD_INLINE void t4_store(double* p, const T4& x) noexcept {
+  for (int i = 0; i < kNV; ++i) simd::store(p + i * simd::width, x.v[i]);
+}
+GTOINT_SIMD_INLINE T4 t4_zero() noexcept {
+  T4 r;
+  for (int i = 0; i < kNV; ++i) r.v[i] = simd::set1(0.0);
+  return r;
+}
+GTOINT_SIMD_INLINE void t4_fma(double a, const T4& b, T4& c) noexcept {
+  const simd::vd va = simd::set1(a);
+  for (int i = 0; i < kNV; ++i) c.v[i] = simd::fmadd(va, b.v[i], c.v[i]);
+}
+#else  // forced width 8: plain 4-wide arrays
+struct T4 {
+  double v[4];
+};
+inline T4 t4_load(const double* p) noexcept {
+  T4 r;
+  std::memcpy(r.v, p, sizeof r.v);
+  return r;
+}
+inline void t4_store(double* p, const T4& x) noexcept { std::memcpy(p, x.v, sizeof x.v); }
+inline T4 t4_zero() noexcept { return T4{{0.0, 0.0, 0.0, 0.0}}; }
+inline void t4_fma(double a, const T4& b, T4& c) noexcept {
+  for (int i = 0; i < 4; ++i) c.v[i] += a * b.v[i];
+}
+#endif
+
+// ---- segmented GEMM ---------------------------------------------------------------------------------
+// C[i][j] (+)= sum_s sum_{k < kn_s} A_s[i*ais + k*aks] B_s[k*ldb + j],  i < M, j < N (N % 4 == 0).
+struct Seg {
+  const double* a;
+  const double* b;
+  int kn;
+};
+
+template <int CW, int RW>
+void gemm_tile(int nseg, const Seg* __restrict seg, std::size_t ais, std::size_t aks, std::size_t ldb,
+               std::size_t i0, std::size_t j0, double* __restrict C, std::size_t ldc, bool acc) noexcept {
+  T4 c[CW][RW];
+  if (acc) {
+    for (int x = 0; x < CW; ++x)
+      for (int r = 0; r < RW; ++r) c[x][r] = t4_load(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r));
+  } else {
+    for (int x = 0; x < CW; ++x)
+      for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
+  }
+  for (int s = 0; s < nseg; ++s) {
+    const double* __restrict A = seg[s].a + i0 * ais;
+    const double* __restrict B = seg[s].b + j0;
+    const int kn = seg[s].kn;
+    for (int k = 0; k < kn; ++k) {
+      T4 b[RW];
+      for (int r = 0; r < RW; ++r) b[r] = t4_load(B + sz(k) * ldb + 4 * sz(r));
+      for (int x = 0; x < CW; ++x) {
+        const double a = A[sz(x) * ais + sz(k) * aks];
+        for (int r = 0; r < RW; ++r) t4_fma(a, b[r], c[x][r]);
+      }
+    }
+  }
+  for (int x = 0; x < CW; ++x)
+    for (int r = 0; r < RW; ++r) t4_store(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r), c[x][r]);
+}
+
+template <int CW>
+void gemm_rows(int N, int nseg, const Seg* seg, std::size_t ais, std::size_t aks, std::size_t ldb, std::size_t i0,
+               double* C, std::size_t ldc, bool acc) noexcept {
+  int j0 = 0;
+  for (; j0 + 8 <= N; j0 += 8) gemm_tile<CW, 2>(nseg, seg, ais, aks, ldb, i0, sz(j0), C, ldc, acc);
+  if (j0 < N) gemm_tile<CW, 1>(nseg, seg, ais, aks, ldb, i0, sz(j0), C, ldc, acc);
+}
+
+void gemm_seg(int M, int N, int nseg, const Seg* seg, std::size_t ais, std::size_t aks, std::size_t ldb, double* C,
+              std::size_t ldc, bool acc) noexcept {
+  int i0 = 0;
+  for (; i0 + 4 <= M; i0 += 4) gemm_rows<4>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc);
+  switch (M - i0) {
+    case 3: gemm_rows<3>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc); break;
+    case 2: gemm_rows<2>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc); break;
+    case 1: gemm_rows<1>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc); break;
+    default: break;
+  }
+}
+
+// ---- gather plans ---------------------------------------------------------------------------------
+// For outer Hermite range box(LX) and inner box(LY):
+//   idx[h*nhy + h'] = herm_index(t+t', u+u', v+v')   (h = (t,u,v) in box(LX), h' in box(LY))
+//   sgn[h] = (-1)^(t+u+v)
+// Built lazily per (LX, LY), cached for the process lifetime (lock-free lookup).
+struct Plan4 {
+  int nhx = 0, nhy = 0;
+  std::vector<int> idx;
+  std::vector<double> sgn;  // (-1)^{|h|}, box(LX) order
+};
+
+std::atomic<const Plan4*> g_plans[kMaxLPair + 1][kMaxLPair + 1];
+std::mutex g_plan_mutex;
+
+const Plan4& plan4(int LX, int LY) {
+  std::atomic<const Plan4*>& slot = g_plans[LX][LY];
+  const Plan4* p = slot.load(std::memory_order_acquire);
+  if (p) return *p;
+  std::lock_guard<std::mutex> lk(g_plan_mutex);
+  p = slot.load(std::memory_order_acquire);
+  if (p) return *p;
+  static std::vector<std::unique_ptr<Plan4>> storage;  // owns the plans (guarded by the mutex)
+  storage.push_back(std::make_unique<Plan4>());
+  Plan4* np = storage.back().get();
+  np->nhx = md::nherm(LX);
+  np->nhy = md::nherm(LY);
+  np->idx.reserve(sz(np->nhx) * sz(np->nhy));
+  for (int t = 0; t <= LX; ++t)
+    for (int u = 0; u <= LX - t; ++u)
+      for (int v = 0; v <= LX - t - u; ++v) {
+        np->sgn.push_back(((t + u + v) & 1) ? -1.0 : 1.0);
+        for (int t2 = 0; t2 <= LY; ++t2)
+          for (int u2 = 0; u2 <= LY - t2; ++u2)
+            for (int v2 = 0; v2 <= LY - t2 - u2; ++v2) np->idx.push_back(md::herm_index(t + t2, u + u2, v + v2));
+      }
+  slot.store(np, std::memory_order_release);
+  return *np;
+}
+
+static_assert(sizeof(Seg) % sizeof(double) == 0 && alignof(Seg) <= 64);
+
+void check_pairs(const ShellPairData& ab, const ShellPairData& cd) {
+  if (ab.one_centre || cd.one_centre)
+    throw std::invalid_argument("gtoint::kernel::coulomb_4c: expects two-centre pair data (make_shell_pair_data)");
+  if (ab.ang != cd.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+  if (ab.L + cd.L > kMaxLTotal)
+    throw std::invalid_argument("gtoint::kernel::coulomb_4c: la+lb+lc+ld exceeds the Boys function limit (40)");
+}
+
+// ---- primitive-quartet screening ----------------------------------------------------------------------
+//   est_kl = bound_X[k] bound_Y[l] sqrt(alpha_kl); quartet kept iff est_kl >= thr * max_kl est_kl.
+// Cheap pre-test (O(nX + nY)): with the extreme bounds and exponents of both pairs,
+//   min est >= bmin_X bmin_Y sqrt(amin),  max est <= bmax_X bmax_Y sqrt(amax),
+//   amin = pmin qmin / (pmin + qmin) (alpha grows with p and q), amax = min(pmax, qmax) (alpha < min(p, q)),
+// so nothing can be removed if the lower bound already reaches thr times the upper one.
+bool screening_needed(const ShellPairData& X, const ShellPairData& Y, double thr) noexcept {
+  if (!(thr > 0.0) || sz(X.nprim) * sz(Y.nprim) <= 1) return false;
+  auto ext = [](const ShellPairData& D, double& bmin, double& bmax, double& pmin, double& pmax) {
+    bmin = bmax = D.bound[0];
+    pmin = pmax = D.p[0];
+    for (int k = 1; k < D.nprim; ++k) {
+      bmin = std::min(bmin, D.bound[k]);
+      bmax = std::max(bmax, D.bound[k]);
+      pmin = std::min(pmin, D.p[k]);
+      pmax = std::max(pmax, D.p[k]);
+    }
+  };
+  double bx0, bx1, px0, px1, by0, by1, py0, py1;
+  ext(X, bx0, bx1, px0, px1);
+  ext(Y, by0, by1, py0, py1);
+  const double lower = bx0 * by0 * std::sqrt(px0 * py0 / (px0 + py0));
+  const double upper = bx1 * by1 * std::sqrt(std::min(px1, py1));
+  return lower < thr * upper * (1.0 + 1e-12);
+}
+
+// Survivor lists (X-major): cnt[k], list[k*nY + i]; est: scratch of nX*nY doubles. Returns the total.
+int screen(const ShellPairData& X, const ShellPairData& Y, double thr, double* __restrict est, int* cnt,
+           int* list) noexcept {
+  const int nX = X.nprim, nY = Y.nprim;
+  const double* __restrict q = Y.p;
+  const double* __restrict bq = Y.bound;
+  double emax = 0.0;
+  for (int k = 0; k < nX; ++k) {
+    const double p = X.p[k], bp = X.bound[k];
+    double* __restrict e = est + sz(k) * sz(nY);
+    for (int l = 0; l < nY; ++l) e[l] = bp * bq[l] * std::sqrt(p * q[l] / (p + q[l]));
+    for (int l = 0; l < nY; ++l) emax = std::max(emax, e[l]);
+  }
+  const double cut = thr * emax;
+  int total = 0;
+  for (int k = 0; k < nX; ++k) {
+    const double* e = est + sz(k) * sz(nY);
+    int* li = list + sz(k) * sz(nY);
+    int c = 0;
+    for (int l = 0; l < nY; ++l)
+      if (e[l] >= cut) li[c++] = l;
+    cnt[k] = c;
+    total += c;
+  }
+  return total;
+}
+
+// ---- (ss|ss) classes, any contraction ------------------------------------------------------------------
+void coulomb_4c_ssss(const ShellPairData& ab, const ShellPairData& cd, double omega, double thr, Workspace& ws,
+                     double* out) {
+  const int nP = ab.nprim, nQ = cd.nprim;
+  const int nab = ab.nrows, ncd = cd.nrows;
+  const int nrpa = ab.nrows_pad, nrpc = cd.nrows_pad;
+  if (nP == 1 && nQ == 1) {  // single primitive quartet: scalar, no workspace
+    const double p = ab.p[0], q = cd.p[0];
+    const double s = 1.0 / (p + q);
+    const double x = ab.Px[0] - cd.Px[0], y = ab.Py[0] - cd.Py[0], z = ab.Pz[0] - cd.Pz[0];
+    const double r2 = x * x + y * y + z * z;
+    double f;
+    if (omega == 0.0) {
+      math::boys(0, p * q * s * r2, &f);
+      f *= kTwoPi52 / (p * q) * std::sqrt(s);
+    } else {
+      md::hermite_seeds_scaled(0, p * q * s, r2, omega, kTwoPi52 / (p * q) * std::sqrt(s), &f);
+    }
+    for (int i = 0; i < nab; ++i) {
+      const double ei = f * ab.E[i];
+      for (int j = 0; j < ncd; ++j) out[sz(i) * sz(ncd) + sz(j)] = ei * cd.E[j];
+    }
+    return;
+  }
+  const bool scr = screening_needed(ab, cd, thr);
+  const std::size_t nPQ = sz(nP) * sz(nQ);
+  const std::size_t nn = r8(nPQ);
+  Workspace::Scope scope(ws);
+  double* base = ws.alloc(3 * nn + r8(sz(ncd)) + (scr ? nn + r8((sz(nP) + nPQ + 1) / 2) : 0));
+  double* T = base;
+  double* F = T + nn;
+  double* F0 = F + nn;
+  double* v = F0 + nn;
+  double* est = v + r8(sz(ncd));
+  int* cnt = scr ? reinterpret_cast<int*>(est + nn) : nullptr;
+  int* list = scr ? cnt + nP : nullptr;
+  const int n = scr ? screen(ab, cd, thr, est, cnt, list) : static_cast<int>(nPQ);
+  // arguments: T = alpha |P - Q|^2, F = prefactor (omega = 0) or the scaled seed (omega != 0)
+  {
+    int i = 0;
+    for (int k = 0; k < nP; ++k) {
+      const double p = ab.p[k], Px = ab.Px[k], Py = ab.Py[k], Pz = ab.Pz[k];
+      if (!scr && omega == 0.0) {
+        double* __restrict t = T + i;
+        double* __restrict f = F + i;
+        const double* __restrict qq = cd.p;
+        const double* __restrict qx = cd.Px;
+        const double* __restrict qy = cd.Py;
+        const double* __restrict qz = cd.Pz;
+        for (int l = 0; l < nQ; ++l) {
+          const double q = qq[l];
+          const double s = 1.0 / (p + q);
+          const double x = Px - qx[l], y = Py - qy[l], z = Pz - qz[l];
+          t[l] = p * q * s * (x * x + y * y + z * z);
+          f[l] = kTwoPi52 / (p * q) * std::sqrt(s);
+        }
+        i += nQ;
+        continue;
+      }
+      const int c = scr ? cnt[k] : nQ;
+      for (int j = 0; j < c; ++j, ++i) {
+        const int l = scr ? list[sz(k) * sz(nQ) + sz(j)] : j;
+        const double q = cd.p[l];
+        const double s = 1.0 / (p + q);
+        const double x = Px - cd.Px[l], y = Py - cd.Py[l], z = Pz - cd.Pz[l];
+        const double r2 = x * x + y * y + z * z;
+        if (omega == 0.0) {
+          T[i] = p * q * s * r2;
+          F[i] = kTwoPi52 / (p * q) * std::sqrt(s);
+        } else {
+          md::hermite_seeds_scaled(0, p * q * s, r2, omega, kTwoPi52 / (p * q) * std::sqrt(s), F + i);
+        }
+      }
+    }
+  }
+  if (omega == 0.0) {
+    if (n >= 4)
+      math::boys_batch_simd(0, T, sz(n), F0, nn);
+    else
+      for (int i = 0; i < n; ++i) math::boys(0, T[i], F0 + i);
+    for (int i = 0; i < n; ++i) F[i] *= F0[i];
+  }
+  const double* __restrict Ea = ab.E;
+  const double* __restrict Ec = cd.E;
+  if (nab == 1 && ncd == 1) {
+    double acc = 0.0;
+    int i = 0;
+    for (int k = 0; k < nP; ++k) {
+      const int c = scr ? cnt[k] : nQ;
+      double sk = 0.0;
+      for (int j = 0; j < c; ++j, ++i) sk += F[i] * Ec[sz(scr ? list[sz(k) * sz(nQ) + sz(j)] : j) * sz(nrpc)];
+      acc += Ea[sz(k) * sz(nrpa)] * sk;
+    }
+    out[0] = acc;
+    return;
+  }
+  std::memset(out, 0, sz(nab) * sz(ncd) * sizeof(double));
+  int i = 0;
+  for (int k = 0; k < nP; ++k) {
+    const int c = scr ? cnt[k] : nQ;
+    if (c == 0) continue;
+    double* __restrict vv = v;
+    for (int j = 0; j < ncd; ++j) vv[j] = 0.0;
+    for (int jj = 0; jj < c; ++jj, ++i) {
+      const double f = F[i];
+      const double* __restrict e = Ec + sz(scr ? list[sz(k) * sz(nQ) + sz(jj)] : jj) * sz(nrpc);
+      for (int j = 0; j < ncd; ++j) vv[j] += f * e[j];
+    }
+    const double* __restrict ea = Ea + sz(k) * sz(nrpa);
+    for (int r = 0; r < nab; ++r) {
+      const double w = ea[r];
+      double* __restrict o = out + sz(r) * sz(ncd);
+      for (int j = 0; j < ncd; ++j) o[j] += w * vv[j];
+    }
+  }
+}
+
+// ---- general classes ------------------------------------------------------------------------------
+// Inner product with the R gather folded into the A operand (no explicit T matrix):
+//   W[h][j] = sgn[h] sum_{h' < nhy} sum_{s < nl} R[idx[h*nhy + h']*ldr + s] * B_s[h'*nrp + j],
+//   B_s = E_Y[l_s] (the inner primitive pair of lane s), R = scaled batch R tables (lanes contiguous).
+template <int CW, int RW>
+void gemm1_tile(int nl, const double* __restrict R, std::size_t ldr, const int* __restrict ls,
+                const double* __restrict EY, std::size_t estride, const int* __restrict idx, int nhy,
+                const double* __restrict sgn, std::size_t nrp, int h0, std::size_t j0, double* __restrict Wt) noexcept {
+  T4 c[CW][RW];
+  for (int x = 0; x < CW; ++x)
+    for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
+  for (int h2 = 0; h2 < nhy; ++h2) {
+    const double* __restrict rx[CW];
+    for (int x = 0; x < CW; ++x) rx[x] = R + sz(idx[sz(h0 + x) * sz(nhy) + sz(h2)]) * ldr;
+    const double* __restrict Bh = EY + sz(h2) * nrp + j0;
+    for (int s = 0; s < nl; ++s) {
+      const double* __restrict B = Bh + sz(ls[s]) * estride;
+      T4 b[RW];
+      for (int q = 0; q < RW; ++q) b[q] = t4_load(B + 4 * sz(q));
+      for (int x = 0; x < CW; ++x) {
+        const double a = rx[x][s];
+        for (int q = 0; q < RW; ++q) t4_fma(a, b[q], c[x][q]);
+      }
+    }
+  }
+  for (int x = 0; x < CW; ++x) {
+    if (sgn[h0 + x] < 0.0) {
+      for (int q = 0; q < RW; ++q) {
+        T4 z = t4_zero();
+        t4_fma(-1.0, c[x][q], z);
+        c[x][q] = z;
+      }
+    }
+    for (int q = 0; q < RW; ++q) t4_store(Wt + sz(h0 + x) * nrp + j0 + 4 * sz(q), c[x][q]);
+  }
+}
+
+template <int CW>
+void gemm1_rows(int nl, const double* R, std::size_t ldr, const int* ls, const double* EY, std::size_t estride,
+                const int* idx, int nhy, const double* sgn, int nrp, int h0, double* Wt) noexcept {
+  int j0 = 0;
+  for (; j0 + 8 <= nrp; j0 += 8)
+    gemm1_tile<CW, 2>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, sz(nrp), h0, sz(j0), Wt);
+  if (j0 < nrp) gemm1_tile<CW, 1>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, sz(nrp), h0, sz(j0), Wt);
+}
+
+void gemm1(int nhx, int nl, const double* R, std::size_t ldr, const int* ls, const double* EY, std::size_t estride,
+           const int* idx, int nhy, const double* sgn, int nrp, double* Wt) noexcept {
+  int h0 = 0;
+  for (; h0 + 4 <= nhx; h0 += 4) gemm1_rows<4>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt);
+  switch (nhx - h0) {
+    case 3: gemm1_rows<3>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt); break;
+    case 2: gemm1_rows<2>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt); break;
+    case 1: gemm1_rows<1>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt); break;
+    default: break;
+  }
+}
+
+void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double omega, double thr, Workspace& ws,
+                     double* out) {
+  check_pairs(ab, cd);
+  const int nab = ab.nrows, ncd = cd.nrows;
+  if (ab.nprim == 0 || cd.nprim == 0) {
+    std::memset(out, 0, sz(nab) * sz(ncd) * sizeof(double));
+    return;
+  }
+  const int L = ab.L + cd.L;
+  if (L == 0) {
+    coulomb_4c_ssss(ab, cd, omega, thr, ws, out);
+    return;
+  }
+
+  // ---- orientation: flops of the inner product (all quartets) + outer product -----------------------
+  auto cost = [](const ShellPairData& X, const ShellPairData& Y) {
+    const double nX = X.nprim, nY = Y.nprim, hX = X.nherm, hY = Y.nherm;
+    const double ny = (Y.nherm == 1 && Y.nrows == 1) ? 0.25 : Y.nrows_pad;
+    return nX * nY * hX * hY * (ny + 2.0) + nX * hX * X.nrows * Y.nrows_pad;
+  };
+  const bool x_is_ab = cost(ab, cd) <= cost(cd, ab);
+  const ShellPairData& X = x_is_ab ? ab : cd;
+  const ShellPairData& Y = x_is_ab ? cd : ab;
+  const int nX = X.nprim, nY = Y.nprim;
+  const int nhX = X.nherm, nhY = Y.nherm;
+  const int nrX = X.nrows, nrXp = X.nrows_pad, nrYp = Y.nrows_pad, nrY = Y.nrows;
+  const int nR = md::nherm(L);
+  const Plan4& plan = plan4(X.L, Y.L);
+  // s-type inner pair with a single row: its E value is folded into the lane scale and W_k is a row sum
+  const bool ys1 = (nhY == 1 && nrY == 1);
+  const int ldw = ys1 ? 1 : nrYp;
+  // general contraction of the outer pair, large classes: outer product on the coefficient-free Eu_X
+  // (nfa*nfb rows), contraction weights applied afterwards (ShellPairData::Eu / wc)
+  const int ncX = X.ncontr_a * X.ncontr_b, ncY = Y.ncontr_a * Y.ncontr_b;
+  const int nfX = X.nfa * X.nfb, nfXp = X.nfp, nfYp = Y.nfp;
+  const bool gcX = !ys1 && X.Eu != nullptr && ncX > 1 && sz(nhX) * sz(nrX) * sz(nrYp) >= 32768;
+  // outer product orientation: (a) C[r_X][j] vectorised over j, (b) D[j][r_X] vectorised over r_X
+  const bool gemm2_t = !gcX && (ys1 || (sz(nrY) * sz(nrXp) < sz(nrX) * sz(nrYp)));
+
+  // ---- sizes, one allocation ----
+  constexpr std::size_t kRBudget = 16384;  // doubles of R per batch (soft)
+  constexpr std::size_t kWBudget = 65536;  // doubles of W per batch (soft)
+  int maxlanes = static_cast<int>(std::min<std::size_t>(256, std::max<std::size_t>(8, kRBudget / sz(nR))));
+  maxlanes = std::max(maxlanes, nY);
+  maxlanes = std::min(maxlanes, nX * nY);
+  const std::size_t wblk = sz(nhX) * sz(ldw);
+  const int maxmem =
+      static_cast<int>(std::max<std::size_t>(1, std::min<std::size_t>(sz(std::min(maxlanes, nX)), kWBudget / wblk)));
+  const std::size_t ldr = r8(sz(maxlanes));
+  const std::size_t nXY = sz(nX) * sz(nY);
+  const bool scr = screening_needed(X, Y, thr);
+  const std::size_t n_int = r8((sz(nX) + (scr ? nXY : 0) + sz(maxlanes) + 3 * sz(maxmem) + 1) / 2);
+  const std::size_t n_seg = r8(sz(maxmem) * (sizeof(Seg) / sizeof(double)));
+  const std::size_t n_est = scr ? r8(nXY) : 0;
+  const std::size_t n_lane = 5 * ldr, n_Rb = sz(nR) * ldr;
+  const std::size_t n_scr = r8(md::hermite_r_batch_scratch_size(L)), n_W = r8(sz(maxmem) * wblk);
+  const std::size_t n_C = r8(std::max(sz(nrX) * sz(nrYp), sz(nrY) * sz(nrXp)));
+  // large Hermite blocks: explicit gather T[h][(s, h')] (row blocks of HB, lane groups of cs) + dense
+  // segmented GEMM, which reuses each gathered value for all column tiles
+  const bool bigT = !ys1 && sz(nhX) * sz(nhY) >= 700;
+  constexpr std::size_t kTBudget = 16384;  // doubles of one gathered T block
+  int HB = nhX, cs = 1;
+  if (bigT) {
+    if (sz(nhX) * sz(nhY) > kTBudget) HB = std::max(4, static_cast<int>((kTBudget / sz(nhY)) & ~std::size_t{3}));
+    HB = std::min(HB, nhX);
+    cs = std::min(nY, static_cast<int>(std::max<std::size_t>(1, kTBudget / (sz(HB) * sz(nhY)))));
+  }
+  // general contraction of the inner pair (large classes): per lane V = T Eu_Y[l] over the nfc*nfd
+  // functions, then W_k += wc_Y[l] (x) V
+  const bool gcY = bigT && Y.Eu != nullptr && ncY > 1;
+  if (gcY) cs = 1;
+  const std::size_t n_T = bigT ? r8(sz(HB) * sz(cs) * sz(nhY)) : 0;
+  const std::size_t n_seg1 = bigT ? r8(sz(cs) * (sizeof(Seg) / sizeof(double))) : 0;
+  const std::size_t n_V = gcY ? r8(sz(HB) * sz(nfYp)) : 0;
+  const std::size_t n_G = gcX ? r8(sz(nfX) * sz(nrYp)) : 0;
+  Workspace::Scope scope(ws);
+  double* base = ws.alloc(n_int + n_seg + n_est + n_lane + n_Rb + n_scr + n_W + n_C + n_T + n_seg1 + n_V + n_G);
+  double* Tg = base + (n_int + n_seg + n_est + n_lane + n_Rb + n_scr + n_W + n_C);
+  Seg* seg1 = reinterpret_cast<Seg*>(Tg + n_T);
+  double* Vb = Tg + n_T + n_seg1;
+  double* Gb = Vb + n_V;
+  int* cnt = reinterpret_cast<int*>(base);
+  int* lane_l = cnt + nX;
+  int* mk = lane_l + maxlanes;
+  int* moff = mk + maxmem;
+  int* mcnt = moff + maxmem;
+  int* list = mcnt + maxmem;  // only with screening
+  Seg* seg2 = reinterpret_cast<Seg*>(base + n_int);
+  double* est = base + n_int + n_seg;
+  double* alpha = est + n_est;
+  double* PCx = alpha + ldr;
+  double* PCy = PCx + ldr;
+  double* PCz = PCy + ldr;
+  double* scale = PCz + ldr;
+  double* Rb = alpha + n_lane;
+  double* scratch = Rb + n_Rb;
+  double* W = scratch + n_scr;
+  double* C = W + n_W;
+
+  // ---- screening: surviving inner primitives per outer primitive ----
+  int total = static_cast<int>(nXY);
+  if (scr) {
+    total = screen(X, Y, thr, est, cnt, list);
+  } else {
+    for (int k = 0; k < nX; ++k) cnt[k] = nY;
+  }
+
+  bool first = true;
+  if (total > 0) {
+    const int* idx_all = plan.idx.data();
+    const double* sgn = plan.sgn.data();
+    const std::size_t estride = sz(nhY) * sz(nrYp);
+    const double* __restrict Yp = Y.p;
+    const double* __restrict Yx = Y.Px;
+    const double* __restrict Yy = Y.Py;
+    const double* __restrict Yz = Y.Pz;
+    const double* __restrict YE = Y.E;
+    int k = 0;
+    while (k < nX) {
+      // ---- collect a batch of outer primitives ----
+      int nl = 0, nm = 0;
+      while (k < nX) {
+        const int c = cnt[k];
+        if (nm > 0 && (nl + c > maxlanes || nm >= maxmem)) break;
+        if (c > 0) {
+          mk[nm] = k;
+          moff[nm] = nl;
+          mcnt[nm] = c;
+          ++nm;
+          // lane data; PC = P_Y - P_X: R_n(P_Y - P_X) = (-1)^|n| R_n(P_X - P_Y) carries the ket sign
+          // up to the factor (-1)^{|h|} of the outer index (applied to the rows of W)
+          const double pk = X.p[k], xk = X.Px[k], yk = X.Py[k], zk = X.Pz[k];
+          double* __restrict al = alpha + nl;
+          double* __restrict px = PCx + nl;
+          double* __restrict py = PCy + nl;
+          double* __restrict pz = PCz + nl;
+          double* __restrict sc = scale + nl;
+          int* __restrict ll = lane_l + nl;
+          if (!scr) {
+            for (int l = 0; l < c; ++l) {
+              const double q = Yp[l];
+              const double s = 1.0 / (pk + q);
+              al[l] = pk * q * s;
+              px[l] = Yx[l] - xk;
+              py[l] = Yy[l] - yk;
+              pz[l] = Yz[l] - zk;
+              sc[l] = kTwoPi52 / (pk * q) * std::sqrt(s);
+              ll[l] = l;
+            }
+          } else {
+            const int* li = list + sz(k) * sz(nY);
+            for (int i = 0; i < c; ++i) {
+              const int l = li[i];
+              const double q = Yp[l];
+              const double s = 1.0 / (pk + q);
+              al[i] = pk * q * s;
+              px[i] = Yx[l] - xk;
+              py[i] = Yy[l] - yk;
+              pz[i] = Yz[l] - zk;
+              sc[i] = kTwoPi52 / (pk * q) * std::sqrt(s);
+              ll[i] = l;
+            }
+          }
+          if (ys1)
+            for (int i = 0; i < c; ++i) sc[i] *= YE[sz(ll[i]) * sz(nrYp)];
+          nl += c;
+        }
+        ++k;
+      }
+      if (nl == 0) continue;
+
+      // ---- R for the whole batch, scaled per lane ----
+      md::hermite_r_batch(L, sz(nl), alpha, PCx, PCy, PCz, omega, Rb, ldr, scratch);
+      {
+        const double* __restrict sc = scale;
+        for (int n = 0; n < nR; ++n) {
+          double* __restrict r = Rb + sz(n) * ldr;
+          for (int s = 0; s < nl; ++s) r[s] *= sc[s];
+        }
+      }
+
+      // ---- per outer primitive: W_k[h][j] = (-1)^|h| sum_{l,h'} R~_kl[h+h'] E_Y[l][h'][j] ----
+      for (int m = 0; m < nm; ++m) {
+        double* Wm = W + sz(m) * wblk;
+        const int off = moff[m], c = mcnt[m];
+        if (ys1) {
+          for (int h = 0; h < nhX; ++h) {
+            const double* __restrict r = Rb + sz(idx_all[h]) * ldr + sz(off);
+            double acc = 0.0;
+            for (int s = 0; s < c; ++s) acc += r[s];
+            Wm[h] = sgn[h] * acc;
+          }
+        } else if (!bigT) {
+          gemm1(nhX, c, Rb + off, ldr, lane_l + off, YE, estride, idx_all, nhY, sgn, nrYp, Wm);
+        } else if (gcY) {
+          const int nfa = Y.nfa, nfb = Y.nfb, nca = Y.ncontr_a, ncb = Y.ncontr_b;
+          const std::size_t eustride = sz(nhY) * sz(nfYp);
+          std::memset(Wm, 0, wblk * sizeof(double));
+          for (int h0 = 0; h0 < nhX; h0 += HB) {
+            const int hb = std::min(HB, nhX - h0);
+            for (int s = 0; s < c; ++s) {
+              const int l = lane_l[off + s];
+              const double* __restrict r = Rb + sz(off + s);
+              for (int hh = 0; hh < hb; ++hh) {
+                const int* __restrict id = idx_all + sz(h0 + hh) * sz(nhY);
+                double* __restrict t = Tg + sz(hh) * sz(nhY);
+                for (int h2 = 0; h2 < nhY; ++h2) t[h2] = r[sz(id[h2]) * ldr];
+              }
+              const Seg sg{Tg, Y.Eu + sz(l) * eustride, nhY};
+              gemm_seg(hb, nfYp, 1, &sg, sz(nhY), 1, sz(nfYp), Vb, sz(nfYp), false);
+              const double* __restrict wl = Y.wc + sz(l) * sz(ncY);
+              for (int hh = 0; hh < hb; ++hh) {
+                const double* __restrict v = Vb + sz(hh) * sz(nfYp);
+                double* __restrict wrow = Wm + sz(h0 + hh) * sz(nrYp);
+                for (int ca = 0; ca < nca; ++ca)
+                  for (int cb = 0; cb < ncb; ++cb) {
+                    const double w = wl[ca * ncb + cb];
+                    for (int fa = 0; fa < nfa; ++fa) {
+                      double* __restrict dst = wrow + sz(((ca * nfa + fa) * ncb + cb) * nfb);
+                      const double* __restrict src = v + sz(fa * nfb);
+                      for (int fb = 0; fb < nfb; ++fb) dst[fb] += w * src[fb];
+                    }
+                  }
+              }
+            }
+          }
+          for (int h = 0; h < nhX; ++h)
+            if (sgn[h] < 0.0) {
+              double* __restrict w = Wm + sz(h) * sz(nrYp);
+              for (int j = 0; j < nrYp; ++j) w[j] = -w[j];
+            }
+        } else {
+          for (int h0 = 0; h0 < nhX; h0 += HB) {
+            const int hb = std::min(HB, nhX - h0);
+            for (int s0 = 0; s0 < c; s0 += cs) {
+              const int sc = std::min(cs, c - s0);
+              const std::size_t lda = sz(sc) * sz(nhY);
+              for (int hh = 0; hh < hb; ++hh) {
+                const int* __restrict id = idx_all + sz(h0 + hh) * sz(nhY);
+                double* __restrict trow = Tg + sz(hh) * lda;
+                for (int si = 0; si < sc; ++si) {
+                  const double* __restrict r = Rb + sz(off + s0 + si);
+                  double* __restrict t = trow + sz(si) * sz(nhY);
+                  for (int h2 = 0; h2 < nhY; ++h2) t[h2] = r[sz(id[h2]) * ldr];
+                }
+              }
+              int ns1 = 0, prv = -2;
+              for (int si = 0; si < sc; ++si) {
+                const int l = lane_l[off + s0 + si];
+                if (l == prv + 1 && ns1 > 0) {
+                  seg1[ns1 - 1].kn += nhY;
+                } else {
+                  ::new (static_cast<void*>(seg1 + ns1)) Seg{Tg + sz(si) * sz(nhY), YE + sz(l) * estride, nhY};
+                  ++ns1;
+                }
+                prv = l;
+              }
+              gemm_seg(hb, nrYp, ns1, seg1, lda, 1, sz(nrYp), Wm + sz(h0) * sz(nrYp), sz(nrYp), s0 > 0);
+            }
+          }
+          for (int h = 0; h < nhX; ++h)
+            if (sgn[h] < 0.0) {
+              double* __restrict w = Wm + sz(h) * sz(nrYp);
+              for (int j = 0; j < nrYp; ++j) w[j] = -w[j];
+            }
+        }
+      }
+
+      // ---- outer product: C += sum_k E_X[k]^T W_k  (or its transpose D) ----
+      if (gcX) {  // G = Eu_X[k]^T W_k (nfa*nfb rows), C[(ca,fa,cb,fb)][:] += wc_X[k][ca,cb] G[(fa,fb)][:]
+        if (first) std::memset(C, 0, sz(nrX) * sz(nrYp) * sizeof(double));
+        first = false;
+        const int nfa = X.nfa, nfb = X.nfb, nca = X.ncontr_a, ncb = X.ncontr_b;
+        for (int m = 0; m < nm; ++m) {
+          const int kx = mk[m];
+          const Seg sg{X.Eu + sz(kx) * sz(nhX) * sz(nfXp), W + sz(m) * wblk, nhX};
+          gemm_seg(nfX, nrYp, 1, &sg, 1, sz(nfXp), sz(nrYp), Gb, sz(nrYp), false);
+          const double* __restrict wk = X.wc + sz(kx) * sz(ncX);
+          for (int ca = 0; ca < nca; ++ca)
+            for (int cb = 0; cb < ncb; ++cb) {
+              const double w = wk[ca * ncb + cb];
+              for (int fa = 0; fa < nfa; ++fa)
+                for (int fb = 0; fb < nfb; ++fb) {
+                  double* __restrict dst = C + sz(((ca * nfa + fa) * ncb + cb) * nfb + fb) * sz(nrYp);
+                  const double* __restrict src = Gb + sz(fa * nfb + fb) * sz(nrYp);
+                  for (int j = 0; j < nrYp; ++j) dst[j] += w * src[j];
+                }
+            }
+        }
+        continue;
+      }
+      int ns = 0, prev = -2;
+      for (int m = 0; m < nm; ++m) {
+        if (mk[m] == prev + 1 && ns > 0) {
+          seg2[ns - 1].kn += nhX;
+        } else {
+          const double* ex = X.E + sz(mk[m]) * sz(nhX) * sz(nrXp);
+          const double* wm = W + sz(m) * wblk;
+          ::new (static_cast<void*>(seg2 + ns)) Seg{gemm2_t ? wm : ex, gemm2_t ? ex : wm, nhX};
+          ++ns;
+        }
+        prev = mk[m];
+      }
+      if (gemm2_t)
+        gemm_seg(nrY, nrXp, ns, seg2, 1, sz(ldw), sz(nrXp), C, sz(nrXp), !first);
+      else
+        gemm_seg(nrX, nrYp, ns, seg2, 1, sz(nrXp), sz(nrYp), C, sz(nrYp), !first);
+      first = false;
+    }
+  }
+  if (first) {
+    std::memset(out, 0, sz(nab) * sz(ncd) * sizeof(double));
+    return;
+  }
+
+  // ---- output ----
+  // C[r_X][j] (ldc nrYp) or D[j][r_X] (ldd nrXp) -> out[r_ab][r_cd]
+  if (x_is_ab != gemm2_t) {  // row copies
+    const int nr = gemm2_t ? nrY : nrX, nc = gemm2_t ? nrX : nrY, ld = gemm2_t ? nrXp : nrYp;
+    for (int r = 0; r < nr; ++r) std::memcpy(out + sz(r) * sz(nc), C + sz(r) * sz(ld), sz(nc) * sizeof(double));
+  } else {  // transpose
+    const int nr = gemm2_t ? nrY : nrX, nc = gemm2_t ? nrX : nrY, ld = gemm2_t ? nrXp : nrYp;
+    for (int r = 0; r < nr; ++r)
+      for (int j = 0; j < nc; ++j) out[sz(j) * sz(nr) + sz(r)] = C[sz(r) * sz(ld) + sz(j)];
+  }
+}
 
 void check_l(const ShellView& s) {
   if (s.l < 0 || s.l > kMaxL)
     throw std::invalid_argument("gtoint::kernel::coulomb_4c: shell angular momentum outside [0, 10]");
 }
 
-// Product centre of two primitives.
-inline void product_centre(double ea, const double* A, double eb, const double* B, double* P) noexcept {
-  const double p = ea + eb;
-  for (int d = 0; d < 3; ++d) P[d] = (ea * A[d] + eb * B[d]) / p;
-}
-
-// Powers of all cartesian components of shell l in lexicographic order.
-struct CartPowers {
-  int n = 0;
-  int i[ncart(kMaxL)], j[ncart(kMaxL)], k[ncart(kMaxL)];
-  explicit CartPowers(int l) noexcept {
-    for (int a = l; a >= 0; --a)
-      for (int b = l - a; b >= 0; --b) {
-        i[n] = a;
-        j[n] = b;
-        k[n] = l - a - b;
-        ++n;
-      }
-  }
-};
-
-// Primitive-quartet contraction of the dense pair expansions with R (same result as
-// md::hermite_contract_r, but the known zeros of the dense expansions are skipped): the expansion
-// of component pair (ca, cb) is non-zero only for t <= ia+ib, u <= ja+jb, v <= ka+kb.
-//   step 1: Wt[h][k] = sum_{h' in box(k)} Eket[k][h'] R[h + h']         (all bra Hermite h)
-//   step 2: out[i][k] = sum_{h in box(i)} Ebra[i][h] Wt[h][k]            (contiguous in k)
-// Ebra: nab x nherm(la+lb), Eket: ncd x nherm(lc+ld) (with the ket sign), R up to la+lb+lc+ld.
-// w: scratch of nherm(la+lb) doubles; Wt: nherm(la+lb) * ncd doubles; out: nab * ncd (overwritten).
-void contract_quartet(const CartPowers& pa, const CartPowers& pb, const double* Ebra, const CartPowers& pc,
-                      const CartPowers& pd, const double* Eket, const double* R, double* w, double* Wt,
-                      double* out) noexcept {
-  const int Lab = pa.i[0] + pb.i[0];  // component 0 is x^l
-  const int Lcd = pc.i[0] + pd.i[0];
-  const int nhab = md::nherm(Lab), nhcd = md::nherm(Lcd);
-  const int ncd = pc.n * pd.n;
-  // step 1
-  int k = 0;
-  for (int cc = 0; cc < pc.n; ++cc)
-    for (int cd = 0; cd < pd.n; ++cd, ++k) {
-      const double* ek = Eket + sz(k) * sz(nhcd);
-      std::memset(w, 0, sz(nhab) * sizeof(double));
-      const int tx = pc.i[cc] + pd.i[cd], ty = pc.j[cc] + pd.j[cd], tz = pc.k[cc] + pd.k[cd];
-      for (int t2 = 0; t2 <= tx; ++t2)
-        for (int u2 = 0; u2 <= ty; ++u2)
-          for (int v2 = 0; v2 <= tz; ++v2) {
-            const double e = ek[md::herm_index(t2, u2, v2)];
-            if (e == 0.0) continue;
-            int h = 0;
-            for (int N = 0; N <= Lab; ++N)
-              for (int t = N; t >= 0; --t)
-                for (int u = N - t; u >= 0; --u, ++h) w[h] += e * R[md::herm_index(t + t2, u + u2, N - t - u + v2)];
-          }
-      for (int h = 0; h < nhab; ++h) Wt[sz(h) * sz(ncd) + sz(k)] = w[h];
-    }
-  // step 2
-  int i = 0;
-  for (int ca = 0; ca < pa.n; ++ca)
-    for (int cb = 0; cb < pb.n; ++cb, ++i) {
-      const double* eb = Ebra + sz(i) * sz(nhab);
-      double* o = out + sz(i) * sz(ncd);
-      std::memset(o, 0, sz(ncd) * sizeof(double));
-      const int tx = pa.i[ca] + pb.i[cb], ty = pa.j[ca] + pb.j[cb], tz = pa.k[ca] + pb.k[cb];
-      for (int t = 0; t <= tx; ++t)
-        for (int u = 0; u <= ty; ++u)
-          for (int v = 0; v <= tz; ++v) {
-            const int h = md::herm_index(t, u, v);
-            const double e = eb[h];
-            if (e == 0.0) continue;
-            const double* wt = Wt + sz(h) * sz(ncd);
-            for (int kk = 0; kk < ncd; ++kk) o[kk] += e * wt[kk];
-          }
-    }
-}
-
 }  // namespace
+
+void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
+                double threshold) {
+  coulomb_4c_core(ab, cd, omega, threshold, ws, out);
+}
 
 void coulomb_4c(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d, double omega,
                 Angular ang, Workspace& ws, double* out) {
@@ -118,84 +781,12 @@ void coulomb_4c(const ShellView& a, const ShellView& b, const ShellView& c, cons
   check_l(b);
   check_l(c);
   check_l(d);
-  const int la = a.l, lb = b.l, lc = c.l, ld = d.l;
-  const int Lab = la + lb, Lcd = lc + ld, L = Lab + Lcd;
-  if (L > kMaxLTotal)
+  if (a.l + b.l + c.l + d.l > kMaxLTotal)
     throw std::invalid_argument("gtoint::kernel::coulomb_4c: la+lb+lc+ld exceeds the Boys function limit (40)");
-
   Workspace::Scope scope(ws);
-  const int nab = ncart(la) * ncart(lb), ncd = ncart(lc) * ncart(ld);
-  const int nhab = md::nherm(Lab), nhcd = md::nherm(Lcd), nh = md::nherm(L);
-  const std::size_t contr_size =
-      sz(cart_block_dim(a)) * sz(cart_block_dim(b)) * sz(cart_block_dim(c)) * sz(cart_block_dim(d));
-
-  double* contr = (ang == Angular::Cartesian) ? out : ws.alloc(contr_size);
-  std::memset(contr, 0, contr_size * sizeof(double));
-
-  const std::size_t esz_ab = md::e_size(la, lb), esz_cd = md::e_size(lc, ld);
-  double* E1 = ws.alloc(3 * (esz_ab > esz_cd ? esz_ab : esz_cd));
-
-  // ---- 1. ket primitive pairs (expansion with the ket sign, q, Q) -----------------------------
-  const int nkp_max = c.nprim * d.nprim;
-  const std::size_t ket_stride = sz(ncd) * sz(nhcd);
-  double* Eket = ws.alloc(sz(nkp_max) * ket_stride);
-  double* ket_q = ws.alloc(sz(nkp_max) * 4);  // q, Qx, Qy, Qz
-  double* ket_id = ws.alloc(sz(nkp_max));     // ic * d.nprim + id (exact small integers)
-  int nkp = 0;
-  for (int ic = 0; ic < c.nprim; ++ic)
-    for (int id = 0; id < d.nprim; ++id) {
-      const double ec = c.exps[ic], ed = d.exps[id];
-      md::hermite_e_3d(lc, ld, ec, ed, c.center, d.center, E1);
-      if (E1[0] * E1[esz_cd] * E1[2 * esz_cd] == 0.0) continue;  // Gaussian product underflows
-      md::hermite_pair_expand(lc, ld, E1, true, Eket + sz(nkp) * ket_stride);
-      double* kq = ket_q + sz(nkp) * 4;
-      kq[0] = ec + ed;
-      product_centre(ec, c.center, ed, d.center, kq + 1);
-      ket_id[nkp] = static_cast<double>(ic * d.nprim + id);
-      ++nkp;
-    }
-
-  if (nkp > 0) {
-    double* Ebra = ws.alloc(sz(nab) * sz(nhab));
-    double* R = ws.alloc(sz(nh));
-    double* Rscratch = ws.alloc(sz(nh));
-    double* w = ws.alloc(sz(nhab));
-    double* Wt = ws.alloc(sz(ncd) * sz(nhab));
-    double* prim = ws.alloc(sz(nab) * sz(ncd));
-    const double pref0 = 2.0 * md::pi * md::pi * std::sqrt(md::pi);  // 2 pi^(5/2)
-    const CartPowers pa(la), pb(lb), pc(lc), pd(ld);
-
-    // ---- 2. bra primitive pairs ----------------------------------------------------------------
-    for (int ia = 0; ia < a.nprim; ++ia)
-      for (int ib = 0; ib < b.nprim; ++ib) {
-        const double ea = a.exps[ia], eb = b.exps[ib];
-        md::hermite_e_3d(la, lb, ea, eb, a.center, b.center, E1);
-        if (E1[0] * E1[esz_ab] * E1[2 * esz_ab] == 0.0) continue;
-        md::hermite_pair_expand(la, lb, E1, false, Ebra);
-        const double p = ea + eb;
-        double P[3];
-        product_centre(ea, a.center, eb, b.center, P);
-
-        // ---- 3. primitive quartets -------------------------------------------------------------
-        for (int k = 0; k < nkp; ++k) {
-          const double* kq = ket_q + sz(k) * 4;
-          const double q = kq[0];
-          const double PQ[3] = {P[0] - kq[1], P[1] - kq[2], P[2] - kq[3]};
-          const double alpha = p * q / (p + q);
-          md::hermite_r(L, alpha, PQ, omega, R, Rscratch);
-          contract_quartet(pa, pb, Ebra, pc, pd, Eket + sz(k) * ket_stride, R, w, Wt, prim);
-          const int kid = static_cast<int>(ket_id[k]);
-          const int ic = kid / d.nprim, id = kid % d.nprim;
-          const ContractionIndex idx[4] = {contraction_index(a, ia), contraction_index(b, ib),
-                                           contraction_index(c, ic), contraction_index(d, id)};
-          accumulate_primitive(1, idx, pref0 / (p * q * std::sqrt(p + q)), prim, contr);
-        }
-      }
-  }
-
-  // ---- 4. spherical transformation ----------------------------------------------------------------
-  const ShellView* sh[4] = {&a, &b, &c, &d};
-  finish_block(1, sh, ang, contr, out, ws);
+  const ShellPairData ab = make_shell_pair_data(a, b, ang, ws);
+  const ShellPairData cd = make_shell_pair_data(c, d, ang, ws);
+  coulomb_4c_core(ab, cd, omega, kQuartetThreshold, ws, out);
 }
 
 }  // namespace gtoint::kernel

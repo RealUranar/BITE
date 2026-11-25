@@ -444,11 +444,24 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   const int nh = d.nherm;
   const int nrp = d.nrows_pad;
   double* E = ws.alloc(std::max<std::size_t>(sz(m) * sz(nh) * sz(nrp), 1));
-  Workspace::Mark mk = ws.mark();
   const BlockPlan& bp = block_plan(ang, la, lb);
   const int ncb_tot = d.ncontr_b * d.nfb;
   const bool single = (d.ncontr_a == 1 && d.ncontr_b == 1);
-  double* tmp = single ? nullptr : ws.alloc(sz(bp.nrp0) * sz(nh));
+  // general contractions: also keep the coefficient-free blocks Eu and the coefficient products wc
+  // (see ShellPairData::Eu)
+  double* Eu = nullptr;
+  double* wc = nullptr;
+  if (!single) {
+    const int ncc = d.ncontr_a * d.ncontr_b;
+    d.nfp = bp.nrp0;
+    Eu = ws.alloc(std::max<std::size_t>(sz(m) * sz(nh) * sz(bp.nrp0), 1));
+    wc = ws.alloc(std::max<std::size_t>(sz(m) * sz(ncc), 1));
+    for (int k = 0; k < m; ++k)
+      for (int ca = 0; ca < d.ncontr_a; ++ca)
+        for (int cb = 0; cb < d.ncontr_b; ++cb)
+          wc[sz(k) * sz(ncc) + sz(ca * d.ncontr_b + cb)] = a.coefs[ca * a.nprim + pa[k]] * b.coefs[cb * b.nprim + pb[k]];
+  }
+  Workspace::Mark mk = ws.mark();
   double* val = ws.alloc(bp.pix.size());
   for (int k = 0; k < m; ++k) {
     double* Ek = E + sz(k) * sz(nh) * sz(nrp);
@@ -457,6 +470,7 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
       build_block(bp, e1k, e1, a.coefs[pa[k]] * b.coefs[pb[k]], Ek, val);  // padding rows included
       continue;
     } else {
+      double* tmp = Eu + sz(k) * sz(nh) * sz(bp.nrp0);
       build_block(bp, e1k, e1, 1.0, tmp, val);
       for (int h = 0; h < nh; ++h) {
         const double* src = tmp + sz(h) * sz(bp.nrp0);
@@ -479,6 +493,8 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   }
   ws.release(mk);
   d.E = E;
+  d.Eu = Eu;
+  d.wc = wc;
   return d;
 }
 

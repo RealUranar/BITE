@@ -30,6 +30,7 @@
 #include <span>
 
 #include "gtoint/basis.hpp"
+#include "integrals/overlap_pair.hpp"
 #include "integrals/pair_data.hpp"
 #include "integrals/workspace.hpp"
 
@@ -81,6 +82,25 @@ void coulomb_3c(const ShellPairData& ab, const ShellView& c, double omega, Works
 void coulomb_3c(const ShellPairData& ab, const ShellPairData& c, double omega, Workspace& ws, double* out);
 /// (a|b) for two prebuilt one-centre shells               out[a][b]
 void coulomb_2c(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out);
+
+// ---- pair-reusing three-centre overlap (integrals/overlap_pair.hpp, overlap_3c.cpp) ----------
+// Same results (bit-identical: the ShellView kernel is implemented through it) and output layout as
+// overlap_3c(a, b, c, ...); Angular comes from the pair data. Build the pair once
+// (make_overlap_pair_data) and reuse it for every third shell.
+
+/// int a b c for a prebuilt overlap pair (a,b)           out[a][b][c]
+void overlap_3c(const OverlapPairData& ab, const ShellView& c, Workspace& ws, double* out);
+/// int a b c for a list of third shells: the blocks [a][b][c_i] are written one after another
+/// (block i starts at out + sum_{i' < i} dim(a) dim(b) dim(c_i')).
+void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, Workspace& ws, double* out);
+
+/// Default relative primitive-quartet screening threshold of coulomb_4c (see coulomb_4c.cpp): quartet
+/// (k, l) is skipped if bound_k bound_l sqrt(alpha_kl) < threshold * max over all (k, l).
+inline constexpr double kQuartetThreshold = 1e-18;
+/// (ab|cd) for two prebuilt two-centre pairs (make_shell_pair_data)   out[a][b][c][d]
+/// threshold: relative primitive-quartet screening threshold (0 = no quartet screening).
+void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
+                double threshold = kQuartetThreshold);
 
 /// Number of multipole components of a given order: (order+1)(order+2)/2.
 constexpr int multipole_ncomp(int order) noexcept { return (order + 1) * (order + 2) / 2; }

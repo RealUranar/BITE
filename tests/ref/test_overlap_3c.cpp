@@ -2,11 +2,16 @@
 // and permutational symmetry.
 // Criterion: |ours - ref| <= 1e-12 + 1e-10 |ref| element-wise (common/compare.hpp).
 //
-// libcint's int3c1e is NOT a reliable reference beyond small total angular momentum: against the
-// double-double reference below it shows errors far above the criterion already for some classes
-// with L = la + lb + lc = 8 (random shells with widely spread exponents), up to O(1) relative to the
-// block maximum for a few higher classes (e.g. (6,1,7)), while our kernel agrees with the
-// double-double reference to ~1e-13 relative everywhere (the report test case prints both numbers).
+// libcint's int3c1e is NOT a reliable reference beyond small total angular momentum (independent
+// check with exact rational arithmetic: docs/libcint_accuracy_notes.md). Its error grows smoothly with
+// L = la + lb + lc (roughly x10 per unit of L at generic geometry) and with the spread of exponents /
+// distances (its recurrence builds moments about one centre and shifts them to the others); there is
+// no cliff at any particular L. Separately, a hard-coded EXPCUTOFF = 60 in cint3c1e.c (the user
+// cutoff in env is ignored) drops primitive triples with exponent sum (ab r_ab^2 + ac r_ac^2 +
+// bc r_bc^2)/(a+b+c) > 60, which makes negligible blocks (max |value| < ~1e-25) relatively wrong, up to
+// O(1) of their own maximum. Against the double-double reference below libcint therefore exceeds the
+// criterion for some random classes from L = 8 on, while our kernel agrees with the double-double
+// reference to ~1e-13 relative everywhere (the report test case prints both numbers).
 // Molecular basis sets (water def2-SVP and cc-pVTZ with def2-universal-jkfit, L <= 10) agree with
 // libcint to the strict criterion. Therefore:
 //   * L <= kStrictL: strict comparison with libcint AND with the double-double reference;

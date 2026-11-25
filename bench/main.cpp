@@ -199,6 +199,33 @@ void suite_1e(Ctx& c) {
           },
           [&](const Tup& t, double* o, double* ca) { return lc.call(int1e_nuc_sph, t, o, ca); });
   }
+  // multipoles about a common origin: dipole (int1e_r, 3 components) and second moment (int1e_rr: 9
+  // components xx xy xz yx yy yz zx zy zz, of which the 6 unique ones xx xy xz yy yz zz are kept, as
+  // gtoint returns them; the compaction copy is part of the libcint side's time)
+  const std::array<double, 3> org = {0.27, -0.61, 0.95};
+  for (int order : {1, 2}) {
+    const int nc = kernel::multipole_ncomp(order);
+    std::vector<Tup> mt = tuples;
+    for (Tup& t : mt) t.n *= nc;
+    LcCtx lc(env);
+    for (int d = 0; d < 3; ++d) lc.env_[PTR_COMMON_ORIG + d] = org[static_cast<std::size_t>(d)];
+    lc.make_opt(order == 1 ? int1e_r_optimizer : int1e_rr_optimizer);
+    std::vector<double> buf9;
+    c.run("1e", nm + (order == 1 ? "dipole" : "second moment"), mt,
+          [&](const Tup& t, double* o) {
+            kernel::multipole(sys.v[static_cast<std::size_t>(t.s[0])], sys.v[static_cast<std::size_t>(t.s[1])],
+                              org.data(), order, kSph, ws, o);
+          },
+          [&](const Tup& t, double* o, double* ca) {
+            if (order == 1 || o == nullptr) return lc.call(order == 1 ? int1e_r_sph : int1e_rr_sph, t, o, ca);
+            const std::size_t n1 = static_cast<std::size_t>(t.n / 6);
+            if (buf9.size() < 9 * n1) buf9.resize(9 * n1);
+            const long r = lc.call(int1e_rr_sph, t, buf9.data(), ca);
+            constexpr int keep[6] = {0, 1, 2, 4, 5, 8};
+            for (int k = 0; k < 6; ++k) std::memcpy(o + k * n1, buf9.data() + keep[k] * n1, n1 * sizeof(double));
+            return r;
+          });
+  }
 }
 
 void suite_2c(Ctx& c) {
@@ -259,10 +286,24 @@ void suite_3c(Ctx& c) {
     CINTIntegralFunction* f = cs.is3c1e ? int3c1e_sph : int3c2e_sph;
     const std::string nm = std::string(cs.mol) + "/" + cs.orb + "+jkfit " + (cs.is3c1e ? "<abP>" : "(ab|P)") + (cs.lower ? " a>=b" : "");
     auto V = [&](int i) -> const ShellView& { return sys.v[static_cast<std::size_t>(i)]; };
-    if (cs.is3c1e)
-      c.run("3c", nm, tuples, [&](const Tup& t, double* o) { kernel::overlap_3c(V(t.s[0]), V(t.s[1]), V(t.s[2]), kSph, ws, o); },
+    if (cs.is3c1e) {
+      // overlap pair data of (a,b) built inside the timed loop whenever the pair changes and reused for
+      // all auxiliary shells of that pair, as the drivers do
+      kernel::Workspace ws_pair;
+      int cur_a = -1, cur_b = -1;
+      kernel::OverlapPairData pd;
+      c.run("3c", nm, tuples,
+            [&](const Tup& t, double* o) {
+              if (t.s[0] != cur_a || t.s[1] != cur_b) {
+                ws_pair.release(kernel::Workspace::Mark{});
+                pd = kernel::make_overlap_pair_data(V(t.s[0]), V(t.s[1]), kSph, ws_pair);
+                cur_a = t.s[0];
+                cur_b = t.s[1];
+              }
+              kernel::overlap_3c(pd, V(t.s[2]), ws, o);
+            },
             [&](const Tup& t, double* o, double* ca) { return lc.call(f, t, o, ca); });
-    else {
+    } else {
       // auxiliary one-centre data built once (like libcint's optimizer); the (a,b) pair data is built
       // inside the timed loop whenever the pair changes (tuples are ordered pair-major) and reused
       // for all auxiliary shells of that pair, as the drivers do.
@@ -315,8 +356,17 @@ void suite_4c(Ctx& c) {
     LcCtx lc(env);
     lc.make_opt(int2e_optimizer);
     auto V = [&](int i) -> const ShellView& { return sys.v[static_cast<std::size_t>(i)]; };
+    // shell-pair data of every (i >= j) pair built once (the analogue of libcint's optimizer; the
+    // coulomb_4c driver does the same) and reused for all quartets
+    kernel::Workspace ws_pairs;
+    std::vector<kernel::ShellPairData> pd;
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j <= i; ++j) pd.push_back(kernel::make_shell_pair_data(V(i), V(j), kSph, ws_pairs));
+    auto P = [&](int i, int j) -> const kernel::ShellPairData& {
+      return pd[static_cast<std::size_t>(i * (i + 1) / 2 + j)];
+    };
     c.run("4c", std::string(cs.mol) + "/" + cs.label + " (ab|cd)", tuples,
-          [&](const Tup& t, double* o) { kernel::coulomb_4c(V(t.s[0]), V(t.s[1]), V(t.s[2]), V(t.s[3]), 0.0, kSph, ws, o); },
+          [&](const Tup& t, double* o) { kernel::coulomb_4c(P(t.s[0], t.s[1]), P(t.s[2], t.s[3]), 0.0, ws, o); },
           [&](const Tup& t, double* o, double* ca) { return lc.call(int2e_sph, t, o, ca); });
   }
 }
@@ -346,8 +396,19 @@ void suite_micro(Ctx& c) {
       lc.make_opt(int2e_optimizer);
       auto V = [&](int i) -> const ShellView& { return sys.v[static_cast<std::size_t>(i)]; };
       std::string nm = std::string("(") + L[l] + L[l] + "|" + L[l] + L[l] + ") K=" + std::to_string(K);
+      // pair data of the bra and ket pair of every tuple built once outside the timed loop (libcint's
+      // optimizer likewise precomputes its pair data for all shell pairs)
+      kernel::Workspace ws_pairs;
+      std::vector<kernel::ShellPairData> pd;
+      for (const Tup& t : tuples) {
+        pd.push_back(kernel::make_shell_pair_data(V(t.s[0]), V(t.s[1]), kSph, ws_pairs));
+        pd.push_back(kernel::make_shell_pair_data(V(t.s[2]), V(t.s[3]), kSph, ws_pairs));
+      }
       c.run("micro", nm, tuples,
-            [&](const Tup& t, double* o) { kernel::coulomb_4c(V(t.s[0]), V(t.s[1]), V(t.s[2]), V(t.s[3]), 0.0, kSph, ws, o); },
+            [&](const Tup& t, double* o) {
+              const std::size_t i = 2 * static_cast<std::size_t>(t.s[0]);  // tuple index t.s[0] = set index
+              kernel::coulomb_4c(pd[i], pd[i + 1], 0.0, ws, o);
+            },
             [&](const Tup& t, double* o, double* ca) { return lc.call(int2e_sph, t, o, ca); }, true, l >= 6 ? 1e-5 : 1e-8);
     }
     for (const auto& ls : l3) {

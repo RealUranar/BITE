@@ -133,6 +133,15 @@ struct ShellPairData {
   int nj = 0;                  ///< number of Hermite degree groups (sph: 1, cart: l/2 + 1); 0 for pairs
   const double* wj = nullptr;  ///< [nj][ncontr_a][nprim]: coef * (2a)^-l * a^j
 
+  // ---- general contractions (two-centre pairs with ncontr_a * ncontr_b > 1 only; else null) ------
+  // E factorises per primitive pair k: E[k][h][((ca*nfa + fa)*ncontr_b + cb)*nfb + fb]
+  //   = wc[k][ca*ncontr_b + cb] * Eu[k][h][fa*nfb + fb].
+  // The four-centre kernel uses the factors for large classes: its Hermite products then run over the
+  // nfa*nfb functions instead of all nrows contracted ones (ncontr_a*ncontr_b times fewer flops).
+  int nfp = 0;                 ///< row stride of Eu: nfa*nfb rounded up to a multiple of 4 (0 if absent)
+  const double* Eu = nullptr;  ///< [nprim][nherm][nfp], coefficient-free (padding rows zero)
+  const double* wc = nullptr;  ///< [nprim][ncontr_a*ncontr_b], coef_a * coef_b
+
   std::size_t row_dim() const noexcept { return static_cast<std::size_t>(nrows); }
 };
 

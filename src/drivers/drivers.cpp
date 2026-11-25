@@ -332,12 +332,32 @@ void canonicalise4(ThreadState& st, size_t di, size_t dj, size_t dk, size_t dl, 
         }
 }
 
+// Shell-pair data (kernel::ShellPairData) of every pair of `pairs`, built once before the quartet loop
+// and shared read-only by all threads afterwards. The build itself runs as parallel tasks; task t
+// builds pairs t, t + nchunk, ... into its own arena, so no workspace is shared between threads and
+// the data (hence every integral) does not depend on the thread count.
+struct PairTable {
+  std::vector<std::unique_ptr<Workspace>> arena;
+  std::vector<kernel::ShellPairData> d;
+  PairTable(const Shells& O, const std::vector<Pair>& pairs, int nthreads) : d(pairs.size()) {
+    const size_t np = pairs.size();
+    const size_t nchunk = std::min<size_t>(np, 64);
+    arena.resize(nchunk);
+    for (auto& a : arena) a = std::make_unique<Workspace>();
+    parallel_tasks(nchunk, nthreads, [&](size_t t, ThreadState&) {
+      for (size_t p = t; p < np; p += nchunk)
+        d[p] = kernel::make_shell_pair_data(O.v[pairs[p].i], O.v[pairs[p].j], O.ang, *arena[t]);
+    });
+  }
+};
+
 void run4(const Shells& O, double* out, double omega, const ExecOptions& opt) {
   const size_t n = O.nbf;
   require_out(out, n * n * n * n);
   if (n == 0) return;
   const std::vector<Pair> pairs = make_pairs(O, O, true);
   const size_t np = pairs.size();
+  const PairTable tab(O, pairs, opt.nthreads);
   std::vector<size_t> row_start(np + 1);
   for (size_t p = 0; p < np; ++p) row_start[p + 1] = row_start[p] + (np - p);
   const size_t ntasks = row_start[np];
@@ -352,7 +372,7 @@ void run4(const Shells& O, double* out, double omega, const ExecOptions& opt) {
     const ShellView& sd = O.v[ket.j];
     const size_t di = O.dim[bra.i], dj = O.dim[bra.j], dk = O.dim[ket.i], dl = O.dim[ket.j];
     st.blk.resize(di * dj * dk * dl);
-    kernel::coulomb_4c(sa, sb, sc, sd, omega, O.ang, st.ws, st.blk.data());
+    kernel::coulomb_4c(tab.d[p], tab.d[q], omega, st.ws, st.blk.data());
     const bool ij = bra.i == bra.j, kl = ket.i == ket.j, pq = p == q;
     if (ij || kl || pq) canonicalise4(st, di, dj, dk, dl, ij, kl, pq);
     const double* b = st.blk.data();
@@ -433,11 +453,75 @@ void coulomb_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptio
   run3_coulomb(O, X, out, opt);
 }
 
+namespace {
+
+// int a b c: overlap pair data of (a,b) built once per task and reused for all third shells of the
+// task (kernel::make_overlap_pair_data). Tasks = (pair, chunk of auxiliary shells) as in
+// run3_coulomb; every block comes from the same deterministic kernel call, so results do not depend
+// on the thread count. The kernel is symmetric in (a, b) up to rounding; diagonal pairs copy their
+// lower triangle so that the tensor is exactly symmetric in (mu, nu).
+void run3_overlap(const Shells& O, const Shells& X, double* out, const ExecOptions& opt) {
+  require_same_angular(O, X);
+  const size_t n = O.nbf, m = X.nbf;
+  require_out(out, n * n * m);
+  if (n == 0 || m == 0) return;
+  const std::vector<Pair> pairs = make_pairs(O, O, true);
+  const std::vector<unsigned> korder = order_by_cost(X);
+  const size_t nk = korder.size();
+  int nt = opt.nthreads;
+#if GTOINT_HAVE_OPENMP
+  if (nt <= 0) nt = omp_get_max_threads();
+#else
+  nt = 1;
+#endif
+  if (nt < 1) nt = 1;
+  size_t nchunk = 1;
+  if (nt > 1) {
+    const size_t want = 8 * static_cast<size_t>(nt);
+    nchunk = (want + pairs.size() - 1) / pairs.size();
+    nchunk = std::min(nchunk, std::max<size_t>(1, nk / 8));
+  }
+  const size_t chunk = (nk + nchunk - 1) / nchunk;
+  nchunk = (nk + chunk - 1) / chunk;
+  parallel_tasks(pairs.size() * nchunk, opt.nthreads, [&](size_t t, ThreadState& st) {
+    const Pair pr = pairs[t / nchunk];
+    const size_t c0 = (t % nchunk) * chunk, c1 = std::min(nk, c0 + chunk);
+    const ShellView& sa = O.v[pr.i];
+    const ShellView& sb = O.v[pr.j];
+    const size_t di = O.dim[pr.i], dj = O.dim[pr.j];
+    const bool diag = pr.i == pr.j;
+    Workspace::Scope scope(st.ws);
+    const kernel::OverlapPairData pd = kernel::make_overlap_pair_data(sa, sb, O.ang, st.ws);
+    for (size_t kk = c0; kk < c1; ++kk) {
+      const unsigned k = korder[kk];
+      const ShellView& sc = X.v[k];
+      const size_t dk = X.dim[k];
+      st.blk.resize(di * dj * dk);
+      double* b = st.blk.data();
+      kernel::overlap_3c(pd, sc, st.ws, b);
+      if (diag)
+        for (size_t x = 0; x < di; ++x)
+          for (size_t y = x + 1; y < dj; ++y)
+            for (size_t z = 0; z < dk; ++z) b[(x * dj + y) * dk + z] = b[(y * dj + x) * dk + z];
+      for (size_t x = 0; x < di; ++x)
+        for (size_t y = 0; y < dj; ++y) {
+          const double* src = b + (x * dj + y) * dk;
+          double* d1 = out + ((sa.offset + x) * n + sb.offset + y) * m + sc.offset;
+          for (size_t z = 0; z < dk; ++z) d1[z] = src[z];
+          if (!diag) {
+            double* d2 = out + ((sb.offset + y) * n + sa.offset + x) * m + sc.offset;
+            for (size_t z = 0; z < dk; ++z) d2[z] = src[z];
+          }
+        }
+    }
+  });
+}
+
+}  // namespace
+
 void overlap_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
   const Shells O(orb), X(aux);
-  run3(O, X, out, opt, [&](const ShellView& a, const ShellView& b, const ShellView& c, Workspace& ws, double* o) {
-    kernel::overlap_3c(a, b, c, O.ang, ws, o);
-  });
+  run3_overlap(O, X, out, opt);
 }
 
 void coulomb_4c(const Basis& orb, double* out, const ExecOptions& opt) {

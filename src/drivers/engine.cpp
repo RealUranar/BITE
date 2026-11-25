@@ -45,6 +45,24 @@ struct Engine::Impl {
     return pair;
   }
 
+  // ---- int a b c: overlap pair data of the last (a, b), same caching rule as pair_data ----------
+  kernel::Workspace ov_ws;
+  kernel::OverlapPairData ov_pair{};
+  bool ov_valid = false;
+  std::vector<double> ov_key;
+  const kernel::OverlapPairData& overlap_pair_data(const ShellView& a, const ShellView& b) {
+    key_tmp.clear();
+    append_key(key_tmp, a);
+    append_key(key_tmp, b);
+    if (ov_valid && key_tmp == ov_key) return ov_pair;
+    ov_valid = false;
+    ov_ws.release(kernel::Workspace::Mark{});
+    ov_pair = kernel::make_overlap_pair_data(a, b, ang, ov_ws);
+    ov_key.swap(key_tmp);
+    ov_valid = true;
+    return ov_pair;
+  }
+
   static void check(const ShellView& s, const char* name) {
     if (s.l < 0 || s.l > max_angular_momentum)
       throw std::invalid_argument(std::string("gtoint::Engine: shell ") + name + ": l = " + std::to_string(s.l) +
@@ -141,7 +159,13 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   Impl::check(c, "c");
   Impl::check(d, "d");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b) * impl_->d(c) * impl_->d(d));
-  kernel::coulomb_4c(a, b, c, d, omega, impl_->ang, impl_->ws, out.data());
+  // bra pair data cached across calls (the usual loop runs over ket pairs for a fixed bra pair; the
+  // cache is shared with the (ab|c) entry point), ket pair data built per call; same values as the
+  // ShellView kernel, which builds both pairs the same way
+  const kernel::ShellPairData& ab = impl_->pair_data(a, b);
+  kernel::Workspace::Scope scope(impl_->ws);
+  const kernel::ShellPairData cd = kernel::make_shell_pair_data(c, d, impl_->ang, impl_->ws);
+  kernel::coulomb_4c(ab, cd, omega, impl_->ws, out.data());
   return out;
 }
 
@@ -150,7 +174,9 @@ std::span<const double> Engine::overlap(const ShellView& a, const ShellView& b, 
   Impl::check(b, "b");
   Impl::check(c, "c");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b) * impl_->d(c));
-  kernel::overlap_3c(a, b, c, impl_->ang, impl_->ws, out.data());
+  // pair data reused while consecutive calls share (a, b); bit-identical to kernel::overlap_3c
+  const kernel::OverlapPairData& ab = impl_->overlap_pair_data(a, b);
+  kernel::overlap_3c(ab, c, impl_->ws, out.data());
   return out;
 }
 
