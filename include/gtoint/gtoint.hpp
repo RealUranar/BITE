@@ -9,6 +9,7 @@
 #include "gtoint/derivatives.hpp"
 #include "gtoint/density_fitting.hpp"
 #include "gtoint/fock.hpp"
+#include "gtoint/grid.hpp"
 
 namespace gtoint {
 

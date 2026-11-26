@@ -1,0 +1,55 @@
+// gtoint - basis-function values and derivatives on grid points (for numerical integration, DFT).
+//
+//   ao_values(basis, npts, points, deriv, out)            all basis functions
+//   ao_values(basis, shells, npts, points, deriv, out)    only the listed shells, compact columns
+//   ao_shell_radii(basis, threshold)                      cutoff radius per shell
+//
+// OUTPUT LAYOUT. out[comp][point][bf], row-major: ao_ncomp(deriv) * npts * nbf doubles, completely
+// overwritten. Every component is an (npts x nbf) row-major matrix. Components:
+//   deriv 0:  chi                                   (1)
+//   deriv 1:  chi | d/dx d/dy d/dz                  (4)
+//   deriv 2:  ... | dxx dxy dxz dyy dyz dzz         (10)
+// Derivatives are with respect to the grid point r (the electron coordinate), NOT the centre; the
+// centre derivative is the negative. The Laplacian is dxx + dyy + dzz.
+//
+// Basis functions, their order and normalisation are exactly those of the integral drivers
+// (gtoint/basis.hpp): chi_mu(r) such that overlap(basis)[mu][nu] = int chi_mu chi_nu d^3r.
+// With a shell list, column = running sum of nfunc over the list in list order (ao_nbf(basis, shells)
+// columns); inside a shell the order is the usual one (contraction slow, angular component fast).
+//
+// THREADS. The functions are serial and re-entrant: call them from your own parallel region, one
+// call per grid block. No shared mutable state; no allocation per call (one small thread_local
+// buffer grows once per thread).
+#pragma once
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+#include "gtoint/basis.hpp"
+
+namespace gtoint {
+
+/// Number of components written for derivative order deriv (0, 1, 2): 1, 4, 10.
+constexpr int ao_ncomp(int deriv) { return deriv == 0 ? 1 : deriv == 1 ? 4 : 10; }
+
+/// Number of basis functions of a shell list (the column count of the subset form).
+std::size_t ao_nbf(const Basis& basis, std::span<const std::size_t> shells);
+
+/// points: 3 * npts doubles (x y z per point, bohr). out: ao_ncomp(deriv) * npts * basis.nbf().
+/// Throws std::invalid_argument for deriv outside 0..2.
+void ao_values(const Basis& basis, std::size_t npts, const double* points, int deriv, double* out);
+
+/// Only the listed shells (indices into basis, any order, repeats allowed).
+/// out: ao_ncomp(deriv) * npts * ao_nbf(basis, shells). Throws std::out_of_range for a bad index.
+void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
+               int deriv, double* out);
+
+/// Radius R_i per shell such that |chi(r)| < threshold for every function of shell i at every point
+/// with |r - centre_i| > R_i (rigorous bound on the VALUE: r^l sum_p max_k |c_kp| exp(-a_p r^2) times
+/// the largest angular factor). Derivatives are not bounded by threshold: they decay with the same
+/// Gaussians but carry factors of a and r; use a threshold one or two orders tighter when
+/// derivatives are needed. A shell that is below threshold everywhere gets radius 0.
+std::vector<double> ao_shell_radii(const Basis& basis, double threshold);
+
+}  // namespace gtoint
