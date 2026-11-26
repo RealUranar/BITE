@@ -75,14 +75,17 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 - Final numbers (`bench/results/speed-4-{all,mt,deriv,contracted}.json`, idle machine):
   single thread vs libcint: 1e 0.13–0.89, (P|Q) 0.83–0.87, (ab|P) 0.43–0.62, ∫abP 0.62,
   (ab|cd) 0.43–0.56; 8 threads: (ab|P) dense 82 % efficiency, (ab|cd) dense 70 %, ∫abP 76 %
-  (ceiling on this CPU ≈ 78 %: all-core clock); 32 threads always faster than 8;
+  (all-core clock is lower than single-core; 8 independent jobs ran at about 78 % each, an
+  indication, not a ceiling); 32 threads always faster than 8;
   contracted 3c 2.0–2.4× faster than dense route, 4–6× faster than a libcint loop;
   J+K 0.66–0.85 of libcint (1.02 for benzene at 32 threads).
 - Still slower than libcint: micro K=1 (dd|f) 1.37 / (ff|g) 1.03; `int3c2e_ip1` K=1 (dd|f)
   1.72 / (ff|g) 1.97 (derivative pair-data set-up per call; drivers unaffected);
   (P|Q) decane single thread 1.18 in the mt suite (ms-scale).
 
-## Next (nothing running once the benchmark-doc agent has reported)
+## Next (plan steps 0–4 finished; nothing running; wait for Daniel)
+- Linux build in WSL: offered on 2026-11-26, Daniel answered "Not now". Do not start it unasked.
+  It would need a newer CMake, Ninja and clang inside WSL (downloads not yet approved).
 - Open ideas, none started: derivative pair-data set-up for single-block ip1 calls; `build_jk`
   8-thread efficiency (64–74 %, loss is in the chunk work, no simple fix found); batched ∫abP
   list; real Linux/macOS/ARM64 runs (Daniel: "at a later time").
