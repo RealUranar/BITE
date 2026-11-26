@@ -231,7 +231,7 @@ When you only need `gamma_P = sum D_{mu nu} (mu nu|P)`, `J = sum_P c_P (mu nu|P)
 matrices, do not build the tensor: these drivers never store it (memory `O(n^2 + naux)` per density). With the
 Coulomb metric the three-index contractions run as a J-engine: the density of a shell pair is folded into its
 Hermite expansion once, and every auxiliary shell then costs only its Hermite integrals and one contraction
-(no `(mu nu|P)` block is formed); about twice as fast as computing the tensor (see section 13). Layouts and
+(no `(mu nu|P)` block is formed); 2-3x faster than computing the packed tensor for `gamma` / `J(c)` (timings: benchmarks.md; design: section 13). Layouts and
 definitions: conventions sections 4 and 5.
 
 | function | result |

@@ -1,235 +1,223 @@
-# Benchmarks: gtoint kernels vs libcint
+# Benchmarks: gtoint vs libcint
 
-Run everything with `tools\run_bench.ps1 -Label <name> [-BuildDir ..] [-Quick] [-Suite 1e,2c,3c,4c,micro]`
-(builds `gtoint_bench`, runs it pinned to logical CPU 2, writes `bench/results/<name>.json`, prints the
-table against `baseline-prototype`). Compare two stored runs: `py -3.11 tools\compare_bench.py new.json old.json`.
+All numbers below come from `bench/results/speed-4-{all,mt,deriv,contracted}.json` (2026-11-26, final
+state). History columns come from `baseline-prototype.json` (first prototype), `speed-2.json` and
+`speed-3.json` (single-thread suites only). The tables were generated from the JSON files by script.
+**ratio = gtoint time / libcint time; below 1 means gtoint is faster.** All times are minima over repeats.
+
+## Reproduce
+    tools\run_bench.ps1 -Label <name> [-BuildDir ..] [-Suite <list>] [-Pin <cpu>] [-Quick] [-Filter <text>]
+
+The script builds `gtoint_bench` (it sets `GTOINT_BUILD_BENCH=ON` in the build directory's cache), runs it and
+writes `bench/results/<name>.json`. It prints a table with `tools\compare_bench.py`, against
+`baseline-prototype` unless `-Compare <label>` says otherwise; compare two stored runs with
+`py -3.11 tools\compare_bench.py new.json old.json`.
+- Suites: `1e`, `2c`, `3c`, `4c`, `micro` (single shell block), `batch` (SIMD helpers vs their scalar
+  versions, not tabulated); `-Suite all` runs these. `mt` (thread scaling of the
+  tensor drivers), `deriv` and `contracted` run only when named.
+- Pinning: the single-thread suites are pinned to logical CPU `-Pin` (default 2, a P-core). `mt`, `contracted` and the driver cases of `deriv` release the
+  pin and set the thread count with `num_threads` only (their JSON metadata still reads `cpu_pin: 2`, the
+  command-line value). Each speed-4 file is a single run.
 
 ## Method
-- Same shell tuples, same order, both sides spherical: gtoint calls `gtoint::kernel::*` with one warm
-  `Workspace`; libcint calls the `*_sph` function with its optimizer (`int1e_*_optimizer`,
-  `int2c2e_`, `int3c2e_`, `int3c1e_`, `int2e_optimizer`) and a preallocated cache (size from libcint's
-  own `out == NULL` query). Nuclear: libcint gets all nuclei as atoms (`int1e_nuc_sph`).
-- Timed loop = tuple loop + block sum into a checksum (identical code both sides). Once per case, on
-  the timed tuple set, sum, sum|x| and sum x^2 must agree to 1e-8 (micro classes with an i shell: 1e-5, libcint
-  loses digits there and prints "lrys_wheeler" warnings, muted); otherwise the case is aborted.
-- Each side is repeated, interleaved, until >= 5 reps and >= 0.3 s (stops earlier at 3 reps/2.5 s or
-  2 reps/10 s for very slow cases); MIN and median are stored; ratio = gtoint_min / libcint_min.
-  Micro cases cycle over 16 (3 for l>=6) random shell sets (seed 20240607, exps 0.08-60, centres in
-  a 4 bohr box) in one pass; reported time is per single shell tuple, K = primitives per shell.
-- Cases whose estimated pass exceeds 20 s (1 s with `--quick`) time a deterministic hash-subset of
-  the tuples and extrapolate (`sampled: true` in JSON, marked `*` in the table); none are sampled
-  in the baseline. Sets: 1e/2c all ordered pairs, 3c all (a,b) except TZVP a>=b, 4c unique 8-fold quartets.
-- Machine: i9-13900, P-core pinned, `win-clang-release` (RelWithDebInfo, x86-64-v3, -ffp-contract=off).
-  Run-to-run noise (two full runs): <= 1% for nearly all cases, up to ~20% on single micro cases
-  when other jobs load the machine. `GTOINT_BUILD_BENCH` is OFF by default; `run_bench.ps1` sets it in
-  the build dir's cache.
+- Same shell tuples, same order, both sides spherical. gtoint calls `gtoint::kernel::*` with one warm
+  `Workspace`; libcint calls the `*_sph` function with its optimizer (`CINTOpt`) and a preallocated cache.
+  Nuclear: libcint gets all nuclei as atoms. Every case is checked once (sum, sum |x|, sum x^2 agree to 1e-8;
+  1e-5 for micro classes with an i shell) before it is timed.
+- Each side is repeated, interleaved, until >= 5 repetitions and >= 0.3 s. Cases whose pass would exceed
+  20 s time a hash subset and extrapolate (`sampled`); none are sampled in the tables below.
+- Micro cases cycle over 16 (3 for l >= 6) random shell sets (seed 20240607, exponents 0.08-60, centres in
+  a 4 bohr box); time is per shell tuple, K = primitives per shell.
+- Multi-thread drivers (`gtoint/drivers.hpp`, default screening 1e-14) are compared with a PySCF-style libcint
+  OpenMP loop (`schedule(dynamic)`, per-thread cache and block buffer, `CINTOpt`, same permutational symmetry,
+  same output layout). Results are cross-checked element-wise before timing.
+- Machine: i9-13900 (8 P-cores with HT + 16 E-cores), idle; clang-cl 22.1.8, `win-clang-release`
+  (RelWithDebInfo, `x86-64-v3` = AVX2, `-ffp-contract=off`); libcint 6.1.3 with CINTOpt; OpenMP: Intel
+  runtime; 8 threads run on the P-cores, 32 threads on all cores.
 
-## Baseline (`baseline-prototype`, unoptimised prototype kernels)
-```
-2026-11-25T20:08:58  pin=2  x86-64-v3  RelWithDebInfo
-case                                                gtoint ms libcint ms   ratio
-1e: benzene/def2-TZVP overlap                            2.36     0.9556    2.47
-1e: benzene/def2-TZVP kinetic                           3.536      1.827    1.94
-1e: benzene/def2-TZVP nuclear                            16.8      56.59    0.30
-2c: benzene/def2-universal-jkfit (P|Q)                   19.1       4.09    4.67
-2c: water/cc-pv6z-rifit (P|Q)                           16.68      4.246    3.93
-3c: water/def2-svp+jkfit (ab|P)                         6.166      1.295    4.76
-3c: benzene/def2-svp+jkfit (ab|P)                       710.5      146.5    4.85
-3c: benzene/def2-tzvp+jkfit (ab|P) a>=b                  1106        215    5.14
-3c: benzene/def2-svp+jkfit <abP>                          433      112.4    3.85
-4c: water/def2-SVP (ab|cd)                              9.835      1.812    5.43
-4c: water/cc-pVTZ (ab|cd)                                2853      60.49   47.17
-4c: benzene/def2-SVP (ab|cd)                             4342        672    6.46
-micro: (ss|ss) K=1                                   0.000235  5.814e-05    4.04
-micro: (pp|pp) K=1                                   0.001632  0.0003541    4.61
-micro: (dd|dd) K=1                                    0.01895   0.003377    5.61
-micro: (ff|ff) K=1                                     0.1684    0.02942    5.72
-micro: (gg|gg) K=1                                      1.146     0.1803    6.36
-micro: (ii|ii) K=1                                      24.48      5.013    4.88
-micro: (ss|s) K=1                                   0.0001917  5.589e-05    3.43
-micro: (pp|d) K=1                                    0.001016  0.0002407    4.22
-micro: (dd|f) K=1                                    0.005501  0.0008139    6.76
-micro: (ff|g) K=1                                     0.02838   0.005453    5.20
-micro: (gg|i) K=1                                      0.1684    0.02994    5.62
-micro: (ss|ss) K=3                                   0.006577    0.00124    5.30
-micro: (pp|pp) K=3                                    0.07699    0.01657    4.65
-micro: (dd|dd) K=3                                      1.248     0.1901    6.57
-micro: (ff|ff) K=3                                       12.4      1.817    6.82
-micro: (gg|gg) K=3                                      87.76      12.03    7.29
-micro: (ii|ii) K=3                                       1860      218.3    8.52
-micro: (ss|s) K=3                                    0.002009  0.0004574    4.39
-micro: (pp|d) K=3                                     0.01278   0.004127    3.10
-micro: (dd|f) K=3                                     0.06329    0.01713    3.70
-micro: (ff|g) K=3                                      0.3015     0.1294    2.33
-micro: (gg|i) K=3                                       1.718     0.4471    3.84
-```
+## Single thread, per integral class
+Columns "prototype", "speed-2", "speed-3" are the ratio at those milestones; `-` = case not in that file.
 
-## Observations
-- The prototype is 2-7x slower than libcint almost everywhere (1e overlap 2.5x, kinetic 1.9x; 2c 4-5x; 3c 4-5x; 4c 5.5-6.5x).
-- Worst case by far: water/cc-pVTZ (ab|cd), 47x. cc-pVTZ is generally contracted (several functions per primitive set) and has f shells: general-contraction handling and high-l work dominate.
-- The ratio grows with contraction depth and angular momentum: micro K=1 (ss|ss) 4.0 -> (gg|gg) 6.4; K=3 (dd|dd) 6.6 -> (ii|ii) 8.5, i.e. cost per primitive quartet is the main gap.
-- 3c (ab|P) ratios are 4.8-5.1 and the overlap-type <abP> 3.9; triples with a high-l third shell are relatively better (micro (ff|g) K=3: 2.3).
-- Nuclear attraction is the one case where gtoint already wins: 0.30 (3.4x faster than libcint's int1e_nuc with 12 nuclei).
-- Priorities: general contraction (4c cc-pVTZ), primitive-pair/Hermite setup at K=3 and l>=3, then the ~5x base cost of 2c/3c/4c.
+| case | gtoint ms | libcint ms | ratio | prototype | speed-2 | speed-3 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1e: benzene/def2-TZVP overlap | 0.643 | 0.943 | 0.68 | 2.47 | 0.68 | 0.69 |
+| 1e: benzene/def2-TZVP kinetic | 0.797 | 1.87 | 0.43 | 1.93 | 0.43 | 0.43 |
+| 1e: benzene/def2-TZVP nuclear | 7.13 | 56.0 | 0.13 | 0.30 | 0.13 | 0.13 |
+| 1e: benzene/def2-TZVP dipole | 1.32 | 1.47 | 0.89 | - | 0.89 | 0.89 |
+| 1e: benzene/def2-TZVP second moment | 2.23 | 2.86 | 0.78 | - | 0.78 | 0.80 |
+| 2c: benzene/def2-universal-jkfit (P\|Q) | 3.60 | 4.12 | 0.87 | 4.65 | 0.88 | 0.86 |
+| 2c: water/cc-pv6z-rifit (P\|Q) | 3.56 | 4.27 | 0.83 | 3.94 | 0.85 | 0.83 |
+| 3c: water/def2-svp+jkfit (ab\|P) | 0.805 | 1.31 | 0.62 | 4.76 | 0.94 | 0.68 |
+| 3c: benzene/def2-svp+jkfit (ab\|P) | 63.0 | 146 | 0.43 | 4.87 | 0.76 | 0.45 |
+| 3c: benzene/def2-tzvp+jkfit (ab\|P) a>=b | 106 | 215 | 0.49 | 5.19 | 0.77 | 0.51 |
+| 3c: benzene/def2-svp+jkfit <abP> | 69.9 | 113 | 0.62 | 3.84 | 0.64 | 0.64 |
+| 4c: water/def2-SVP (ab\|cd) | 0.937 | 1.82 | 0.51 | 5.42 | 0.74 | 0.51 |
+| 4c: water/cc-pVTZ (ab\|cd) | 26.0 | 60.1 | 0.43 | 47.35 | 0.63 | 0.44 |
+| 4c: benzene/def2-SVP (ab\|cd) | 373 | 669 | 0.56 | 6.41 | 0.75 | 0.55 |
 
-## Drivers, multi-threaded (`-Suite mt`)
-`tools\run_bench.ps1 -BuildDir build\t-drv -Label drv-mt -Suite mt` (suite `mt` only runs when named; it
-releases the CPU pin and runs at normal priority). Wall time of the public drivers (`gtoint/drivers.hpp`,
-default screening: rigorous, 1e-14) vs a PySCF-style libcint OpenMP loop: parallel over shell pairs with
-`schedule(dynamic)`, one cache + block buffer per thread, `CINTOpt`, same permutational symmetry, results
-scattered into the same dense / packed layout. Output buffers are allocated and touched once outside the
-timing. `num_threads` only (no affinity control); on the i9-13900, 8 threads land on the P-cores, 32 = 8 P
-(+HT) + 16 E. Each case is cross-checked element-wise (|gt - lc| <= 1e-10 + 1e-8 |lc|; all pass).
-Best of two full runs x 3 repetitions; the machine was visibly loaded by other jobs (run-to-run noise
-up to ~20 % at 8 threads). Efficiency = t(1) / (N t(N)).
+## Micro: one shell block
+Time per shell tuple in microseconds; (xx|xx) are four-centre, (xx|x) three-centre classes.
+
+| class | K | gtoint us | libcint us | ratio | prototype | speed-2 | speed-3 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| (ss\|ss) | 1 | 0.0212 | 0.0583 | 0.36 | 3.97 | 0.36 | 0.36 |
+| (pp\|pp) | 1 | 0.302 | 0.351 | 0.86 | 4.58 | 1.37 | 0.87 |
+| (dd\|dd) | 1 | 2.68 | 3.36 | 0.80 | 5.56 | 0.95 | 0.79 |
+| (ff\|ff) | 1 | 20.8 | 29.5 | 0.70 | 5.72 | 0.75 | 0.71 |
+| (gg\|gg) | 1 | 113 | 180 | 0.63 | 6.35 | 0.64 | 0.62 |
+| (ii\|ii) | 1 | 1550 | 4710 | 0.33 | 4.80 | 0.32 | 0.31 |
+| (ss\|s) | 1 | 0.0251 | 0.0556 | 0.45 | 3.43 | 0.44 | 0.44 |
+| (pp\|d) | 1 | 0.189 | 0.245 | 0.77 | 4.24 | 1.36 | 0.77 |
+| (dd\|f) | 1 | 1.11 | 0.808 | 1.37 | 6.83 | 1.47 | 1.33 |
+| (ff\|g) | 1 | 5.57 | 5.40 | 1.03 | 5.26 | 1.05 | 1.03 |
+| (gg\|i) | 1 | 25.8 | 30.0 | 0.86 | 5.66 | 0.85 | 0.85 |
+| (ss\|ss) | 3 | 0.483 | 1.24 | 0.39 | 5.32 | 0.39 | 0.39 |
+| (pp\|pp) | 3 | 4.94 | 16.6 | 0.30 | 4.65 | 0.37 | 0.30 |
+| (dd\|dd) | 3 | 110 | 192 | 0.57 | 6.47 | 0.60 | 0.58 |
+| (ff\|ff) | 3 | 998 | 1810 | 0.55 | 6.81 | 0.55 | 0.55 |
+| (gg\|gg) | 3 | 5790 | 12000 | 0.48 | 7.28 | 0.48 | 0.48 |
+| (ii\|ii) | 3 | 98000 | 218000 | 0.45 | 8.53 | 0.45 | 0.46 |
+| (ss\|s) | 3 | 0.297 | 0.457 | 0.65 | 4.41 | 0.66 | 0.66 |
+| (pp\|d) | 3 | 2.16 | 4.16 | 0.52 | 3.10 | 0.63 | 0.51 |
+| (dd\|f) | 3 | 9.57 | 17.2 | 0.56 | 3.63 | 0.59 | 0.54 |
+| (ff\|g) | 3 | 51.7 | 129 | 0.40 | 2.34 | 0.40 | 0.40 |
+| (gg\|i) | 3 | 217 | 445 | 0.49 | 3.87 | 0.49 | 0.49 |
+
+## Thread scaling (suite `mt`)
+Wall time of the public tensor drivers; `eff` = t(1) / (N t(N)). Output buffers are allocated and touched
+outside the timing. Systems: benzene/def2-TZVP + jkfit (dense, 27.5 M integrals), decane/def2-SVP + jkfit
+(packed), benzene/def2-SVP (ab|cd) dense, decane/jkfit (P|Q).
 
 | case | thr | gtoint s | libcint s | ratio | eff gtoint | eff libcint |
 |---|---:|---:|---:|---:|---:|---:|
-| (ab\|P) benzene/def2-TZVP + jkfit, dense | 1 | 0.188 | 0.248 | 0.76 | 100 % | 100 % |
-| | 8 | 0.0267 | 0.0347 | 0.77 | 88 % | 89 % |
-| | 32 | 0.0203 | 0.0220 | 0.92 | 29 % (9.3x) | 35 % |
-| (ab\|P) decane/def2-SVP + jkfit, packed | 1 | 0.531 | 0.684 | 0.78 | 100 % | 100 % |
-| | 8 | 0.0787 | 0.147 | 0.54 | 84 % | 58 % |
-| | 32 | 0.0477 | 0.0625 | 0.76 | 35 % (11.1x) | 34 % |
-| (ab\|cd) benzene/def2-SVP, dense (1.35 GB) | 1 | 1.039 | 1.057 | 0.98 | 100 % | 100 % |
-| | 8 | 0.205 | 0.215 | 0.96 | 63 % | 62 % |
-| | 32 | 0.115 | 0.141 | 0.82 | 28 % (9.0x) | 23 % |
-| (P\|Q) decane/jkfit | 1 | 0.0126 | 0.0128 | 0.98 | 100 % | 100 % |
-| | 8 | 0.0022 | 0.0029 | 0.77 | 72 % | 55 % |
-| | 32 | 0.0024 | 0.0049 | 0.49 | 16 % | 8 % |
-| <abP> decane/def2-SVP + jkfit, packed | 1 | 0.308 | 0.491 | 0.63 | 100 % | 100 % |
-| | 8 | 0.0513 | 0.0887 | 0.58 | 75 % | 69 % |
-| | 32 | 0.0321 | 0.0481 | 0.67 | 30 % (9.6x) | 32 % |
+| (ab\|P) benzene/def2-TZVP+jkfit dense | 1 | 0.0972 | 0.245 | 0.40 | 100% | 100% |
+|  | 8 | 0.0148 | 0.0329 | 0.45 | 82% | 93% |
+|  | 32 | 0.00973 | 0.0198 | 0.49 | 31% | 39% |
+| (ab\|P) decane/def2-SVP+jkfit packed | 1 | 0.197 | 0.653 | 0.30 | 100% | 100% |
+|  | 8 | 0.0413 | 0.112 | 0.37 | 60% | 73% |
+|  | 32 | 0.0193 | 0.0461 | 0.42 | 32% | 44% |
+| (ab\|cd) benzene/def2-SVP dense | 1 | 0.522 | 1.02 | 0.51 | 100% | 100% |
+|  | 8 | 0.0925 | 0.197 | 0.47 | 70% | 65% |
+|  | 32 | 0.0556 | 0.135 | 0.41 | 29% | 24% |
+| (P\|Q) decane/jkfit | 1 | 0.0117 | 0.00988 | 1.18 | 100% | 100% |
+|  | 8 | 0.00224 | 0.00317 | 0.71 | 65% | 39% |
+|  | 32 | 0.000901 | 0.00430 | 0.21 | 41% | 7% |
+| <abP> decane/def2-SVP+jkfit packed | 1 | 0.262 | 0.484 | 0.54 | 100% | 100% |
+|  | 8 | 0.0432 | 0.0773 | 0.56 | 76% | 78% |
+|  | 32 | 0.0223 | 0.0365 | 0.61 | 37% | 41% |
 
-Observations
-- The drivers add no overhead over the kernels: the single-thread (ab|P) ratios (0.76-0.78) equal the
-  kernel ratios of the `3c` suite; screening (exact Schwarz only where the free envelope bound does not
-  already decide) and planning cost ~1-3 % at one thread.
-- (ab|cd) dense is bound by the 8-fold scatter into a 1.35 GB tensor (kernel time 0.52 s of 1.04 s at one
-  thread). Enumerating quartets in natural pair order and writing each symmetric copy as a contiguous
-  sub-block made the gtoint driver ~25 % faster at 32 threads than with cost-sorted tasks; both loops
-  scale only to ~5x at 8 threads because of memory traffic. The 80 % target at 8 threads is met for (ab|P)
-  but not for (ab|cd) dense.
-- 32 threads add 1.3-1.8x over 8 for the compute-bound cases (16 E-cores ~ half a P-core each, HT);
-  (P|Q) (2.4 ms) is too small to gain beyond 8 threads.
-- Decane: rigorous screening at 1e-14 skips ~19 % of the orbital shell pairs (6495/8001 significant) and
-  further triples; libcint's own primitive cutoff removes a similar set, so the advantage over libcint at
-  one thread is the kernel advantage, and the larger gap at 8 threads comes from better load balance.
-  <abP> (envelope bound, 6561/8001 pairs significant) likewise tracks its kernel ratio (0.63).
+- gtoint is faster at every thread count except (P|Q) at one thread (1.18, 11.7 ms vs 9.9 ms).
+- 8-thread efficiency is 60-82% for gtoint and 39-93% for libcint; the (ab|cd) dense case is limited by the
+  scatter into a large tensor (65-70% for both). 32 threads (8 P + HT + 16 E) give 1.5-2.5x over 8 threads
+  for gtoint. (P|Q) is 0.9-12 ms: too short for stable scaling figures.
 
-## Density-contracted drivers, multi-threaded (`-Suite contracted`)
-`tools\run_bench.ps1 -BuildDir build\t-df -Label df -Suite contracted -Pin 14` (runs only when named; pin
-released, normal priority). Wall time of `contract_3c_density` (gamma), `contract_3c_coefficients` (J(c)),
-`DensityFitter(aux).fit` (full RI fit: metric + Cholesky + gamma + solve) and `build_jk` (J+K), all with
-default screening (1e-14, Schwarz + density weighted), against
-- **dense**: the gtoint tensor driver (`coulomb_3c_packed` / `coulomb_4c`, default screening) + MKL
-  contraction (gemv; K by per-row gemv), MKL threads = nt; the buffer is allocated and touched outside the
-  timing. Not run for decane J+K (dense (ab|cd) = 31 GB).
-- **libcint**: OpenMP loop over `int3c2e_sph` / `int2e_sph` blocks (CINTOpt, per-thread cache), every
-  block contracted on the fly (no tensor); 4c: unique quartets, 8-fold symmetry, the same Schwarz +
-  density-weighted screening as `build_jk` (Q from libcint's own (ij|ij)), per-thread J/K accumulators.
-Densities: core-Hamiltonian closed-shell densities; J(c) uses the Coulomb fit of that density. Every
-alternative is cross-checked element-wise before timing (all pass: gamma/J <= 1e-11 abs, J+K <= 7e-13,
-fit coefficients <= 8e-7 abs = integral round-off times the metric condition ~1e9).
-Best of 3 repetitions; the machine was shared with two other build/benchmark jobs, so single runs scatter
-by up to 2x at 1 and 32 threads (values below: best over two full runs of the same build).
-decane/def2-SVP: nbf 250, naux 1146; benzene/def2-TZVP: nbf 222, naux 558; benzene/def2-SVP: nbf 114.
+## First derivatives (suite `deriv`)
+Single-thread blocks (pinned) and 8-thread drivers. libcint side: `ip` integrals with optimizer
+(libcint ip = -d/dA; gtoint negates inside the timed loop). `d/E` = derivative time / energy-integral time of
+the same library in the same run.
 
-| case | thr | gtoint s | dense s | libcint s |
-|---|---:|---:|---:|---:|
-| gamma decane/def2-SVP + jkfit | 1 | 0.285 | 0.290 | 0.670 |
-| | 8 | 0.043 | 0.049 | 0.098 |
-| | 32 | 0.040 | 0.041 | 0.064 |
-| J(c) decane/def2-SVP + jkfit | 1 | 0.255 | 0.253 | 0.659 |
-| | 8 | 0.061 | 0.062 | 0.140 |
-| | 32 | 0.047 | 0.045 | 0.069 |
-| RI fit decane/def2-SVP + jkfit | 1 | 0.280 | 0.292 | 0.762 |
-| | 8 | 0.075 | 0.073 | 0.167 |
-| | 32 | 0.057 | 0.057 | 0.084 |
-| gamma benzene/def2-TZVP + jkfit | 1 | 0.251 | 0.119 | 0.267 |
-| | 8 | 0.025 | 0.023 | 0.038 |
-| | 32 | 0.026 | 0.021 | 0.023 |
-| J(c) benzene/def2-TZVP + jkfit | 1 | 0.147 | 0.119 | 0.235 |
-| | 8 | 0.031 | 0.029 | 0.043 |
-| | 32 | 0.029 | 0.021 | 0.022 |
-| J+K benzene/def2-SVP | 1 | 0.587 | 1.23 | 0.816 |
-| | 8 | 0.114 | 0.276 | 0.159 |
-| | 32 | 0.079 | 0.175 | 0.076 |
-| J+K decane/def2-SVP | 1 | 7.21 | - | 8.80 |
-| | 8 | 1.55 | - | 1.79 |
-| | 32 | 0.86 | - | 0.83 |
+Kernels, all pairs of a molecule (benzene/def2-SVP, + jkfit; water/cc-pVTZ):
 
-Observations
-- The contracted three-index drivers cost the same as building the packed tensor with the (batched-kernel)
-  driver, without its memory (0.29 GB decane, 0.11 GB benzene TZVP; it grows as N^2 naux). The contraction
-  is done over whole batched-kernel lists (one axpy / dot per row), so it is not visible in the timings.
-  vs the libcint on-the-fly loop: 2.3-2.7x faster at 1 thread, 1.3-1.6x at 32 (decane); benzene/TZVP
-  (f functions) ~1x at 32 threads. The benzene/TZVP 1-thread gamma time scatters (0.25-0.32 s over runs
-  vs 0.12-0.16 s dense); at 8 threads both are equal.
-- No J-engine yet: the density / coefficients are not folded into the Hermite expansion of the pair, so
-  the cost is that of the integrals. That is the next lever (literature.md section 4).
-- The full RI fit is dominated by gamma; metric + Cholesky (1146 functions, MKL) + condition estimate +
-  solve add ~10-20 ms.
-- J+K: faster than libcint at 1 and 8 threads, on par at 32 (decane: 16.6 M of 20.5 M unique quartets
-  computed; kernel time 5.6 s of 7.2 s at one thread, the rest is the six-way contraction). The dense
-  route (1.35 GB tensor + gemv) is 2x slower and memory bound. Results are bit-identical for every thread
-  count (chunked, ordered fold), which costs one zero + one add of a 2 nbf^2 buffer per chunk (<= 512 chunks).
+| case | gtoint ms | libcint ms | ratio | gt d/E | lc d/E |
+|---|---:|---:|---:|---:|---:|
+| benzene/def2-SVP int1e_ipovlp | 0.338 | 0.561 | 0.60 | 1.7 | 1.7 |
+| benzene/def2-SVP int1e_ipkin | 0.883 | 1.37 | 0.64 | 3.8 | 1.9 |
+| benzene/def2-SVP int1e_ipnuc | 9.66 | 29.5 | 0.33 | 3.9 | 2.2 |
+| benzene/jkfit int2c2e_ip1 | 8.22 | 8.59 | 0.96 | 2.3 | 2.1 |
+| benzene/def2-SVP+jkfit int3c2e_ip1 | 199 | 319 | 0.62 | 1.8 | 2.2 |
+| benzene/def2-SVP+jkfit int3c2e_ip2 | 215 | 326 | 0.66 | 1.9 | 2.2 |
+| water/cc-pVTZ int2e_ip1 | 51.7 | 135 | 0.38 | 2.0 | 2.2 |
 
-## Derivatives (`-Suite deriv`)
+Micro classes, per tuple (E ratio = energy integral; ip1/ip2 = derivative on the orbital / auxiliary side;
+3c ip1 goes through the single-use ShellView entry, which builds the pair data per call):
 
-`tools\run_bench.ps1 -Suite deriv -Pin 10`: first-derivative shell blocks (single thread, pinned) and the
-derivative drivers / gradient helpers (8 threads, pin released) against libcint's `ip` integrals with
-optimizer (libcint ip = -d/dA; the gtoint side negates its block inside the timed loop). Every case is paired
-with its energy integral, so the derivative/energy cost ratio ("d/E") of both libraries comes from the same
-run. Systems: benzene/def2-SVP (+ def2-universal-jkfit), water/cc-pVTZ for (ab|cd), random micro classes
-(per tuple; 3c micro cases go through the single-use ShellView entry, which builds the pair data per call).
-Driver references are PySCF-style libcint OpenMP loops (int3c2e_ip1 over all ordered pairs, int3c2e_ip2 and
-energies over i >= j, int2e_ip1 over all (i, j) and k >= l); the RI-J reference contracts int3c2e_ip1 /
-int3c2e_ip2 blocks with D and c. Shared machine: expect +-20 % noise, the tables are single runs
-(`dfast-before`, `dfast`, 2026-11-25).
-
-| case | before gt ms | after gt ms | libcint ms | after gt/lc | gt d/E before -> after | lc d/E |
+| class | K | E ratio | ip1 ratio | ip2 ratio | gt d/E (ip1) | lc d/E (ip1) |
 |---|---:|---:|---:|---:|---:|---:|
-| int1e_ipovlp (all pairs) | 0.80 | 1.04* | 0.77 | 1.36 | 4.0 -> 3.9 | 1.7 |
-| int1e_ipkin | 0.99 | 1.21* | 1.85 | 0.65 | 3.7 -> 3.7 | 1.9 |
-| int1e_ipnuc (12 nuclei) | 10.1 | 21.4* | 73.0 | 0.29 | 4.0 -> 6.2* | 4.0 |
-| int2c2e_ip1 jkfit | 27.0 | 22.3* | 21.6 | 1.03 | 6.6 -> 2.6 | 2.2 |
-| int3c2e_ip1 SVP+jkfit | 407 | 220 | 320 | 0.69 | 3.4 -> 1.9 | 2.1 |
-| int3c2e_ip2 SVP+jkfit | 503 | 233 | 329 | 0.71 | 4.2 -> 2.1 | 2.2 |
-| int2e_ip1 water/cc-pVTZ | 112 | 52 | 137 | 0.38 | 2.5 -> 2.0 | 2.3 |
-| micro (ff\|ff) K=1 / K=3 ip1 | 0.179 / 4.07 | 0.051 / 1.90 | 0.076 / 4.98 | 0.67 / 0.38 | 7.3 / 3.9 -> 2.4 / 1.7 | 2.7 / 2.4 |
-| micro (ff\|g) K=1 ip1 / ip2 | 0.029 / 0.035 | 0.026 / 0.010 | 0.013 / 0.014 | 1.97 / 0.70 | 5.0 / 6.0 -> 4.5 / 1.6 | 2.5 |
-| drv coulomb_2c_deriv @8t | 4.0 | 3.3 | 2.6 | 1.26 | 3.7 -> 4.3* | 1.5 |
-| drv coulomb_3c_deriv_orb @8t | 75 | 42 | 78 | 0.54 | 9.4 -> 4.5 | 4.4 |
-| drv coulomb_3c_deriv_aux @8t | 51 | 34 | 45 | 0.75 | 6.4 -> 3.6 | 2.5 |
-| drv coulomb_3c_gradient (RI-J) @8t | 93 | 15 | 119 | 0.13 | 11.6 -> 1.6 | 6.6 |
-| drv coulomb_4c_deriv water/cc-pVTZ @8t | 97 | 53 | 139 | 0.38 | 6.9 -> 4.2 | 8.0 |
+| (pp\|pp) 2e | 1 | 0.93 | 0.95 | - | 2.3 | 2.3 |
+| (dd\|dd) 2e | 1 | 0.81 | 0.69 | - | 2.6 | 3.0 |
+| (ff\|ff) 2e | 1 | 0.77 | 0.67 | - | 2.4 | 2.8 |
+| (dd\|f) 3c2e | 1 | 1.20 | 1.72 | 0.74 | 4.3 | 3.0 |
+| (ff\|g) 3c2e | 1 | 1.08 | 1.97 | 0.69 | 4.5 | 2.5 |
+| (dp\|h) 3c2e | 1 | 0.39 | 0.43 | 0.25 | 3.2 | 2.9 |
+| (pp\|pp) 2e | 3 | 0.32 | 0.34 | - | 2.0 | 1.9 |
+| (dd\|dd) 2e | 3 | 0.56 | 0.39 | - | 1.8 | 2.5 |
+| (ff\|ff) 2e | 3 | 0.54 | 0.39 | - | 1.7 | 2.3 |
+| (dd\|f) 3c2e | 3 | 0.56 | 0.78 | 0.32 | 3.8 | 2.7 |
+| (ff\|g) 3c2e | 3 | 0.41 | 0.97 | 0.32 | 4.5 | 1.9 |
+| (dp\|h) 3c2e | 3 | 0.33 | 0.41 | 0.23 | 3.0 | 2.4 |
 
-\* unchanged code paths (one-electron, auxiliary-shell method); the differences are machine noise (libcint's
-own times moved by the same factor in that run).
+Drivers at 8 threads (the RI-J gradient row is compared with the energy `coulomb_3c` driver):
 
-What changed (see gtoint/derivatives.hpp "Method" and src/integrals/deriv_kernels.hpp):
-- Auxiliary centres ((ab|P) ip2, (P|Q)): the centre derivative of a solid-harmonic Hermite function is a
-  shift of the Hermite index -> one R evaluation of order L+1, a re-indexed gather and one product with the
-  ordinary (spherical) bra: (ab|P) ip2 2.2x faster, (P|Q) ip1 3x.
-- Orbital centres: a "derivative bra" (Hermite expansion of d/dA (ab), order la+lb+1, contraction and
-  cart->sph folded in, sparse cached recipe) is built once per pair and fed to the UNMODIFIED energy kernels
-  as pair data whose rows are [x][function pair]: one call gives all three directions, no l+-1 shells, no
-  cartesian intermediates. (ab|P) ip1 1.9x, (ab|cd) ip1 2.1x faster.
-- Translational invariance: (ab|P) B = -(A + C) (A via the derivative bra, C via the shift);
-  (ab|cd) all centres: (dA dB|cd) in one call + (ab|dC), D = -(A + B + C).
-- RI-J helper: density contracted with the derivative bra once per pair, coefficients contracted with the
-  auxiliary functions before the gather -> no block, no matrix product; Schwarz x density screening with
-  rigorous envelope bounds of the derivative factors: 6x faster, 1.6x the energy driver.
-- Nuclear-attraction gradient helpers (nuclear_gradient, nuclear_charge_deriv): same contracted Hermite
-  method (one R of order L+1 per primitive pair and charge) instead of per-charge auxiliary-shell blocks
-  (not in this suite).
-- Drivers: tasks from the energy drivers' planner (pair x auxiliary range), blocks collected in a row buffer
-  and written as contiguous runs; 4c scatter as contiguous sub-blocks with duplicate places skipped.
+| driver | gtoint ms | libcint ms | ratio | gt d/E | lc d/E |
+|---|---:|---:|---:|---:|---:|
+| benzene/def2-SVP overlap_deriv | 0.0887 | 0.256 | 0.35 | 1.5 | 4.5 |
+| benzene/def2-SVP kinetic_deriv | 0.161 | 0.390 | 0.41 | 3.4 | 3.3 |
+| benzene/def2-SVP nuclear_deriv | 0.928 | 4.79 | 0.19 | 4.6 | 4.4 |
+| benzene/jkfit coulomb_2c_deriv | 0.834 | 2.10 | 0.40 | 2.1 | 1.6 |
+| benzene/def2-SVP+jkfit coulomb_3c_deriv_orb | 28.5 | 51.5 | 0.55 | 5.9 | 4.0 |
+| benzene/def2-SVP+jkfit coulomb_3c_deriv_aux | 24.1 | 30.2 | 0.80 | 5.0 | 2.4 |
+| benzene/def2-SVP+jkfit coulomb_3c_gradient (RI-J) | 11.3 | 87.9 | 0.13 | 2.3 | 6.8 |
+| water/cc-pVTZ coulomb_4c_deriv | 44.3 | 91.0 | 0.49 | 5.2 | 7.0 |
 
-Targets: d/E <= 3.5 for the (ab|P) derivative drivers is met for deriv_aux (3.6, noise level) and the RI-J
-helper (1.6), not for deriv_orb (4.5: two centres, 3x the output volume of the energy tensor, the dense
-writes dominate at 8 threads); (ab|cd) 4.2 (<= 4.5). gtoint <= 1.0x libcint holds for all (ab|P), (ab|cd)
-and driver cases except int1e_ipovlp (1.36, 0.25 ms absolute; auxiliary-shell method), the (P|Q) driver
-(1.26, 3 ms) and the single-use ShellView micro (ab|P) ip1 classes with K=1 (1.7-2.0x: the derivative bra is
-built per call; with pair reuse, as in the drivers, ip1 is 0.69x).
+## Density-contracted drivers (suite `contracted`)
+`gamma` (`contract_3c_density`), `J(c)` (`contract_3c_coefficients`), full RI fit (`DensityFitter::fit`:
+metric, Cholesky, gamma, solve) and `build_jk` (J+K), default screening. **dense** = the tensor driver
+(`coulomb_3c_packed` / `coulomb_4c`) followed by an MKL contraction, buffer allocated outside the timing;
+**libcint** = OpenMP loop over `int3c2e_sph` / `int2e_sph` blocks contracted on the fly (J+K: unique
+quartets, same Schwarz and density screening). Not run: RI fit benzene/def2-TZVP (absent from the file) and
+J+K decane against dense (the (ab|cd) tensor would be 31 GB). Sizes: decane/def2-SVP nbf 250, naux 1146;
+benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
+
+| case | thr | gtoint s | dense s | libcint s | gt/dense | gt/libcint |
+|---|---:|---:|---:|---:|---:|---:|
+| gamma decane/def2-SVP+jkfit | 1 | 0.0995 | 0.204 | 0.641 | 0.49 | 0.16 |
+|  | 8 | 0.0154 | 0.0375 | 0.0959 | 0.41 | 0.16 |
+|  | 32 | 0.0101 | 0.0256 | 0.0459 | 0.40 | 0.22 |
+| J(c) decane/def2-SVP+jkfit | 1 | 0.102 | 0.207 | 0.633 | 0.49 | 0.16 |
+|  | 8 | 0.0167 | 0.0490 | 0.100 | 0.34 | 0.17 |
+|  | 32 | 0.00953 | 0.0257 | 0.0440 | 0.37 | 0.22 |
+| RI fit decane/def2-SVP+jkfit | 1 | 0.122 | 0.229 | 0.671 | 0.53 | 0.18 |
+|  | 8 | 0.0271 | 0.0479 | 0.111 | 0.57 | 0.24 |
+|  | 32 | 0.0224 | 0.0334 | 0.0572 | 0.67 | 0.39 |
+| gamma benzene/def2-TZVP+jkfit | 1 | 0.0545 | 0.100 | 0.228 | 0.54 | 0.24 |
+|  | 8 | 0.00624 | 0.0174 | 0.0323 | 0.36 | 0.19 |
+|  | 32 | 0.00480 | 0.0114 | 0.0182 | 0.42 | 0.26 |
+| J(c) benzene/def2-TZVP+jkfit | 1 | 0.0409 | 0.0968 | 0.224 | 0.42 | 0.18 |
+|  | 8 | 0.00639 | 0.0187 | 0.0309 | 0.34 | 0.21 |
+|  | 32 | 0.00382 | 0.0111 | 0.0172 | 0.34 | 0.22 |
+| J+K benzene/def2-SVP | 1 | 0.483 | 0.607 | 0.727 | 0.80 | 0.66 |
+|  | 8 | 0.0851 | 0.202 | 0.116 | 0.42 | 0.73 |
+|  | 32 | 0.0518 | 0.109 | 0.0507 | 0.47 | 1.02 |
+| J+K decane/def2-SVP | 1 | 5.74 | - | 7.41 | - | 0.78 |
+|  | 8 | 1.03 | - | 1.26 | - | 0.82 |
+|  | 32 | 0.683 | - | 0.804 | - | 0.85 |
+
+- The three-index drivers (J-engine: density folded into the Hermite expansion of each pair) are 2-3x faster
+  than building the packed tensor (gamma, J(c): gt/dense 0.34-0.54) and 3.8-6.3x faster than the libcint
+  loop (gt/libcint 0.16-0.26), without storing the tensor.
+- The full RI fit is 0.53-0.67 of the dense route and 0.18-0.39 of libcint (metric and Cholesky are shared work).
+- J+K: gtoint is faster than libcint at 1 and 8 threads (0.66-0.82) and on par at 32 (benzene 1.02, decane 0.85).
+
+## Where gtoint is still slower than libcint
+Every case with ratio > 1.0 in the speed-4 files (cases with 0.9-1.0: `int2c2e_ip1` 0.96, micro (pp|pp) K=1
+0.93/0.95):
+- Micro three-centre classes with K=1: (dd|f) 1.37 (1.1 us vs 0.81 us per tuple), (ff|g) 1.03.
+  Their derivatives: (dd|f) 3c energy 1.20, ip1 1.72; (ff|g) energy 1.08, ip1 1.97 (single-use ShellView entry;
+  ip2 is 0.69-0.74, and the drivers, which reuse pair data, are below 1). (ff|g) K=3 ip1 is 0.97.
+- (P|Q) decane/jkfit at 1 thread: 1.18 (0.71 at 8, 0.21 at 32 threads).
+- `overlap` driver, benzene/def2-SVP at 8 threads: 1.03 (58 us vs 56 us).
+- `build_jk` benzene/def2-SVP at 32 threads: 1.02 (51.8 ms vs 50.7 ms).
+- Not slower in time but weaker relative to libcint's own derivative overhead (d/E above libcint's): `ipkin`
+  3.8 vs 1.9, `ipnuc` 3.9 vs 2.2, `coulomb_3c_deriv_orb` 5.9 vs 4.0, `coulomb_3c_deriv_aux` 5.0 vs 2.4.
+
+## Measurement caveats
+- 8-thread efficiency on this hybrid CPU is limited by the all-core clock being lower than the single-core
+  clock: one measurement with 8 independent single-thread jobs gave about 78% of single-thread speed per
+  job. This is an indication, not a hard ceiling: dense (ab|P) repeatedly measured 82-84% for gtoint and
+  87-93% for the libcint loop.
+- The multi-thread suites (`mt`, `contracted`, deriv drivers) are unpinned; single runs vary by 10-30%. Ratios
+  within ~0.1 of each other at 8 and 32 threads are not distinguishable.
+- (P|Q) cases take milliseconds or less (3.6 ms single thread, 0.9-2.2 ms at 8-32 threads) and are
+  dominated by timer, scheduling and cache state; `int1e` and drivers on benzene/def2-SVP at 8 threads take
+  0.05-0.9 ms.
+- The same micro class timed in two suites differs by the noise level ((dd|f) K=1: 1.37 in `all`, 1.20 in `deriv`).

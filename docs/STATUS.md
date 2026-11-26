@@ -64,14 +64,28 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   `ref.test_contracted_fit` tolerance = condition × u; stress class `lmax`.
 - Clean benchmark of that state: `bench/results/fix-2-{all,mt,deriv,contracted}.json`.
 
-## Next
-- Speed pass 3 (opus, one agent at a time so timings are clean):
-  X) J-engine for contracted 3c (Hermite density), batched ∫abP list;
-  Y) dense 4c fill (62 % efficiency at 8 threads), screening in 3c/4c derivative drivers,
-     (dd|f)/(ff|g) K=1 overhead, ipovlp derivative path; add `buffer_bytes` to the C
-     `gtoint_exec_options` (missing).
-- Final clean benchmark run of all suites (`all`, `mt`, `deriv`, `contracted`) on an idle machine,
-  refresh `docs/benchmarks.md`; regenerate/check golden data; final report to Daniel.
+## Speed pass 3 (commits c745dc1 driver scaling, 8632ad7 J-engine; tag `speed-4`;
+## default 57/57, shared 58/58, OpenMP-off/BLAS-none 57/57, run by the coordinator)
+- Driver scaling: refitted task cost model, per-thread workspaces/arenas kept between calls
+  (`gtoint::release_memory()` frees them), dense (ab|cd) via packed buffer + streaming stores,
+  overlap derivative as one Gauss–Hermite pass, screening in 3c/4c derivative drivers,
+  `buffer_bytes` in the C options.
+- J-engine (Hermite density / Hermite potential per shell pair) for `contract_3c_density`,
+  `contract_3c_coefficients`, `DensityFitter`, `coulomb_matrix_ri`.
+- Final numbers (`bench/results/speed-4-{all,mt,deriv,contracted}.json`, idle machine):
+  single thread vs libcint: 1e 0.13–0.89, (P|Q) 0.83–0.87, (ab|P) 0.43–0.62, ∫abP 0.62,
+  (ab|cd) 0.43–0.56; 8 threads: (ab|P) dense 82 % efficiency, (ab|cd) dense 70 %, ∫abP 76 %
+  (ceiling on this CPU ≈ 78 %: all-core clock); 32 threads always faster than 8;
+  contracted 3c 2.0–2.4× faster than dense route, 4–6× faster than a libcint loop;
+  J+K 0.66–0.85 of libcint (1.02 for benzene at 32 threads).
+- Still slower than libcint: micro K=1 (dd|f) 1.37 / (ff|g) 1.03; `int3c2e_ip1` K=1 (dd|f)
+  1.72 / (ff|g) 1.97 (derivative pair-data set-up per call; drivers unaffected);
+  (P|Q) decane single thread 1.18 in the mt suite (ms-scale).
+
+## Next (nothing running once the benchmark-doc agent has reported)
+- Open ideas, none started: derivative pair-data set-up for single-block ip1 calls; `build_jk`
+  8-thread efficiency (64–74 %, loss is in the chunk work, no simple fix found); batched ∫abP
+  list; real Linux/macOS/ARM64 runs (Daniel: "at a later time").
 - Debatable C++ API items left as is (decide only if Daniel asks): `int natom`/atom indices vs
   `size_t`, Engine `overlap(a,b,c)` vs driver `overlap_3c`, `fit_density` argument order,
   `ShellPair` as `uint32_t`, no `[[nodiscard]]`.
@@ -84,11 +98,13 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 - Nuclear = −Σ q_C/|r−R_C|; omega: 0 → 1/r, >0 → erf, <0 → erfc (libcint sign).
 
 ## Technical follow-ups (for the fix round)
-- (10,10|10,10) 4c block (L=40) untested (150 MB block) — part of the running numerics pass.
+- One l=10 block per class agrees with the oracle (4e-13); the full (10,10|10,10) 4c block
+  (L=40, 150 MB) was not run (oracle too slow).
+- erfc with omega² ≫ exponents at high L: the MD contraction itself cancels (documented in
+  `docs/verification.md`).
 - SIMD code tested at widths 4/2/1 on x86 only; ARM64 passes a syntax-only check, never run.
 - Linux: only a direct g++ 11 build in WSL (cmake there is 3.22, too old for the presets);
   libcint reference tests never run off Windows; macOS, OpenBLAS, Accelerate untested.
-- `docs/benchmarks.md` still shows only the prototype baseline table — refresh at the end.
 
 ## Open issues for Daniel
 - FYI (no action needed for gtoint): NoSpherA2 uses libcint `int3c1e_sph`; its accuracy degrades

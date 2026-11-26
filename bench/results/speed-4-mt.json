@@ -1,0 +1,33 @@
+{
+  "metadata": {
+    "date": "2026-11-26T05:45:20",
+    "compiler": "clang 22.1.8  (clang-cl, _MSC_VER=1942)",
+    "arch_option": "x86-64-v3",
+    "build_type": "RelWithDebInfo",
+    "cpu": "13th Gen Intel(R) Core(TM) i9-13900",
+    "cpu_pin": 2,
+    "cpu_pin_ok": true,
+    "quick": false,
+    "suites": "mt",
+    "libcint": "with optimizer, preallocated cache, *_sph",
+    "timing": "min and median of repeated passes (>= 5 reps and >= 0.30 s per side)",
+    "failed_cases": []
+  },
+  "cases": [
+    {"suite": "mt", "name": "(ab|P) benzene/def2-TZVP+jkfit dense @1t", "n_tuples": 1, "n_integrals": 27500472, "gtoint_s_min": 9.718379984e-02, "gtoint_s_median": 9.718379984e-02, "libcint_s_min": 2.451575999e-01, "libcint_s_median": 2.451575999e-01, "ratio": 0.396414, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|P) benzene/def2-TZVP+jkfit dense @8t", "n_tuples": 1, "n_integrals": 27500472, "gtoint_s_min": 1.477319980e-02, "gtoint_s_median": 1.477319980e-02, "libcint_s_min": 3.293440025e-02, "libcint_s_median": 3.293440025e-02, "ratio": 0.448564, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|P) benzene/def2-TZVP+jkfit dense @32t", "n_tuples": 1, "n_integrals": 27500472, "gtoint_s_min": 9.730100166e-03, "gtoint_s_median": 9.730100166e-03, "libcint_s_min": 1.980210003e-02, "libcint_s_median": 1.980210003e-02, "ratio": 0.491367, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|P) decane/def2-SVP+jkfit packed @1t", "n_tuples": 1, "n_integrals": 35955750, "gtoint_s_min": 1.968887998e-01, "gtoint_s_median": 1.968887998e-01, "libcint_s_min": 6.533876997e-01, "libcint_s_median": 6.533876997e-01, "ratio": 0.301335, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|P) decane/def2-SVP+jkfit packed @8t", "n_tuples": 1, "n_integrals": 35955750, "gtoint_s_min": 4.133359995e-02, "gtoint_s_median": 4.133359995e-02, "libcint_s_min": 1.117529003e-01, "libcint_s_median": 1.117529003e-01, "ratio": 0.369866, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|P) decane/def2-SVP+jkfit packed @32t", "n_tuples": 1, "n_integrals": 35955750, "gtoint_s_min": 1.933899987e-02, "gtoint_s_median": 1.933899987e-02, "libcint_s_min": 4.606280010e-02, "libcint_s_median": 4.606280010e-02, "ratio": 0.419840, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|cd) benzene/def2-SVP dense @1t", "n_tuples": 1, "n_integrals": 168896016, "gtoint_s_min": 5.215710001e-01, "gtoint_s_median": 5.215710001e-01, "libcint_s_min": 1.019742200e+00, "libcint_s_median": 1.019742200e+00, "ratio": 0.511473, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|cd) benzene/def2-SVP dense @8t", "n_tuples": 1, "n_integrals": 168896016, "gtoint_s_min": 9.253640007e-02, "gtoint_s_median": 9.253640007e-02, "libcint_s_min": 1.965553998e-01, "libcint_s_median": 1.965553998e-01, "ratio": 0.470790, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(ab|cd) benzene/def2-SVP dense @32t", "n_tuples": 1, "n_integrals": 168896016, "gtoint_s_min": 5.557919992e-02, "gtoint_s_median": 5.557919992e-02, "libcint_s_min": 1.353544001e-01, "libcint_s_median": 1.353544001e-01, "ratio": 0.410620, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(P|Q) decane/jkfit @1t", "n_tuples": 1, "n_integrals": 1313316, "gtoint_s_min": 1.168740029e-02, "gtoint_s_median": 1.168740029e-02, "libcint_s_min": 9.883599821e-03, "libcint_s_median": 9.883599821e-03, "ratio": 1.182504, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(P|Q) decane/jkfit @8t", "n_tuples": 1, "n_integrals": 1313316, "gtoint_s_min": 2.237999812e-03, "gtoint_s_median": 2.237999812e-03, "libcint_s_min": 3.171000164e-03, "libcint_s_median": 3.171000164e-03, "ratio": 0.705771, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "(P|Q) decane/jkfit @32t", "n_tuples": 1, "n_integrals": 1313316, "gtoint_s_min": 9.007002227e-04, "gtoint_s_median": 9.007002227e-04, "libcint_s_min": 4.297500011e-03, "libcint_s_median": 4.297500011e-03, "ratio": 0.209587, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "<abP> decane/def2-SVP+jkfit packed @1t", "n_tuples": 1, "n_integrals": 35955750, "gtoint_s_min": 2.621348999e-01, "gtoint_s_median": 2.621348999e-01, "libcint_s_min": 4.841473997e-01, "libcint_s_median": 4.841473997e-01, "ratio": 0.541436, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "<abP> decane/def2-SVP+jkfit packed @8t", "n_tuples": 1, "n_integrals": 35955750, "gtoint_s_min": 4.324260028e-02, "gtoint_s_median": 4.324260028e-02, "libcint_s_min": 7.733380003e-02, "libcint_s_median": 7.733380003e-02, "ratio": 0.559168, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false},
+    {"suite": "mt", "name": "<abP> decane/def2-SVP+jkfit packed @32t", "n_tuples": 1, "n_integrals": 35955750, "gtoint_s_min": 2.225159993e-02, "gtoint_s_median": 2.225159993e-02, "libcint_s_min": 3.649089998e-02, "libcint_s_median": 3.649089998e-02, "ratio": 0.609785, "sampled": false, "n_timed_tuples": 1, "sample_fraction": 1, "per_tuple": false}
+  ]
+}

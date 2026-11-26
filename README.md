@@ -73,6 +73,21 @@ int main(void) {
 }
 ```
 
+## Performance
+Against libcint 6.1.3 (CINTOpt, spherical) on an i9-13900, clang-cl 22, AVX2; ratio = gtoint time / libcint time
+(below 1 = gtoint faster), from `bench/results/speed-4-*.json`:
+
+| single thread | ratio | 8 threads (drivers) | ratio |
+|---|---:|---|---:|
+| overlap / kinetic / nuclear (benzene TZVP) | 0.68 / 0.43 / 0.13 | (ab\|P) benzene TZVP, decane SVP | 0.45 / 0.37 |
+| (P\|Q) | 0.83-0.87 | (ab\|cd) benzene SVP, dense | 0.47 |
+| (ab\|P), <abP> | 0.43-0.62 | gamma / J(c), J-engine, decane | 0.16 / 0.17 (vs libcint loop) |
+| (ab\|cd) water TZVP, benzene SVP | 0.43, 0.56 | `build_jk` benzene SVP, decane | 0.73, 0.82 |
+
+The density-contracted three-index drivers use a J-engine (density folded into the pair's Hermite expansion), cost
+0.34-0.54 of the dense-tensor route (8 threads: 0.34-0.41) and never store the tensor. Slower than libcint: micro (dd|f) K=1 (1.37),
+single-use first-derivative (ff|g) K=1 (1.97). Details, history and caveats: [docs/benchmarks.md](docs/benchmarks.md).
+
 ## Documentation
 - [docs/guide.md](docs/guide.md): building, basis sets, the three levels of API (tensors, shell blocks, density-contracted),
   screening, threading, derivatives, error handling, memory, how it works.
