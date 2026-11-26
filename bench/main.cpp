@@ -1,9 +1,10 @@
 // gtoint_bench: gtoint shell-block kernels vs libcint (with optimizer), same tuples, spherical.
-//   gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv[,..]> --json <file> [--pin <cpu>] [--quick]
+//   gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv|scf[,..]> --json <file> [--pin <cpu>] [--quick]
 //                [--filter <substring>] [--min-time <s>] [--sample-limit <s>]
 // "all" = every single-thread kernel suite; "deriv" (derivative blocks pinned + derivative drivers at 8
 // threads vs libcint ip integrals) runs only when named explicitly; "mt" (multi-threaded whole-tensor drivers vs a libcint
-// OpenMP loop, 1/8/32 threads, never pinned) runs only when named explicitly.
+// OpenMP loop, 1/8/32 threads, never pinned) runs only when named explicitly; so does "scf" (ao_values pinned
+// against a scalar reference copy, then SCF drivers at 1/8 threads with the pin released).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,6 +31,10 @@
 #include "drivers/linalg.hpp"     // suite "contracted"
 #include "gtoint/density_fitting.hpp"
 #include "gtoint/fock.hpp"
+#include "gtoint/grid.hpp"             // suite "scf"
+#include "gtoint/point_potential.hpp"  // suite "scf"
+#include "gtoint/relativistic.hpp"    // suite "scf"
+#include "math/cart2sph.hpp"          // suite "scf" (scalar ao_values reference)
 #include "gtoint/basis_io.hpp"
 #include "gtoint/config.hpp"
 #include "gtoint/derivatives.hpp"
@@ -1643,6 +1648,9 @@ void suite_deriv(Ctx& c) {
 // suite "contracted": density-contracted drivers (runs only when named; multi-threaded, never pinned)
 #include "suite_contracted.hpp"
 
+// suite "scf": ao_values (pinned, vs scalar reference) + SCF drivers at 1/8 threads (runs only when named)
+#include "suite_scf.hpp"
+
 // ---------------------------------------------------------------------------------------------
 // platform / output
 // ---------------------------------------------------------------------------------------------
@@ -1770,7 +1778,7 @@ int main(int argc, char** argv) {
     else if (a == "--sample-limit") c.opt.sample_limit = std::atof(next().c_str());
     else {
       std::fprintf(stderr,
-                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv[,..]> --json <file> [--pin <cpu>] [--quick] "
+                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv|scf[,..]> --json <file> [--pin <cpu>] [--quick] "
                    "[--filter s] [--min-time s] [--sample-limit s]\n");
       return 2;
     }
@@ -1798,6 +1806,7 @@ int main(int argc, char** argv) {
     if (want("4c")) suite_4c(c);
     if (want("micro")) suite_micro(c);
     if (want("batch")) suite_batch(c);
+    if (want_explicit("scf")) suite_scf(c);  // releases the pin for its threaded part
     if (want_explicit("deriv")) suite_deriv(c);  // releases the pin for its driver part
     if (want_explicit("mt")) {  // multi-threaded: never pinned, normal priority
 #ifdef _WIN32

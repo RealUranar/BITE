@@ -135,6 +135,32 @@ TEST_CASE("ao_values: finite differences, subsets, deriv levels") {
   }
 }
 
+TEST_CASE("ao_values: a point's values do not depend on the block it is evaluated in") {
+  // the routine is vectorised over points (tail batches padded): every point alone, and every block size,
+  // must give bit-identical rows
+  std::mt19937_64 rng(99);
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = random_basis(rng, {{0, 4, 2}, {1, 3, 1}, {3, 2, 2}, {5, 1, 1}}, ang);
+    const std::size_t n = b.nbf(), np = 11;
+    std::uniform_real_distribution<double> u(-3.0, 3.0);
+    std::vector<double> pts(3 * np);
+    for (double& x : pts) x = u(rng);
+    std::vector<double> all(10 * np * n);
+    ao_values(b, np, pts.data(), 2, all.data());
+    bool same = true;
+    for (std::size_t first = 0; first < np; ++first)
+      for (std::size_t cnt = 1; first + cnt <= np; cnt += 2) {
+        std::vector<double> part(10 * cnt * n);
+        ao_values(b, cnt, pts.data() + 3 * first, 2, part.data());
+        for (int c = 0; c < 10; ++c)
+          for (std::size_t g = 0; g < cnt; ++g)
+            for (std::size_t i = 0; i < n; ++i)
+              same = same && part[(c * cnt + g) * n + i] == all[(c * np + first + g) * n + i];
+      }
+    CHECK(same);
+  }
+}
+
 TEST_CASE("ao_shell_radii: values are below the threshold outside the radius") {
   std::mt19937_64 rng(7);
   std::normal_distribution<double> n01(0.0, 1.0);

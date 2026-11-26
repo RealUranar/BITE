@@ -7,52 +7,93 @@
 //   d_xx chi = S_xx R0 + 2 S_x x R1 + S (R1 + x^2 R2)
 // The polynomial and its derivatives are transformed to spherical once per point and shell; the
 // contractions then only differ in R0, R1, R2.
-// shortcut: scalar code, one exp per primitive and point; vectorise over points if a profile of a
-// DFT run shows this routine.
+//
+// Vectorised over points: batches of simd::width points in the outer loop (the output rows of a batch are
+// written front to back), shells inner, exp by the vector exp of simd_exp.hpp. Every output element is the
+// same sequence of operations as the scalar formulas above (no contraction, same association), so results
+// differ from a scalar evaluation only through exp (<= 2 ulp), and component c does not depend on the
+// derivative order requested. A tail batch repeats the last point in its unused lanes (computed, not
+// stored). Measured neutral and therefore not kept (2026-11-26, busy machine, ratio to the scalar code):
+// skipping primitives whose exponential underflows in every lane; 4 x 4 register transposes for the stores.
+// shortcut: cart->sph is the generic sparse-table loop per component (the largest share of the scalar
+// code at deriv 2); hard-coded transforms for small l might gain further; profile again before trying.
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 #include "gtoint/grid.hpp"
+#include "integrals/simd_exp.hpp"
 #include "math/cart2sph.hpp"
+#include "math/simd.hpp"
 
 namespace gtoint {
 namespace {
 
+using simd::vd;
+constexpr int W = simd::width;
 constexpr int kMaxCart = ncart(max_angular_momentum);
+constexpr int kMaxSph = 2 * max_angular_momentum + 1;
 
+/// Stores lanes 0..nv-1 of v[0..n) to the rows dst + lane * stride (n consecutive doubles per row).
+inline void store_rows(const vd* v, int n, int nv, double* dst, std::size_t stride) {
+  for (int l = 0; l < nv; ++l) {
+    double* d = dst + static_cast<std::size_t>(l) * stride;
+    for (int m = 0; m < n; ++m) d[m] = simd::lane(v[m], l);
+  }
+}
+
+template <int D>
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
-          const double* pts, int deriv, double* out) {
-  if (deriv < 0 || deriv > 2) throw std::invalid_argument("gtoint::ao_values: deriv must be 0, 1 or 2");
-  const int nc = ao_ncomp(deriv);
+          const double* pts, double* out) {
+  constexpr int nc = ao_ncomp(D);
   const bool sph = basis.angular() == Angular::Spherical;
   const std::size_t plane = npts * nbf_out;
-  thread_local std::vector<double> radial;  // R0, R1, R2 per contraction
+  thread_local std::vector<vd> radial;  // R0, R1, R2 per contraction
   radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
-  double cart[10][kMaxCart], sbuf[10][2 * max_angular_momentum + 1];
-  double px[max_angular_momentum + 1], py[max_angular_momentum + 1], pz[max_angular_momentum + 1];
-  px[0] = py[0] = pz[0] = 1.0;
+  vd cart[nc][kMaxCart], sbuf[nc][kMaxSph], o[nc][kMaxCart];
+  vd px[max_angular_momentum + 1], py[max_angular_momentum + 1], pz[max_angular_momentum + 1];
+  px[0] = py[0] = pz[0] = simd::set1(1.0);
+  const vd zero = simd::set1(0.0);
 
-  for (std::size_t g = 0; g < npts; ++g) {
-    double* row = out + g * nbf_out;
+  for (std::size_t g0 = 0; g0 < npts; g0 += W) {
+    const int nv = static_cast<int>(std::min<std::size_t>(W, npts - g0));
+    vd X, Y, Z;
+    {
+      alignas(64) double bx[W], by[W], bz[W];
+      for (int l = 0; l < W; ++l) {
+        const double* p = pts + 3 * (g0 + static_cast<std::size_t>(std::min(l, nv - 1)));
+        bx[l] = p[0];
+        by[l] = p[1];
+        bz[l] = p[2];
+      }
+      X = simd::load(bx);
+      Y = simd::load(by);
+      Z = simd::load(bz);
+    }
+    double* rows = out + g0 * nbf_out;
     std::size_t col = 0;
     for (std::size_t s = 0; s < nsh; ++s) {
       const ShellView sh = basis.shell(shells ? shells[s] : s);
       const int l = sh.l, nf = sh.nfunc_per_contr;
-      const double x = pts[3 * g] - sh.center[0], y = pts[3 * g + 1] - sh.center[1], z = pts[3 * g + 2] - sh.center[2];
-      const double r2 = x * x + y * y + z * z;
+      const vd x = X - simd::set1(sh.center[0]), y = Y - simd::set1(sh.center[1]), z = Z - simd::set1(sh.center[2]);
+      const vd r2 = x * x + y * y + z * z;
 
       // radial sums
-      double* R = radial.data();
-      std::fill(R, R + 3 * sh.ncontr, 0.0);
+      vd* R = radial.data();
+      std::fill(R, R + 3 * sh.ncontr, zero);
       for (int p = 0; p < sh.nprim; ++p) {
-        const double a = sh.exps[p], e = std::exp(-a * r2);
-        const double e1 = -2.0 * a * e, e2 = 4.0 * a * a * e;
-        for (int k = 0; k < sh.ncontr; ++k) {
-          const double c = sh.coefs[k * sh.nprim + p];
-          R[3 * k] += c * e;
-          R[3 * k + 1] += c * e1;
-          R[3 * k + 2] += c * e2;
+        const double a = sh.exps[p];
+        const vd e = kernel::exp_neg(simd::set1(a) * r2);
+        if constexpr (D == 0) {
+          for (int k = 0; k < sh.ncontr; ++k) R[3 * k] += simd::set1(sh.coefs[k * sh.nprim + p]) * e;
+        } else {
+          const vd e1 = simd::set1(-2.0 * a) * e, e2 = simd::set1(4.0 * a * a) * e;
+          for (int k = 0; k < sh.ncontr; ++k) {
+            const vd c = simd::set1(sh.coefs[k * sh.nprim + p]);
+            R[3 * k] += c * e;
+            R[3 * k + 1] += c * e1;
+            R[3 * k + 2] += c * e2;
+          }
         }
       }
 
@@ -67,53 +108,69 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
         for (int j = l - i; j >= 0; --j, ++idx) {
           const int k = l - i - j;
           cart[0][idx] = px[i] * py[j] * pz[k];
-          if (deriv == 0) continue;
-          const double dx = i ? i * px[i - 1] : 0.0, dy = j ? j * py[j - 1] : 0.0, dz = k ? k * pz[k - 1] : 0.0;
-          cart[1][idx] = dx * py[j] * pz[k];
-          cart[2][idx] = px[i] * dy * pz[k];
-          cart[3][idx] = px[i] * py[j] * dz;
-          if (deriv == 1) continue;
-          cart[4][idx] = i > 1 ? i * (i - 1) * px[i - 2] * py[j] * pz[k] : 0.0;
-          cart[5][idx] = dx * dy * pz[k];
-          cart[6][idx] = dx * py[j] * dz;
-          cart[7][idx] = j > 1 ? px[i] * j * (j - 1) * py[j - 2] * pz[k] : 0.0;
-          cart[8][idx] = px[i] * dy * dz;
-          cart[9][idx] = k > 1 ? px[i] * py[j] * k * (k - 1) * pz[k - 2] : 0.0;
+          if constexpr (D >= 1) {
+            const vd dx = i ? simd::set1(i) * px[i - 1] : zero, dy = j ? simd::set1(j) * py[j - 1] : zero,
+                     dz = k ? simd::set1(k) * pz[k - 1] : zero;
+            cart[1][idx] = dx * py[j] * pz[k];
+            cart[2][idx] = px[i] * dy * pz[k];
+            cart[3][idx] = px[i] * py[j] * dz;
+            if constexpr (D >= 2) {
+              cart[4][idx] = i > 1 ? simd::set1(i * (i - 1)) * px[i - 2] * py[j] * pz[k] : zero;
+              cart[5][idx] = dx * dy * pz[k];
+              cart[6][idx] = dx * py[j] * dz;
+              cart[7][idx] = j > 1 ? px[i] * simd::set1(j) * simd::set1(j - 1) * py[j - 2] * pz[k] : zero;
+              cart[8][idx] = px[i] * dy * dz;
+              cart[9][idx] = k > 1 ? px[i] * py[j] * simd::set1(k) * simd::set1(k - 1) * pz[k - 2] : zero;
+            }
+          }
         }
-      const double (*S)[kMaxCart] = cart;
       if (sph) {
-        const math::Cart2SphRow* rows = math::cart2sph_sparse(l);
+        const math::Cart2SphRow* srow = math::cart2sph_sparse(l);
         for (int c = 0; c < nc; ++c)
           for (int m = 0; m < nf; ++m) {
-            double v = 0.0;
-            for (int t = 0; t < rows[m].count; ++t) v += rows[m].val[t] * cart[c][rows[m].idx[t]];
+            vd v = zero;
+            for (int t = 0; t < srow[m].count; ++t) v += simd::set1(srow[m].val[t]) * cart[c][srow[m].idx[t]];
             sbuf[c][m] = v;
           }
       }
-      const auto A = [&](int c, int m) { return sph ? sbuf[c][m] : S[c][m]; };
+      const auto S = [&](int c, int m) { return sph ? sbuf[c][m] : cart[c][m]; };
 
       for (int k = 0; k < sh.ncontr; ++k) {
-        const double R0 = R[3 * k], R1 = R[3 * k + 1], R2 = R[3 * k + 2];
-        double* o = row + col + static_cast<std::size_t>(k) * nf;
+        const vd R0 = R[3 * k], R1 = R[3 * k + 1], R2 = R[3 * k + 2];
         for (int m = 0; m < nf; ++m) {
-          const double s0 = A(0, m);
-          o[m] = s0 * R0;
-          if (deriv == 0) continue;
-          const double sx = A(1, m), sy = A(2, m), sz = A(3, m);
-          o[plane + m] = sx * R0 + s0 * x * R1;
-          o[2 * plane + m] = sy * R0 + s0 * y * R1;
-          o[3 * plane + m] = sz * R0 + s0 * z * R1;
-          if (deriv == 1) continue;
-          o[4 * plane + m] = A(4, m) * R0 + 2.0 * sx * x * R1 + s0 * (R1 + x * x * R2);
-          o[5 * plane + m] = A(5, m) * R0 + (sx * y + sy * x) * R1 + s0 * x * y * R2;
-          o[6 * plane + m] = A(6, m) * R0 + (sx * z + sz * x) * R1 + s0 * x * z * R2;
-          o[7 * plane + m] = A(7, m) * R0 + 2.0 * sy * y * R1 + s0 * (R1 + y * y * R2);
-          o[8 * plane + m] = A(8, m) * R0 + (sy * z + sz * y) * R1 + s0 * y * z * R2;
-          o[9 * plane + m] = A(9, m) * R0 + 2.0 * sz * z * R1 + s0 * (R1 + z * z * R2);
+          const vd s0 = S(0, m);
+          o[0][m] = s0 * R0;
+          if constexpr (D >= 1) {
+            const vd sx = S(1, m), sy = S(2, m), sz = S(3, m);
+            o[1][m] = sx * R0 + s0 * x * R1;
+            o[2][m] = sy * R0 + s0 * y * R1;
+            o[3][m] = sz * R0 + s0 * z * R1;
+            if constexpr (D >= 2) {
+              const vd two = simd::set1(2.0);
+              o[4][m] = S(4, m) * R0 + two * sx * x * R1 + s0 * (R1 + x * x * R2);
+              o[5][m] = S(5, m) * R0 + (sx * y + sy * x) * R1 + s0 * x * y * R2;
+              o[6][m] = S(6, m) * R0 + (sx * z + sz * x) * R1 + s0 * x * z * R2;
+              o[7][m] = S(7, m) * R0 + two * sy * y * R1 + s0 * (R1 + y * y * R2);
+              o[8][m] = S(8, m) * R0 + (sy * z + sz * y) * R1 + s0 * y * z * R2;
+              o[9][m] = S(9, m) * R0 + two * sz * z * R1 + s0 * (R1 + z * z * R2);
+            }
+          }
         }
+        const std::size_t ck = col + static_cast<std::size_t>(k) * static_cast<std::size_t>(nf);
+        for (int c = 0; c < nc; ++c) store_rows(o[c], nf, nv, rows + c * plane + ck, nbf_out);
       }
       col += static_cast<std::size_t>(sh.nfunc);
     }
+  }
+}
+
+void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
+          const double* pts, int deriv, double* out) {
+  switch (deriv) {
+    case 0: return eval<0>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 1: return eval<1>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 2: return eval<2>(basis, shells, nsh, nbf_out, npts, pts, out);
+    default: throw std::invalid_argument("gtoint::ao_values: deriv must be 0, 1 or 2");
   }
 }
 

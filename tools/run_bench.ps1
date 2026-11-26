@@ -61,7 +61,7 @@ $log = Join-Path $logDir "bench-$Label.log"
 $rc = $LASTEXITCODE
 if (-not (Test-Path $json)) { Write-Output "FAILED: no result file (exit code $rc)"; exit 1 }
 
-$py = @('-3.11', (Join-Path $PSScriptRoot 'compare_bench.py'), $json)
+$py = @('-3', (Join-Path $PSScriptRoot 'compare_bench.py'), $json)
 $old = Join-Path $resDir "$Compare.json"
 if ($Compare -ne '' -and $Compare -ne $Label -and (Test-Path $old)) { $py += $old }
 & py @py
