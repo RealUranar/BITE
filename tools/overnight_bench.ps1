@@ -56,50 +56,58 @@ Say "total CPU load before the run (20 s average): $(Load-Sample 10) %"
 $busy = Get-Process | Sort-Object CPU -Descending | Select-Object -First 6 | ForEach-Object { "$($_.ProcessName)=$([int]$_.CPU)s" }
 Say "largest CPU consumers so far: $($busy -join ', ')"
 
-# label, executable, extra arguments, first estimate of the duration in minutes
+# A job is a list of steps (label, executable, arguments) run one after another, all or nothing per round,
+# with a first estimate of its duration in minutes (replaced by the measured duration after its first run).
+function Step([string]$label, [string]$exe, [string[]]$a) { return @{ label = $label; exe = $exe; args = $a } }
 $jobs = @(
-  @{ label = 'scf';        exe = $Exe; args = @('--suite', 'scf');        est = 12 }
+  @{ label = 'scf'; est = 12; steps = @((Step 'scf' $Exe @('--suite', 'scf'))) }
 )
 if ($BaseExe -ne '' -and $ABFilter -ne '') {
-  $jobs += @{ label = 'ab-base-1'; exe = $BaseExe; args = @('--suite', 'scf', '--filter', $ABFilter); est = 2 }
-  $jobs += @{ label = 'ab-new-1';  exe = $Exe;     args = @('--suite', 'scf', '--filter', $ABFilter); est = 2 }
-  $jobs += @{ label = 'ab-base-2'; exe = $BaseExe; args = @('--suite', 'scf', '--filter', $ABFilter); est = 2 }
-  $jobs += @{ label = 'ab-new-2';  exe = $Exe;     args = @('--suite', 'scf', '--filter', $ABFilter); est = 2 }
+  $f = @('--suite', 'scf', '--filter', $ABFilter)
+  $jobs += @{ label = 'ab'; est = 3; steps = @((Step 'ab-base-1' $BaseExe $f), (Step 'ab-new-1' $Exe $f),
+                                              (Step 'ab-base-2' $BaseExe $f), (Step 'ab-new-2' $Exe $f)) }
 }
 $jobs += @(
-  @{ label = 'all';        exe = $Exe; args = @('--suite', 'all');        est = 30 },
-  @{ label = 'mt';         exe = $Exe; args = @('--suite', 'mt');         est = 20 },
-  @{ label = 'contracted'; exe = $Exe; args = @('--suite', 'contracted'); est = 15 },
-  @{ label = 'deriv';      exe = $Exe; args = @('--suite', 'deriv');      est = 25 }
+  @{ label = 'all';        est = 30; steps = @((Step 'all' $Exe @('--suite', 'all'))) },
+  @{ label = 'mt';         est = 20; steps = @((Step 'mt' $Exe @('--suite', 'mt'))) },
+  @{ label = 'contracted'; est = 15; steps = @((Step 'contracted' $Exe @('--suite', 'contracted'))) },
+  @{ label = 'deriv';      est = 25; steps = @((Step 'deriv' $Exe @('--suite', 'deriv'))) }
 )
 
 $round = 0
 $done = 0
-while ($true) {
+$killed = $false
+while (-not $killed) {
   $round++
   $ranAny = $false
   foreach ($j in $jobs) {
     $left = ($end - (Get-Date)).TotalMinutes
     if ($left -lt $j.est * 1.15 + 0.5) { Say "round $round $($j.label): skipped, $([math]::Round($left,1)) min left, needs about $([math]::Round($j.est,1))"; continue }
-    $json = Join-Path $OutDir ("{0}-r{1:d2}.json" -f $j.label, $round)
-    $out = Join-Path $OutDir ("{0}-r{1:d2}.log" -f $j.label, $round)
-    $a = @($j.args) + @('--json', $json, '--pin', $Pin)
     $t0 = Get-Date
-    $p = Start-Process -FilePath $j.exe -ArgumentList $a -WorkingDirectory $Root -NoNewWindow -PassThru `
-           -RedirectStandardOutput $out -RedirectStandardError "$out.err"
-    $null = $p.Handle
-    $msLeft = [int][math]::Max(1000, ($end - (Get-Date)).TotalMilliseconds)
-    if (-not $p.WaitForExit($msLeft)) {
-      try { $p.Kill() } catch { }
-      Remove-Item $json -ErrorAction SilentlyContinue
-      Say "round $round $($j.label): KILLED at the deadline (partial result removed)"
-      break
+    $codes = @()
+    foreach ($s in $j.steps) {
+      $json = Join-Path $OutDir ("{0}-r{1:d2}.json" -f $s.label, $round)
+      $out = Join-Path $OutDir ("{0}-r{1:d2}.log" -f $s.label, $round)
+      $a = @($s.args) + @('--json', $json, '--pin', $Pin)
+      $p = Start-Process -FilePath $s.exe -ArgumentList $a -WorkingDirectory $Root -NoNewWindow -PassThru `
+             -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+      $null = $p.Handle
+      $msLeft = [int][math]::Max(1000, ($end - (Get-Date)).TotalMilliseconds)
+      if (-not $p.WaitForExit($msLeft)) {
+        try { $p.Kill() } catch { }
+        Remove-Item $json -ErrorAction SilentlyContinue
+        Say "round $round $($s.label): KILLED at the deadline (partial result removed)"
+        $killed = $true
+        break
+      }
+      $codes += $p.ExitCode
     }
+    if ($killed) { break }
     $min = ((Get-Date) - $t0).TotalMinutes
     $j.est = $min
     $ranAny = $true
     $done++
-    Say ("round {0} {1}: exit {2}, {3:n1} min, load after {4} %" -f $round, $j.label, $p.ExitCode, $min, (Load-Sample 3))
+    Say ("round {0} {1}: exit {2}, {3:n1} min, load after {4} %" -f $round, $j.label, ($codes -join '/'), $min, (Load-Sample 3))
   }
   if (-not $ranAny) { break }
 }

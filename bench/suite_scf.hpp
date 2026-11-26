@@ -458,6 +458,13 @@ void suite_scf_threaded(Ctx& c) {
                st = StoredJK::create(o, opt_nt(nt), std::size_t{1} << 34);
                out[0] = static_cast<double>(st->bytes());
              }, {});
+    if (!st) {  // the build case was filtered out: only build if a contract case will run
+      if (!c.opt.filter.empty() && (std::string("scf/stored_jk contract")).find(c.opt.filter) == std::string::npos &&
+          c.opt.filter.find("stored_jk contract") == std::string::npos)
+        continue;
+      st = StoredJK::create(o, opt_nt(8), std::size_t{1} << 34);
+      if (!st) continue;
+    }
     std::printf("[scf  ] stored_jk %s: %zu bytes\n", label, st->bytes());
     for (const std::vector<double>* dens : {&D, static_cast<const std::vector<double>*>(&dD)})
       scf_case(c, std::string("stored_jk contract ") + (dens == &D ? "D " : "dD ") + label, 2 * nb2, quartets, "fquartet",
