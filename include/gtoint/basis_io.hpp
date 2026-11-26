@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gtoint/basis.hpp"
@@ -47,8 +48,15 @@ class BasisSet {
 
 /// Parse Gaussian94 / Basis Set Exchange "gaussian94" text. Supports '!' comments, blank lines,
 /// '****' separators, "Sym [Sym...] 0" element lines, shell lines "TYPE nprim [scale]" with TYPE in
-/// S P D F G H I K L M N (l = 0..10) or SP; SP (and a bare L with three columns) is split into an
-/// s and a p shell; Fortran 'D' exponents; scale factors (exponents multiplied by scale^2).
+/// S P D F G H I K L M N (l = 0..10) or SP; Fortran 'D' exponents; scale factors (exponents multiplied by
+/// scale^2). The letter L is decided by the primitive lines of its shell, not by the letter alone:
+///   * "SP n" (what the Basis Set Exchange writes for an s+p shell) and "L n" whose primitive lines have
+///     THREE columns (exponent, s coefficient, p coefficient: the original Gaussian meaning of L) both give an
+///     s shell and a p shell sharing the exponents;
+///   * "L n" with TWO columns is the single shell l = 8: the letters follow the Basis Set Exchange sequence
+///     S P D F G H I K L M N (J is skipped), in which L = 8. The BSE writes s+p shells as "SP", never as L,
+///     so the two readings cannot clash in a BSE file.
+/// All primitive lines of one L shell must have the same column count (else std::runtime_error).
 /// Throws std::runtime_error with the line number on malformed input.
 BasisSet parse_gaussian94(std::string_view text);
 /// Reads the file and parses it; the basis name is the file stem. Throws std::runtime_error.

@@ -29,7 +29,7 @@ namespace {
 void usage() {
   std::printf(
       "usage: gtoint_stress [--class NAME|all|list] [--seed S] [--count N] [--first K] [--case K] [--maxl L]\n"
-      "                     [--tol T] [--max-print N] [--verbose] [--smoke] [--dump FILE (with --case)]\n");
+      "                     [--tol T] [--max-print N] [--verbose] [--smoke] [--dump FILE (with --case)] [--omega W (class erfc)]\n");
 }
 
 void print_summary(const ClassStats& st, double secs) {
@@ -72,6 +72,7 @@ int main(int argc, char** argv) {
     else if (a == "--verbose") opt.verbose = true;
     else if (a == "--smoke") opt.smoke = true;
     else if (a == "--dump") opt.dump = next();
+    else if (a == "--omega") opt.omega = std::strtod(next(), nullptr);
     else {
       usage();
       return 2;

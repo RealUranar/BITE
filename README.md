@@ -25,7 +25,7 @@ C ABI usable from C, Fortran, Python. Aimed at quantum-chemistry and quantum-cry
 `tools\build.ps1` options: `-BuildDir`, `-Target`, `-Test -Label unit|properties|ref|golden|install -Filter <regex>`,
 `-Clean`, `-CMakeArgs '-DGTOINT_OPENMP=OFF'`; logs in `<builddir>\logs\`. Options (`cmake/Options.cmake`):
 `GTOINT_OPENMP` (OFF|LLVM|IOMP), `GTOINT_BLAS` (NONE|MKL|ACCELERATE|OPENBLAS), `GTOINT_ARCH`
-(portable|x86-64-v3|native), `GTOINT_BUILD_TESTS`, `GTOINT_BUILD_BENCH`, `GTOINT_WITH_LIBCINT_REF` (libcint is used for tests and
+(portable|x86-64-v3|native), `GTOINT_BUILD_SHARED` (default OFF, see the guide), `GTOINT_BUILD_TESTS`, `GTOINT_BUILD_BENCH`, `GTOINT_WITH_LIBCINT_REF` (libcint is used for tests and
 benchmarks only). Consume it:
 
     find_package(gtoint CONFIG REQUIRED)                  # cmake -DCMAKE_PREFIX_PATH=D:\gtoint
@@ -65,7 +65,7 @@ int main(void) {
   if (gtoint_basis_from_gaussian94(&basis, "data/basis/def2-svp.gbs", 3, Z, xyz, /*spherical=*/1, GTOINT_NORM_UNIT) ||
       gtoint_basis_nbf(basis, &n)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
   double* S = malloc((size_t)(n * n) * sizeof *S);
-  if (gtoint_overlap(basis, S, n * n, /*nthreads=*/0)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
+  if (gtoint_overlap(basis, S, n * n, /*opts=*/NULL)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
   double tr = 0;
   for (int64_t i = 0; i < n; ++i) tr += S[i * n + i];
   printf("nbf=%lld  Tr S=%.6f\n", (long long)n, tr);  /* nbf=24  Tr S=24.000000 */
@@ -80,7 +80,8 @@ int main(void) {
 - [docs/migrating_from_libcint.md](docs/migrating_from_libcint.md): `atm/bas/env` and function-by-function mapping.
 - Examples (`examples/`): `cpp_overlap`, `c_api`, `df_fit` (density fitting + RI-J), `gradient` (finite-difference check), `c_df`
   (C ABI) are built and run against the installed tree by the ctest entry `install.consumer`;
-  `fortran_overlap` (not compiled here) and `python_ctypes` (needs a shared build, run once, see its README).
+  `fortran_overlap` (not compiled here) and `python_ctypes` (run by the ctest entry `examples.python_ctypes` in a
+  `-DGTOINT_BUILD_SHARED=ON` build).
 - Accuracy notes vs libcint: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md); timings: [docs/benchmarks.md](docs/benchmarks.md);
   design literature: [docs/literature.md](docs/literature.md).
 
@@ -88,7 +89,7 @@ int main(void) {
 - Developed and tested on Windows 11 only (see the platform table below for anything else); Linux/macOS presets are untested placeholders.
 - Maximum angular momentum 10 (derivatives 9); first derivatives only; no relativistic, spinor, spin-orbit or magnetic-field
   integrals, no F12/Yukawa kernels, no ECPs, no grid integrals, no complex-valued integrals.
-- The library is built static; no shared-library switch in CMake yet (see `examples/python_ctypes/README.md`).
+- Static by default; `-DGTOINT_BUILD_SHARED=ON` builds a shared library (C ABI and C++ API exported; guide section 1.1).
 - Bundled basis sets (`data/basis`, from the Basis Set Exchange) are not installed with the library.
 
 ## Licence

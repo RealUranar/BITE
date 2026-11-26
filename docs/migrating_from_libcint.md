@@ -156,7 +156,8 @@ differently: `int1e_rr` gives `xx xy xz yx yy yz zx zy zz` (9); gtoint order 2 h
 ## 3. Calls: libcint function -> gtoint
 
 `_sph`/`_cart` selects `Angular`. "driver" = whole tensor (`gtoint/drivers.hpp`), "engine" = shell block
-(`Engine` in `gtoint/engine.hpp`; C: `gtoint_engine_*`).
+(`Engine` in `gtoint/engine.hpp`; C: `gtoint_engine_*`). The C whole-tensor drivers take a trailing
+`const gtoint_exec_options*` (NULL = defaults), see guide section 2.1.
 
 | libcint | gtoint driver | gtoint engine | notes |
 |---|---|---|---|
@@ -171,7 +172,7 @@ differently: `int1e_rr` gives `xx xy xz yx yy yz zx zy zz` (9); gtoint order 2 h
 | `int3c2e` | `coulomb_3c(orb, aux)`, `*_packed`, `*_pairs` | `coulomb(a,b,c)` | `(ab\|P)`; layout `[mu][nu][P]` |
 | `int3c1e` | `overlap_3c(orb, aux)`, `*_packed`, `*_pairs` | `overlap(a,b,c)` | `int a b c d^3r` |
 | `int2e` | `coulomb_4c(orb)` | `coulomb(a,b,c,d)` | `(ab\|cd)`; dense `n^4`: use `build_jk` for real work |
-| `int2c2e`, `int3c2e`, `int2e` with `PTR_RANGE_OMEGA = w` | `ExecOptions::omega = w` | `omega` argument | `w > 0` erf, `w < 0` erfc(`\|w\|`), as in libcint (`erf + erfc = 1/r`) |
+| `int2c2e`, `int3c2e`, `int2e` with `PTR_RANGE_OMEGA = w` | `ExecOptions::omega = w` (C: `gtoint_exec_options::omega`) | `omega` argument | `w > 0` erf, `w < 0` erfc(`\|w\|`), as in libcint (`erf + erfc = 1/r`) |
 | (PySCF `get_jk`, `df.incore`, ...) | `build_jk`, `DensityFitter`, `coulomb_matrix_ri`, `contract_3c_*` | | not libcint calls; see the guide |
 
 `ncomp > 1` classes (`r`, `rr`, ...) have the component **first** in gtoint (`[comp][mu][nu]`), like libcint's slowest index.

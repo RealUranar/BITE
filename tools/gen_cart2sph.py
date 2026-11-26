@@ -108,4 +108,5 @@ def main():
           "OK" if worst_rel < 1e-14 else "FAIL"))
     if worst_rel >= 1e-14: sys.exit(1)
 
-main()
+if __name__ == "__main__":
+    main()

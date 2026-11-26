@@ -19,17 +19,10 @@ namespace O = gtoint::oracle;
 
 double pick_omega(Rng& r) { return r.pick(omega_set()); }
 
-/// erfc is computed as full - erf (md/hermite.hpp, as in libcint): its absolute rounding error is ~1e-16 of the
-/// FULL-RANGE (1/r) integral, which can exceed the erfc block and even its Schwarz bound by many orders
-/// (|omega|^2 >> alpha, or distant centres where erfc is exponentially small). Every erfc check therefore uses
-/// a scale of at least 1e-4 of the 1/r Schwarz scale (cx.floor_scale, set per case); |omega| >= 5 is in
-/// addition tracked as separate routes with a looser tolerance.
-void tag_omega(Ctx& cx, double w) {
-  if (w <= -5.0) {
-    cx.suffix = "@erfc-big";
-    cx.suffix_tol = 1e-6;
-  }
-}
+/// erfc is evaluated directly (math::boys_erfc, no 1/r - erf cancellation; the oracle's md::hermite_r uses the
+/// same seeds, validated against a 40-digit reference in unit.test_boys_erfc): every erfc check uses the erfc
+/// block's OWN Schwarz scale and the default tolerance. |omega| >= 5 is tracked as separate routes.
+// (route tags: stress_common.hpp, tag_erfc)
 
 /// --dump: cartesian blocks of library and oracle with the same coefficients (+ spherical blocks)
 template <class LibF, class OrcF>
@@ -113,7 +106,7 @@ void case_2c(Ctx& cx, Rng& r) {
   const Tuple t = random_tuple(r, 2, gp);
   const double w = pick_omega(r);
   cx.desc = t.desc + omega_desc(w);
-  tag_omega(cx, w);
+  tag_erfc(cx, w, t.sh);
   cx.cond_tol = conditioning_tol(t.sh);
   const Basis bs = make_basis(t.sh, t.ang, t.norm);
   const ShellView a = bs.shell(0), b = bs.shell(1);
@@ -134,12 +127,6 @@ void case_2c(Ctx& cx, Rng& r) {
                                     ref.data());
   const double scale =
       std::max({std::sqrt(one_diag_max(a, t.ang, w) * one_diag_max(b, t.ang, w)), max_abs(ref.data(), n), floor});
-  if (w < 0) cx.floor_scale = 1e-4 * std::sqrt(one_diag_max(a, t.ang, 0.0) * one_diag_max(b, t.ang, 0.0));
-  if (w < 0) {  // the full-range block itself (its Schwarz factors can underflow while the block does not)
-    std::vector<double> fb(n);
-    K::coulomb_2c(a, b, 0.0, t.ang, ws, fb.data());
-    cx.floor_scale = std::max(cx.floor_scale, 1e-4 * max_abs(fb.data(), n));
-  }
   K::coulomb_2c(a, b, w, t.ang, ws, got.data());
   cx.check("sv-oracle", L, got.data(), ref.data(), n, scale);
   dump_case(
@@ -202,7 +189,7 @@ void case_3c(Ctx& cx, Rng& r) {
   const Tuple t = random_tuple(r, 3, gp);
   const double w = pick_omega(r);
   cx.desc = t.desc + omega_desc(w);
-  tag_omega(cx, w);
+  tag_erfc(cx, w, t.sh);
   cx.cond_tol = conditioning_tol(t.sh);
   const Basis bs = make_basis(t.sh, t.ang, t.norm);
   const ShellView a = bs.shell(0), b = bs.shell(1), c = bs.shell(2);
@@ -223,12 +210,6 @@ void case_3c(Ctx& cx, Rng& r) {
                                     t.ang, ref.data());
   const double scale =
       std::max({std::sqrt(pair_diag_max(a, b, t.ang, w) * one_diag_max(c, t.ang, w)), max_abs(ref.data(), n), floor});
-  if (w < 0) cx.floor_scale = 1e-4 * std::sqrt(pair_diag_max(a, b, t.ang, 0.0) * one_diag_max(c, t.ang, 0.0));
-  if (w < 0) {
-    std::vector<double> fb(n);
-    K::coulomb_3c(a, b, c, 0.0, t.ang, ws, fb.data());
-    cx.floor_scale = std::max(cx.floor_scale, 1e-4 * max_abs(fb.data(), n));
-  }
   K::coulomb_3c(a, b, c, w, t.ang, ws, got.data());
   cx.check("sv-oracle", L, got.data(), ref.data(), n, scale);
   dump_case(
@@ -356,7 +337,7 @@ void case_4c(Ctx& cx, Rng& r) {
   const Tuple t = random_tuple(r, 4, gp);
   const double w = pick_omega(r);
   cx.desc = t.desc + omega_desc(w);
-  tag_omega(cx, w);
+  tag_erfc(cx, w, t.sh);
   cx.cond_tol = conditioning_tol(t.sh);
   const Basis bs = make_basis(t.sh, t.ang, t.norm);
   const ShellView s[4] = {bs.shell(0), bs.shell(1), bs.shell(2), bs.shell(3)};
@@ -380,13 +361,6 @@ void case_4c(Ctx& cx, Rng& r) {
   };
   K::coulomb_4c(s[0], s[1], s[2], s[3], w, t.ang, ws, got.data());
   double scale = std::max(std::sqrt(sab * scd), max_abs(got.data(), n));
-  if (w < 0)
-    cx.floor_scale = 1e-4 * std::sqrt(pair_diag_max(s[0], s[1], t.ang, 0.0) * pair_diag_max(s[2], s[3], t.ang, 0.0));
-  if (w < 0) {
-    std::vector<double> fb(n);
-    K::coulomb_4c(s[0], s[1], s[2], s[3], 0.0, t.ang, ws, fb.data());
-    cx.floor_scale = std::max(cx.floor_scale, 1e-4 * max_abs(fb.data(), n));
-  }
   if (use_oracle) {
     const double floor =
         oracle_block([&](Angular g, double* o) { O::coulomb_4c(s[0], s[1], s[2], s[3], w, g, ows, o); },

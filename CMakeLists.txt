@@ -21,7 +21,20 @@ endforeach()
 
 configure_file(include/gtoint/config.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/gtoint/config.hpp" @ONLY)
 
-add_library(gtoint STATIC ${GTOINT_SOURCES})
+if(GTOINT_BUILD_SHARED)
+  add_library(gtoint SHARED ${GTOINT_SOURCES})
+  # The C ABI is marked with GTOINT_API (include/gtoint/gtoint.h). The C++ API is exported too: on Windows
+  # through WINDOWS_EXPORT_ALL_SYMBOLS, elsewhere because symbols have default visibility.
+  target_compile_definitions(gtoint PRIVATE GTOINT_BUILDING_SHARED PUBLIC GTOINT_SHARED)
+  set_target_properties(gtoint PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON CXX_VISIBILITY_PRESET default
+    VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
+  # executables, DLLs and the import library of the build tree in one place: the tests find gtoint.dll
+  if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  endif()
+else()
+  add_library(gtoint STATIC ${GTOINT_SOURCES})
+endif()
 add_library(gtoint::gtoint ALIAS gtoint)
 target_include_directories(gtoint
   PUBLIC
@@ -147,6 +160,8 @@ endforeach()
 # ---- install / package config -------------------------------------------
 install(TARGETS gtoint gtoint_openmp gtoint_blas EXPORT gtointTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY include/gtoint DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
@@ -185,4 +200,20 @@ if(GTOINT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_insta
       -DENV_PREFIX=${GTOINT_ENV_PREFIX}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake)
   set_tests_properties(install.consumer PROPERTIES LABELS install TIMEOUT 300)
+endif()
+
+# ---- shared build: the Python ctypes example runs against the built library -------------------------
+if(GTOINT_BUILD_TESTS AND GTOINT_BUILD_SHARED)
+  find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME examples.python_ctypes
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/examples/python_ctypes/gtoint_water.py"
+              "$<TARGET_FILE:gtoint>" "${CMAKE_CURRENT_SOURCE_DIR}/data/basis")
+    set_tests_properties(examples.python_ctypes PROPERTIES LABELS examples TIMEOUT 120
+      ENVIRONMENT "GTOINT_DLL_DIRS=${GTOINT_ENV_PREFIX}/Library/bin"
+      PASS_REGULAR_EXPRESSION "ctypes example OK: nbf = 24, trace\\(S\\) = 24\\.0000000000, trace\\(T\\) = 81\\.3286519308"
+      FAIL_REGULAR_EXPRESSION "Traceback")
+  else()
+    message(STATUS "Python 3 not found: examples.python_ctypes not registered")
+  endif()
 endif()

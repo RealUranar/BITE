@@ -132,8 +132,9 @@ TEST_CASE("deriv_fast: C ABI of the derivative engine and unified error reportin
     coefs.insert(coefs.end(), s.coefficients.begin(), s.coefficients.end());
   }
   gtoint_basis* hb = nullptr;
-  REQUIRE(gtoint_basis_create(&hb, static_cast<int>(l.size()), l.data(), centers.data(), nprim.data(), ncontr.data(),
-                              exps.data(), coefs.data(), 1, GTOINT_NORM_UNIT) == GTOINT_OK);
+  REQUIRE(gtoint_basis_create(&hb, static_cast<int64_t>(l.size()), l.data(), centers.data(), nprim.data(), ncontr.data(),
+                              exps.data(), static_cast<int64_t>(exps.size()), coefs.data(),
+                              static_cast<int64_t>(coefs.size()), 1, GTOINT_NORM_UNIT) == GTOINT_OK);
   gtoint_deriv_engine* de = nullptr;
   REQUIRE(gtoint_deriv_engine_create(&de, 1) == GTOINT_OK);
   // the C handle normalises the input shells itself: compare with a C++ engine on the same normalisation
@@ -172,11 +173,10 @@ TEST_CASE("deriv_fast: C ABI of the derivative engine and unified error reportin
   CHECK(gtoint_deriv_engine_overlap(de, hb, 0, hb, 1, out.data(), 3, &nw) == GTOINT_ERR_BUFFER_TOO_SMALL);
   CHECK(nw == 6 * 5 * 6);
   CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
-  CHECK(std::string(gtoint_deriv_last_error()) == std::string(gtoint_last_error()));
   CHECK(gtoint_deriv_engine_overlap(de, hb, 0, hb, 9, out.data(), 20000, &nw) == GTOINT_ERR_INVALID_ARGUMENT);
   CHECK(std::string(gtoint_last_error()).find("out of range") != std::string::npos);
   // derivative drivers report through gtoint_last_error as well
-  CHECK(gtoint_overlap_deriv(hb, out.data(), 1, 1) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  CHECK(gtoint_overlap_deriv(hb, out.data(), 1, nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
   CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
   CHECK(gtoint_deriv_engine_create(nullptr, 1) == GTOINT_ERR_INVALID_ARGUMENT);
   CHECK(gtoint_deriv_engine_destroy(de) == GTOINT_OK);

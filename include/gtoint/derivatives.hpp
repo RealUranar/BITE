@@ -73,8 +73,12 @@
 //  * Overlap, kinetic, multipole, three-centre overlap and the function-centre nuclear blocks: the centre
 //    derivative of a cartesian Gaussian is a combination of the shells l+1 (coefficients 2a d) and l-1,
 //    assembled from the validated cartesian kernels over these auxiliary shells.
-// The derivative drivers do not screen (every block is computed exactly); their tasks are planned like the
-// energy drivers' (cost-balanced pair x auxiliary-range tasks, contiguous row writes).
+// Screening: only coulomb_3c_gradient screens. It skips a (shell pair, auxiliary shell) contribution when
+// 2 (Qd_ab Q_P + Q_ab Qd_P) sum|D| sum|c| < opt.screening.threshold (Schwarz x density x coefficients; off for
+// Screening::off() or threshold <= 0; Estimate is treated as Rigorous), so its error is bounded by the
+// threshold per contribution. Every other function here (the whole-tensor derivative drivers, the engine,
+// and the overlap / kinetic / nuclear / coulomb_2c gradient helpers) computes every block exactly. Their tasks
+// are planned like the energy drivers' (cost-balanced pair x auxiliary-range tasks, contiguous row writes).
 #pragma once
 
 #include <array>

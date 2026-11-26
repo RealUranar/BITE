@@ -38,6 +38,7 @@ struct Options {
   int max_print = 25;   ///< failures printed per class
   bool smoke = false;
   std::string dump;     ///< with --case: write the case for tests/stress/hp_ref.py
+  double omega = std::numeric_limits<double>::quiet_NaN();  ///< --omega: overrides omega of class erfc (triage)
 };
 
 /// Blocks whose scale is below this are pure underflow noise: compared absolutely against it.
@@ -237,7 +238,7 @@ inline std::vector<Vec3> random_centres(Rng& r, int n, std::string& pattern) {
 }
 
 inline const std::vector<double>& omega_set() {
-  static const std::vector<double> w = {0.0, 0.0, 0.0, 1e-3, -1e-3, 0.3, -0.3, 5.0, -5.0, 1e3, -1e3};
+  static const std::vector<double> w = {0.0, 0.0, 0.0, 1e-3, -1e-3, 0.3, -0.3, 5.0, -5.0, -30.0, 1e3, -1e3};
   return w;
 }
 
@@ -300,7 +301,7 @@ struct Ctx {
   /// appended to route names of tolerance checks (e.g. "@erfc-big") and the tolerance used for them
   std::string suffix;
   double suffix_tol = -1.0;
-  /// lower bound of the scale of tolerance checks (erfc: 1e-4 of the full-range 1/r scale, see classes_coulomb)
+  /// lower bound of the scale of tolerance checks (0 unless a class sets one, e.g. libcint's cut-offs)
   double floor_scale = 0.0;
   /// optional second-chance scale, evaluated lazily when a tolerance check fails at the primary scale: the
   /// magnitude of the block with ABSOLUTE contraction coefficients (rounding of contracted integrals is
@@ -538,6 +539,31 @@ inline Tuple random_tuple(Rng& r, int n, const GenParams& gp, double p_sph = 0.5
   for (std::size_t i = 0; i < t.sh.size(); ++i) os << " " << static_cast<char>('a' + i) << "=" << shell_desc(t.sh[i]);
   t.desc = os.str();
   return t;
+}
+
+/// Route tag of erfc cases (omega < 0). erfc is evaluated directly (default tolerance, own Schwarz scale),
+/// except in the "delta-like" regime (omega^2 / gamma_min)^(Ltot/2) > 1e5: the kernel is then nearly
+/// (pi/omega^2) delta(r), the Boys-type seeds G_n are nearly independent of n and the McMurchie-Davidson
+/// contraction cancels by up to that factor, amplifying the ~1e-14 relative error of the seeds (library and
+/// prototype oracle alike, confirmed with hp_ref.py: e.g. 3e-7 / 1.6e-5 of the Schwarz scale at omega = -1e3 /
+/// -1e4 for a d x tight-s | l=6 diffuse block, 1.4e-9 for omega = -5, rho ~ 0.16, Ltot = 10); those routes are
+/// tracked separately and only flag errors > 1e-4 (docs/verification.md, limitations).
+inline void tag_erfc(Ctx& cx, double w, const std::vector<Shell>& sh) {
+  if (!(w < 0)) return;
+  if (w <= -5.0) cx.suffix = "@erfc-big";
+  double gmin = std::numeric_limits<double>::infinity();
+  int ltot = 0, lmax = 0;
+  for (const Shell& s : sh) {
+    ltot += s.l;
+    lmax = std::max(lmax, s.l);
+    for (double e : s.exponents) gmin = std::min(gmin, e);
+  }
+  ltot = std::min(ltot, 4 * lmax);  // driver bases: the largest quartet
+  const double lg = w * w > gmin ? 0.5 * ltot * std::log10(w * w / gmin) : 0.0;  // log10 of the cancellation
+  if (lg > 5.0) {
+    cx.suffix = "@erfc-delta";
+    cx.suffix_tol = std::clamp(std::pow(10.0, lg - 16.0), 1e-4, 1.0);  // eps x cancellation, at least 1e-4
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

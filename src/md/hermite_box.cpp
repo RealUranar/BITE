@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "math/boys.hpp"
+#include "math/boys_erfc.hpp"
 
 namespace gtoint::md {
 namespace {
@@ -158,24 +159,50 @@ void hermite_seeds_scaled(int L, double alpha, double R2, double omega, double s
   }
   const double w2 = omega * omega;
   const double theta2 = w2 / (alpha + w2);
-  const double theta = std::sqrt(theta2);
-  const double alpha_s = alpha * theta2;
-  math::boys(L, alpha_s * R2, F);
-  {
-    const double m2a = -2.0 * alpha_s;
-    double f = (omega > 0.0 ? theta : -theta) * scale;
+  if (omega < 0.0) {  // erfc: direct short-range Boys function (no 1/r - erf cancellation)
+    math::boys_erfc(L, alpha * R2, theta2, alpha / (alpha + w2), F);
+    const double m2a = -2.0 * alpha;
+    double f = scale;
     for (int n = 0; n <= L; ++n) {
       g[n] = f * F[n];
       f *= m2a;
     }
+    return;
   }
-  if (omega < 0.0) {  // erfc = full - erf
-    math::boys(L, alpha * R2, F);
-    const double m2a = -2.0 * alpha;
-    double f = scale;
-    for (int n = 0; n <= L; ++n) {
-      g[n] += f * F[n];
-      f *= m2a;
+  const double theta = std::sqrt(theta2);
+  const double alpha_s = alpha * theta2;
+  math::boys(L, alpha_s * R2, F);
+  const double m2a = -2.0 * alpha_s;
+  double f = theta * scale;
+  for (int n = 0; n <= L; ++n) {
+    g[n] = f * F[n];
+    f *= m2a;
+  }
+}
+
+void hermite_seeds_scaled_erfc_batch(int L, std::size_t n, const double* alpha, const double* R2, double omega,
+                                     const double* scale, double* g, std::size_t ldg) noexcept {
+  constexpr std::size_t kChunk = 64;
+  double T[kChunk], U[kChunk], Wc[kChunk];
+  double G[(math::boys_max_m + 1) * kChunk];
+  const double w2 = omega * omega;
+  for (std::size_t i0 = 0; i0 < n; i0 += kChunk) {
+    const std::size_t r = n - i0 < kChunk ? n - i0 : kChunk;
+    for (std::size_t i = 0; i < r; ++i) {  // the operations of hermite_seeds_scaled, lane for lane
+      const double a = alpha[i0 + i];
+      T[i] = a * R2[i0 + i];
+      U[i] = w2 / (a + w2);
+      Wc[i] = a / (a + w2);
+    }
+    math::boys_erfc_batch(L, T, U, Wc, r, G, r);
+    for (std::size_t i = 0; i < r; ++i) {
+      const double m2a = -2.0 * alpha[i0 + i];
+      double f = scale[i0 + i];
+      double* gi = g + (i0 + i) * ldg;
+      for (int m = 0; m <= L; ++m) {
+        gi[m] = f * G[static_cast<std::size_t>(m) * r + i];
+        f *= m2a;
+      }
     }
   }
 }

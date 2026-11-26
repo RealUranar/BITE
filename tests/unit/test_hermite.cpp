@@ -216,9 +216,17 @@ TEST_CASE("hermite: range-separated R (erf closed form, erf + erfc = full)") {
       const double ref = std::sqrt(md::pi) / (2 * std::sqrt(alpha) * R) *
                          std::erf(std::sqrt(alpha * omega * omega / (alpha + omega * omega)) * R);
       CHECK(erf[0] == doctest::Approx(ref).epsilon(1e-14));
-      double scale = 0.0;
-      for (double v : full) scale = std::max(scale, std::abs(v));
-      for (std::size_t i = 0; i < full.size(); ++i) CHECK(std::abs(erf[i] + erfc[i] - full[i]) <= 1e-13 * scale);
+      // erfc is evaluated directly (math::boys_erfc), not as full - erf, so the three tables are independent
+      // and the identity holds to the sum of their own rounding errors (each ~1e-13 of its largest entry
+      // after the L = 10 recursion), not to that of the full table alone.
+      double scale = 0.0, scale_erf = 0.0, scale_erfc = 0.0;
+      for (std::size_t i = 0; i < full.size(); ++i) {
+        scale = std::max(scale, std::abs(full[i]));
+        scale_erf = std::max(scale_erf, std::abs(erf[i]));
+        scale_erfc = std::max(scale_erfc, std::abs(erfc[i]));
+      }
+      const double tol = 1e-13 * (scale + scale_erf + scale_erfc);
+      for (std::size_t i = 0; i < full.size(); ++i) CHECK(std::abs(erf[i] + erfc[i] - full[i]) <= tol);
     }
   // omega -> infinity recovers the full kernel
   const Vec full = r_table(6, 0.7, PC, 0.0), big = r_table(6, 0.7, PC, 1e8);

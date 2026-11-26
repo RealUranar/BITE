@@ -102,6 +102,10 @@ struct ExecOptions {
   int nthreads = 0;       ///< threads of the OpenMP team; <= 0: the OpenMP default (omp_get_max_threads)
   double omega = 0.0;     ///< range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r
   Screening screening{};  ///< see Screening (default: rigorous Schwarz, threshold 1e-14)
+  /// build_jk: cap (bytes) on its per-chunk accumulation buffers alive at a time (each 8 x ndens x nbf^2 per
+  /// requested J / K; at least one is always allowed). Fewer buffers than threads idle some threads; the
+  /// results do not depend on it (bit-identical). Default 4 GiB.
+  std::size_t buffer_bytes = std::size_t{4} << 30;
 };
 
 /// An orbital shell pair (shell indices, i >= j).
@@ -142,9 +146,10 @@ std::vector<ShellPair> coulomb_3c_significant_pairs(const Basis& orb, const Basi
 std::vector<ShellPair> overlap_3c_significant_pairs(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
 /// Doubles needed by the *_pairs drivers: sum over the list of nfunc(i) nfunc(j) nbf_aux.
 std::size_t pair_blocks_size(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs);
-/// Sparse (pair-list) layout: for every listed shell pair (any order, j <= i required) one block
-/// [mu in i][nu in j][P] (nfunc(i) * nfunc(j) * nbf_aux doubles), blocks one after another in list
-/// order. Screened auxiliary blocks are exact zeros. Diagonal pairs (i == i) hold the full symmetric block.
+/// Sparse (pair-list) layout: for every listed shell pair (i, j) one block [mu in i][nu in j][P]
+/// (nfunc(i) * nfunc(j) * nbf_aux doubles), blocks one after another in list order. Every pair must
+/// satisfy j <= i (std::invalid_argument otherwise); the LIST itself may be in any order and may repeat
+/// pairs. Screened auxiliary blocks are exact zeros. Diagonal pairs (i == j) hold the full symmetric block.
 void coulomb_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs, double* out,
                       const ExecOptions& opt = {});
 void overlap_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs, double* out,

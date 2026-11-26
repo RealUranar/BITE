@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "math/boys.hpp"
+#include "math/boys_erfc.hpp"
 #include "math/boys_simd.hpp"
 #include "math/simd.hpp"
 
@@ -63,20 +64,31 @@ void block_seeds(int L, const BlockIn& in, double omega, double* seeds) noexcept
     return;
   }
   const double w2 = omega * omega;
+  if (omega < 0.0) {  // erfc: direct short-range Boys function, lane for lane as hermite_r_seeds
+    double U[CH], Wc[CH];
+    for (int j = 0; j < NV; ++j) {
+      simd::store(T + j * W, al[j] * R2[j]);
+      simd::store(U + j * W, set1(w2) / (al[j] + set1(w2)));
+      simd::store(Wc + j * W, al[j] / (al[j] + set1(w2)));
+    }
+    math::boys_erfc_batch(L, T, U, Wc, CH, F, CH);
+    for (int j = 0; j < NV; ++j) {
+      vd f = set1(1.0);
+      const vd m2a = set1(-2.0) * al[j];
+      for (int n = 0; n <= L; ++n) {
+        simd::store(seeds + n * CH + j * W, f * simd::load(F + n * CH + j * W));
+        f = f * m2a;
+      }
+    }
+    return;
+  }
   vd theta[NV], alpha_s[NV];
   for (int j = 0; j < NV; ++j) {
     const vd theta2 = set1(w2) / (al[j] + set1(w2));
     theta[j] = simd::sqrt(theta2);
     alpha_s[j] = al[j] * theta2;
   }
-  if (omega > 0.0) {
-    add(alpha_s, theta, true);
-  } else {
-    add(al, one, true);
-    vd mtheta[NV];
-    for (int j = 0; j < NV; ++j) mtheta[j] = set1(0.0) - theta[j];
-    add(alpha_s, mtheta, false);
-  }
+  add(alpha_s, theta, true);
 }
 
 // One level N >= 1 of a recursion stage: out(h, j, value) for all entries of level N.

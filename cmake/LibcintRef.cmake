@@ -104,7 +104,7 @@ if(GTOINT_BUILD_TESTS)
     enable_testing()
     add_test(NAME ref.no_cint_symbols
       COMMAND ${CMAKE_COMMAND}
-        "-DNM=${GTOINT_LLVM_NM}" "-DLIB=$<TARGET_FILE:gtoint>"
+        "-DNM=${GTOINT_LLVM_NM}" "-DLIB=$<TARGET_LINKER_FILE:gtoint>"  # static archive, or the import library of a shared build
         -P "${CMAKE_CURRENT_LIST_DIR}/CheckNoCintSymbols.cmake")
     set_tests_properties(ref.no_cint_symbols PROPERTIES LABELS ref)
   else()

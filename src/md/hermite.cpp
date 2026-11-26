@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "math/boys.hpp"
+#include "math/boys_erfc.hpp"
 
 namespace gtoint::md {
 
@@ -93,9 +94,15 @@ void hermite_r_seeds(int L, double alpha, double R2, double omega, double* seeds
   const double alpha_s = alpha * theta2;
   if (omega > 0.0) {
     add(alpha_s, theta, true);
-  } else {
-    add(alpha, 1.0, true);
-    add(alpha_s, -theta, false);
+  } else {  // erfc: direct short-range Boys function (no 1/r - erf cancellation)
+    const double wc = alpha / (alpha + w2);
+    math::boys_erfc(L, alpha * R2, theta2, wc, F);
+    double f = 1.0;
+    const double m2a = -2.0 * alpha;
+    for (int n = 0; n <= L; ++n) {
+      seeds[n] = f * F[n];
+      f *= m2a;
+    }
   }
 }
 

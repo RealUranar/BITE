@@ -112,10 +112,16 @@ def boys(m, T):
     return F
 
 
-def hermite_r(L, alpha, X, Y, Z):
-    """R^0_{tuv}(alpha, (X,Y,Z)) for t+u+v <= L as dict."""
+def hermite_r(L, alpha, X, Y, Z, u=None):
+    """R^0_{tuv}(alpha, (X,Y,Z)) for t+u+v <= L as dict. With u = omega^2/(omega^2 + alpha): the erfc table,
+    seeds from the direct short-range Boys function G_n(T, u) (erfc_boys_ref.py, >= 40 digits; no 1/r - erf
+    cancellation, so exponentially small erfc integrals at large separation are resolved)."""
     T = alpha * (X * X + Y * Y + Z * Z)
-    F = boys(L, T)
+    if u is None:
+        F = boys(L, T)
+    else:
+        import erfc_boys_ref
+        F = erfc_boys_ref.G_ref(T, u, L)
     base = [(-2 * alpha) ** n * F[n] for n in range(L + 1)]
 
     @lru_cache(maxsize=None)
@@ -142,18 +148,15 @@ def coulomb_hermite(L, p, q, PQ, omega):
     """prefactor * R_{tuv} for the operator of omega."""
     alpha = p * q / (p + q)
     pref = 2 * PI * PI * PI.sqrt() / (p * q * (p + q).sqrt())
-    full = None
-    if omega <= 0:
-        full = hermite_r(L, alpha, *PQ)
     if omega == 0:
-        return {k: pref * v for k, v in full.items()}
+        return {k: pref * v for k, v in hermite_r(L, alpha, *PQ).items()}
     w2 = omega * omega
     f = w2 / (w2 + alpha)
+    if omega < 0:
+        return {k: pref * v for k, v in hermite_r(L, alpha, *PQ, u=f).items()}
     er = hermite_r(L, alpha * f, *PQ)
     ps = pref * f.sqrt()
-    if omega > 0:
-        return {k: ps * v for k, v in er.items()}
-    return {k: pref * full[k] - ps * er[k] for k in full}
+    return {k: ps * v for k, v in er.items()}
 
 
 def pair_terms(la, lb, a, b, A, B):

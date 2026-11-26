@@ -21,6 +21,20 @@
 
 using namespace gtoint;
 
+// AddressSanitizer aborts on allocation requests beyond its limit ("allocation-size-too-big") instead of
+// letting operator new throw std::bad_alloc, so the checks that provoke a real multi-terabyte allocation
+// failure only run without ASan (the size-overflow checks that throw before allocating always run).
+#if defined(__SANITIZE_ADDRESS__)
+#define GTOINT_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define GTOINT_TEST_ASAN 1
+#endif
+#endif
+#ifndef GTOINT_TEST_ASAN
+#define GTOINT_TEST_ASAN 0
+#endif
+
 namespace {
 
 Shell make_shell(int l, std::array<double, 3> c, std::vector<double> e, std::vector<double> co = {}, int ncontr = 1) {
@@ -195,11 +209,13 @@ TEST_CASE("maximum angular momentum: (10,10|10,10), (10,10|10,0) and clean failu
   for (double t : y) fin2 &= std::isfinite(t);
   CHECK(fin2);
   // a block that cannot be allocated: (10,10|10,10) cartesian with 6 general contractions per shell
-  // (396^4 doubles = 197 GB) must fail with an exception, not overflow or crash
-  std::vector<double> co(6, 0.0);
-  for (int k = 0; k < 6; ++k) co[static_cast<std::size_t>(k)] = 1.0;
-  const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 6)}, Angular::Cartesian);
-  CHECK_THROWS(ec.coulomb(big.shell(0), big.shell(0), big.shell(0), big.shell(0)));
+  // (396^4 doubles = 197 GB) must fail with an exception, not overflow or crash (not under ASan, see top)
+  if (!GTOINT_TEST_ASAN) {
+    std::vector<double> co(6, 0.0);
+    for (int k = 0; k < 6; ++k) co[static_cast<std::size_t>(k)] = 1.0;
+    const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 6)}, Angular::Cartesian);
+    CHECK_THROWS(ec.coulomb(big.shell(0), big.shell(0), big.shell(0), big.shell(0)));
+  }
 }
 
 TEST_CASE("size computations do not overflow") {
@@ -302,10 +318,12 @@ TEST_CASE("an exception inside a parallel region propagates to the caller") {
   ExecOptions o;
   o.nthreads = 16;
   CHECK_THROWS_AS(kinetic_deriv(b, out.data(), o), std::invalid_argument);
-  // bad_alloc inside a task: a huge general contraction in the dense 4c driver
-  std::vector<double> co(40, 1.0);
-  const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 40)}, Angular::Cartesian);
-  CHECK_THROWS(coulomb_4c(big, o));
+  // bad_alloc inside a task: a huge general contraction in the dense 4c driver (not under ASan, see top)
+  if (!GTOINT_TEST_ASAN) {
+    std::vector<double> co(40, 1.0);
+    const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 40)}, Angular::Cartesian);
+    CHECK_THROWS(coulomb_4c(big, o));
+  }
 }
 
 TEST_CASE("DensityFitter: concurrent const use from many threads is bit-identical") {
@@ -334,28 +352,31 @@ TEST_CASE("DensityFitter: concurrent const use from many threads is bit-identica
 }
 
 TEST_CASE("C ABI boundary: nulls, capacities, ranges") {
-  CHECK(gtoint_basis_create(nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 0) ==
+  CHECK(gtoint_basis_create(nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) ==
         GTOINT_ERR_INVALID_ARGUMENT);
   gtoint_basis* b = nullptr;
   const int l[1] = {2}, np[1] = {1}, nc[1] = {1};
   const double c[3] = {0, 0, 0}, e[1] = {1.0}, co[1] = {1.0};
-  REQUIRE(gtoint_basis_create(&b, 1, l, c, np, nc, e, co, 1, GTOINT_NORM_UNIT) == GTOINT_OK);
+  REQUIRE(gtoint_basis_create(&b, 1, l, c, np, nc, e, 1, co, 1, 1, GTOINT_NORM_UNIT) == GTOINT_OK);
   double out[25];
-  CHECK(gtoint_overlap(b, out, 24, 1) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(gtoint_overlap(b, nullptr, 25, 1) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_overlap(nullptr, out, 25, 1) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_overlap(b, out, -1, 1) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(gtoint_overlap(b, out, 25, -3) == GTOINT_OK);
-  CHECK(gtoint_nuclear(b, 0, nullptr, nullptr, out, 25, 1) == GTOINT_OK);
-  CHECK(gtoint_nuclear(b, -1, nullptr, nullptr, out, 25, 1) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_nuclear(b, 2, nullptr, nullptr, out, 25, 1) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_multipole(b, nullptr, 1, out, 25, 1) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_overlap(b, out, 24, nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  CHECK(gtoint_overlap(b, nullptr, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_overlap(nullptr, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_overlap(b, out, -1, nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  gtoint_exec_options neg;  // non-positive thread counts mean the OpenMP default
+  REQUIRE(gtoint_exec_options_init(&neg) == GTOINT_OK);
+  neg.nthreads = -3;
+  CHECK(gtoint_overlap(b, out, 25, &neg) == GTOINT_OK);
+  CHECK(gtoint_nuclear(b, 0, nullptr, nullptr, out, 25, nullptr) == GTOINT_OK);
+  CHECK(gtoint_nuclear(b, -1, nullptr, nullptr, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_nuclear(b, 2, nullptr, nullptr, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_multipole(b, nullptr, 1, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
   const int lbad[1] = {11};
   gtoint_basis* bad = nullptr;
-  CHECK(gtoint_basis_create(&bad, 1, lbad, c, np, nc, e, co, 1, GTOINT_NORM_UNIT) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_basis_create(&bad, 1, lbad, c, np, nc, e, 1, co, 1, 1, GTOINT_NORM_UNIT) == GTOINT_ERR_INVALID_ARGUMENT);
   CHECK(bad == nullptr);
   const double cnan[3] = {std::nan(""), 0, 0};
-  CHECK(gtoint_basis_create(&bad, 1, l, cnan, np, nc, e, co, 1, GTOINT_NORM_UNIT) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_basis_create(&bad, 1, l, cnan, np, nc, e, 1, co, 1, 1, GTOINT_NORM_UNIT) == GTOINT_ERR_INVALID_ARGUMENT);
   gtoint_engine* eng = nullptr;
   REQUIRE(gtoint_engine_create(&eng, 1) == GTOINT_OK);
   int64_t nw = 0;
@@ -369,8 +390,8 @@ TEST_CASE("C ABI boundary: nulls, capacities, ranges") {
   gtoint_engine_destroy(eng);
   // empty auxiliary basis
   gtoint_basis* empty = nullptr;
-  REQUIRE(gtoint_basis_create(&empty, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 1, 0) == GTOINT_OK);
-  CHECK(gtoint_coulomb_3c(b, empty, 0.0, nullptr, 0, 1) == GTOINT_OK);
+  REQUIRE(gtoint_basis_create(&empty, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) == GTOINT_OK);
+  CHECK(gtoint_coulomb_3c(b, empty, nullptr, 0, nullptr) == GTOINT_OK);
   gtoint_basis_destroy(empty);
   gtoint_basis_destroy(b);
 }

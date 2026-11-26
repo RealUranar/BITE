@@ -406,10 +406,7 @@ void case_dcoul(Ctx& cx, Rng& r) {
   os << names[kind] << " " << dc.t.desc << " omega " << w;
   cx.desc = os.str();
   cx.cond_tol = conditioning_tol(dc.t.sh);
-  if (w <= -5.0) {
-    cx.suffix = "@erfc-big";
-    cx.suffix_tol = 1e-6;
-  }
+  tag_erfc(cx, w, dc.t.sh);  // direct erfc: default tolerance, own Schwarz scale
   const Basis bs = make_basis(dc.t.sh, dc.t.ang, dc.t.norm);
   Views sv;
   for (int i = 0; i < n; ++i) sv.push_back(bs.shell(static_cast<std::size_t>(i)));
@@ -469,21 +466,6 @@ void case_dcoul(Ctx& cx, Rng& r) {
         return std::vector<double>(s.begin(), s.end());
       };
       break;
-  }
-  if (w < 0) {  // erfc: absolute noise ~1e-16 of the full-range integrals (see classes_coulomb.cpp)
-    ScaleOp full;
-    if (kind == 0) full = [](const Views& v, Angular g) { return std::sqrt(one_diag(v[0], g, 0.0) * one_diag(v[1], g, 0.0)); };
-    if (kind == 1) full = [](const Views& v, Angular g) { return std::sqrt(pair_diag(v[0], v[1], g, 0.0) * one_diag(v[2], g, 0.0)); };
-    if (kind == 3)
-      full = [](const Views& v, Angular g) { return std::sqrt(pair_diag(v[0], v[1], g, 0.0) * pair_diag(v[2], v[3], g, 0.0)); };
-    double fs = 0;
-    for (int d = 0; d < n; ++d) fs = std::max(fs, deriv_scale(full, sv, d));
-    DerivEngine e0(ang);  // the full-range derivative block itself (Schwarz factors can underflow)
-    std::span<const double> f0;
-    if (kind == 0) f0 = e0.coulomb(sv[0], sv[1], 0.0);
-    if (kind == 1) f0 = e0.coulomb(sv[0], sv[1], sv[2], 0.0);
-    if (kind == 3) f0 = e0.coulomb(sv[0], sv[1], sv[2], sv[3], 0.0);
-    cx.floor_scale = 1e-4 * std::max(fs, max_abs(f0.data(), f0.size()));
   }
   double scale = 0;
   const std::vector<double> ref = run_common(cx, dc, sv, L, scale);

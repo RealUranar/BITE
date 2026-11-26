@@ -26,14 +26,15 @@ environment; see the platform table in the [README](../README.md) for what has b
 `tools\build.ps1` is the single entry point (configure, build, ctest; raw logs in `<builddir>\logs\`;
 `-BuildDir`, `-Target`, `-Label`, `-Filter`, `-Clean`, `-CMakeArgs '-DOPTION=value'`). Plain CMake needs a Visual Studio x64 developer environment
 (`build.ps1` imports it); the presets are in `CMakePresets.json`.
-The library is built **static** (`gtoint::gtoint`); there is no shared-library option in the CMake
-files yet (see [examples/python_ctypes](../examples/python_ctypes/README.md) for a shared build).
+The library is built **static** by default (`gtoint::gtoint`); `-DGTOINT_BUILD_SHARED=ON` (or `BUILD_SHARED_LIBS=ON`)
+builds `gtoint.dll`/`libgtoint.so` instead (section 1.1). Tests and verification: [verification.md](verification.md).
 
 | option (cache variable) | values, default | what it implies for you |
 |---|---|---|
 | `GTOINT_OPENMP` | `OFF` / `LLVM` / `IOMP`; default `IOMP` on Windows and Linux x86-64, `LLVM` on macOS, else `OFF` | `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `gtoint_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
 | `GTOINT_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` (Windows, Linux x86-64), `ACCELERATE` (macOS), else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). |
 | `GTOINT_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
+| `GTOINT_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
 | `GTOINT_BUILD_TESTS` | `ON` | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
 | `GTOINT_BUILD_BENCH` | `OFF` | `gtoint_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
 | `GTOINT_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
@@ -41,6 +42,19 @@ files yet (see [examples/python_ctypes](../examples/python_ctypes/README.md) for
 
 `gtoint::build_info()` (C: `gtoint_build_info()`) reports the configuration of the library you are linked
 against, e.g. `openmp=IOMP blas=MKL arch=x86-64-v3`; `gtoint::version_string()` is `major.minor.patch`.
+
+### 1.1 Shared library
+
+    tools\build.ps1 -Preset win-clang-release -BuildDir build\shared -CMakeArgs "-DGTOINT_BUILD_SHARED=ON" -Test
+
+The C ABI is marked `GTOINT_API` (`gtoint.h`; `GTOINT_BUILDING_SHARED` while building, `GTOINT_SHARED` for
+consumers: both set by CMake and by the exported `gtoint::gtoint` target). The **C++ API is exported too**
+(Windows: `WINDOWS_EXPORT_ALL_SYMBOLS`; elsewhere default visibility). `cmake --install` puts `gtoint.dll`
+in `<prefix>/bin` and the import library in `lib`; `find_package(gtoint)` works as for a static build
+(`gtoint_SHARED` is `ON`). On Windows the consumer needs `<prefix>/bin` (and `libiomp5md.dll`) on `PATH` or
+next to the executable. The shared build adds the ctest entry `examples.python_ctypes`, which runs
+`examples/python_ctypes/gtoint_water.py` against the built DLL (needs Python 3, no numpy). The DLL is large
+because MKL is linked statically.
 
 ## 2. Using gtoint from your project
 
@@ -58,12 +72,32 @@ Use the same compiler family (and CRT setting) as the installed library. Pure C 
 a C++ linker: enable `CXX` next to `C` in `project()` (`examples/c_api/CMakeLists.txt`).
 
 * **C++:** `#include <gtoint/gtoint.hpp>` (namespace `gtoint`).
-* **C:** `#include <gtoint/gtoint.h>`; every function returns a status; objects are opaque handles.
+* **C:** `#include <gtoint/gtoint.h>`; see section 2.1.
 * **Fortran:** `iso_c_binding` interfaces to the C ABI, see `examples/fortran_overlap/main.f90`
   (not compiled here: no Fortran compiler was available). Arrays are row-major: a Fortran array
   `T(nk,nj,ni)` receives the C tensor `[i][j][k]`.
-* **Python:** `ctypes` against a shared build, `examples/python_ctypes/gtoint_water.py` (run and
-  checked with a shared build of the sources; the stock CMake build is static).
+* **Python:** `ctypes` against a shared build (section 1.1), `examples/python_ctypes/gtoint_water.py`
+  (run by ctest in the shared configuration).
+
+### 2.1 The C API in one page
+
+* **Status and errors.** Every function that can fail returns an `int` (`GTOINT_OK` = 0); the message is
+  `gtoint_last_error()` (one thread-local channel for everything). Handles are opaque; `*_create` sets `*out`
+  to NULL on failure and `*_destroy(NULL)` is fine.
+* **One calling form.** Each whole-tensor driver exists once:
+  `gtoint_<name>(handles, parameters, input arrays, double* out, int64_t nout, const gtoint_exec_options* opts)`.
+  `opts = NULL` means the defaults (all threads, `omega = 0`, rigorous screening, threshold 1e-14); to change
+  something call `gtoint_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`.
+  The same holds for the derivative, gradient, contracted and fitter functions (`gtoint_fit_options_init`).
+  Shell-block engine functions have no options and take a plain `omega` where they have one.
+* **Lengths.** Outputs carry their capacity in doubles (`nout`, `nJ`, `nc`, ...): too small gives
+  `GTOINT_ERR_BUFFER_TOO_SMALL`, nothing is written, and `out = NULL, nout = 0` is a size query. Inputs whose
+  size is a product or sum carry their exact length (`nD`, `nc`, `nexponents`, ...): a mismatch gives
+  `GTOINT_ERR_INVALID_ARGUMENT`. Arrays indexed by an entity count (`nshell`, `natom`, `ncharge`, `npair`) have
+  exactly that many entries. Size helpers: `gtoint_basis_nbf`, `gtoint_pair_blocks_size`, `gtoint_fitter_naux`,
+  `gtoint_multipole_ncomp`, `*_significant_pairs` with `pairs = NULL`.
+* **Types.** Counts, sizes, indices (shells, functions, atoms, pairs) and `ndens`/`nvec` are `int64_t`; `int`
+  only for status, `l`, `order`, per-shell `nprim`/`ncontr`, atomic numbers, thread counts and flags/enums.
 
 ## 3. Defining a basis
 
@@ -91,9 +125,10 @@ p shells ordered (y, z, x), contraction index slowest.
 With `s` an s shell at z = 1.5 bohr this gives `nshell = 2`, `nbf = 7` (p: 2 x 3, s: 1), `offset(1) = 6`.
 Function `k = 1`, component `x` of shell 0 has index `0 + 1*3 + 2 = 5`; its self-overlap is 1 (`Unit`),
 its overlap with `x`, `k = 0` is 0.933131384419, with `y`, `k = 0` it is 0 (printed by the snippet).
-C: `gtoint_basis_create(&h, nshell, l, centers, nprim, ncontr, exponents, coefficients, spherical, normalization)`
-with flat arrays (`centers[3*i..]`, exponents of shell 0, then shell 1, ...; per shell `ncontr*nprim`
-coefficients, contraction-major) - `examples/python_ctypes/gtoint_water.py` shows it.
+C: `gtoint_basis_create(&h, nshell, l, centers, nprim, ncontr, exponents, nexponents, coefficients, ncoefficients,
+spherical, normalization)` with flat arrays (`centers[3*i..]`, exponents of shell 0, then shell 1, ...; per shell
+`ncontr*nprim` coefficients, contraction-major; the two lengths are checked against the sums) -
+`examples/python_ctypes/gtoint_water.py` shows it.
 
 **From Gaussian94 files** (as downloaded from the Basis Set Exchange, format "gaussian94"):
 
@@ -141,9 +176,8 @@ Each driver exists in two forms: returning a `std::vector<double>`, or writing i
 `ExecOptions` selects threads, `omega` and screening. The list: `overlap`, `overlap(bra, ket)`,
 `kinetic`, `nuclear(basis, charges)`, `multipole(basis, origin, order)`, `coulomb_2c(aux)` and
 `coulomb_2c(bra, ket)`, `coulomb_3c(orb, aux)`, `overlap_3c(orb, aux)`, `coulomb_4c(orb)`, packed and
-pair-list three-centre tensors. The C counterparts are `gtoint_overlap`, `gtoint_kinetic`, ... with
-the buffer capacity `nout` in doubles (`GTOINT_ERR_BUFFER_TOO_SMALL` instead of overrunning) and
-`nthreads`.
+pair-list three-centre tensors. The C counterparts are `gtoint_overlap`, `gtoint_kinetic`, ... (section 2.1):
+buffer capacity `nout` in doubles, trailing `gtoint_exec_options*` (NULL = defaults).
 
 The vector-returning overloads value-initialise their result serially; for very large tensors
 use the pointer form with a buffer you allocated and touched once.
@@ -270,8 +304,8 @@ All signs and definitions: [conventions.md](conventions.md#4-operators-and-sign-
   overlaps of shifted-power shells.
 * **Range separation** `omega`: `0` -> `1/r`, `> 0` -> `erf(omega r)/r`, `< 0` -> `erfc(|omega| r)/r`;
   `erf + erfc = 1/r`: for `(P|Q)` of water/def2-universal-jkfit with `omega = +-0.4` the largest deviation of the sum
-  from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `gtoint_exec_options`, or the
-  `omega` argument of the older C functions).
+  from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `gtoint_exec_options::omega`; the
+  shell-block engine functions take a plain `omega` argument).
 
 ## 6. Screening
 
@@ -289,7 +323,7 @@ upper bound of the absolute value of every element of the block is below the thr
 (`|(ab|cd)| <= Q_ab Q_cd`, `|(ab|P)| <= Q_ab Q_P`, `|(P|Q)| <= Q_P Q_Q`, valid for `1/r`, erf and erfc), and a
 Gaussian-envelope bound for the three-centre overlap. Hence `|screened - unscreened| < threshold` for every
 element (up to rounding of the bound), and blocks that *are* computed are bit-identical to the
-unscreened ones. One-electron drivers and all derivative drivers never screen.
+unscreened ones. One-electron drivers and the derivative drivers never screen (the one exception, `coulomb_3c_gradient`, is in section 8).
 
 **Density-contracted drivers** additionally skip blocks whose bound times the density block maximum
 (`gamma`, `build_jk`) or the coefficient maximum (`J`) is below the threshold: each skipped block changes an
@@ -323,7 +357,7 @@ system class, and keep `Rigorous` for reference results.
 
 Library threads are OpenMP threads (`GTOINT_OPENMP` != `OFF`).
 
-* `ExecOptions::nthreads` (C: `nthreads` / `gtoint_exec_options::nthreads`): number of threads of the team;
+* `ExecOptions::nthreads` (C: `gtoint_exec_options::nthreads`): number of threads of the team;
   `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. The library never
   calls `omp_set_num_threads` and does not change the caller's OpenMP ICVs.
 * Work is cut into tasks of about equal estimated cost (shell pair x range of kets or auxiliary shells),
@@ -370,7 +404,10 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   `Shell::atom` (set by `make_basis`; `std::invalid_argument` otherwise). `nuclear_gradient` returns the
   function-centre *and* charge-position parts (charge `k` goes to atom `qatom[k]`; empty `qatom`: atom `k`;
   `-1`: dropped, for fixed external charges).
-* The derivative drivers do not screen; results are bit-identical for every thread count.
+* Screening: `coulomb_3c_gradient` skips (pair, auxiliary shell) contributions whose Schwarz bound times the density and
+  coefficient maxima is below `opt.screening.threshold` (default 1e-14; `Screening::off()` for exact); the whole-tensor
+  derivative drivers, the engine and the other gradient helpers compute every block. Results are bit-identical for every
+  thread count.
 
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
@@ -423,16 +460,13 @@ A failed driver leaves its output buffer in an unspecified state. Printed exampl
 have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for element Z=60`.
 
 **C ABI.** No exception crosses it. Every function returns an `int`: `GTOINT_OK` (0),
-`GTOINT_ERR_INVALID_ARGUMENT` (1: null pointer, bad `l`/order/index, inconsistent bases), `GTOINT_ERR_BUFFER_TOO_SMALL` (2),
+`GTOINT_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `GTOINT_ERR_BUFFER_TOO_SMALL` (2),
 `GTOINT_ERR_IO` (3: basis file unreadable/malformed, element missing), `GTOINT_ERR_OUT_OF_MEMORY` (4),
 `GTOINT_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `gtoint_last_error()` returns the message
-of the **calling thread** (valid until the next gtoint call on that thread; never NULL; `gtoint_deriv_last_error()`
-is an alias). **The contracted drivers (`gtoint_fitter_*`, `gtoint_build_jk`, `gtoint_contract_3c_*`,
-`gtoint_coulomb_matrix_ri`, `gtoint_fit_density`) report through a separate thread-local message,
-`gtoint_contracted_last_error()`**; check both or the right one (`examples/c_df/main.c` prints both).
-`*_create` sets `*out = NULL` on failure; `*_destroy(NULL)` is fine. Every output capacity is checked
-(`nout`, `nD`, `nc`, ...): too small gives `GTOINT_ERR_BUFFER_TOO_SMALL` and nothing is written; the
-engine functions then store the required size in `*nwritten`. Example (Python, `ctypes`):
+of the **calling thread** (valid until the next gtoint call on that thread; never NULL). It is the only
+error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
+`*_destroy(NULL)` is fine. Capacities and lengths are checked as described in section 2.1; the engine
+functions store the required size in `*nwritten` when `nout` is too small. Example (Python, `ctypes`):
 
     expected error: gtoint status 3: cannot open basis file: data/basis\no-such-basis.gbs
 

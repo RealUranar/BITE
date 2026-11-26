@@ -72,7 +72,7 @@ are *not* orthogonalised. A contracted function with non-positive norm is reject
     offset(0) = 0,  offset(i+1) = offset(i) + dim(i)                  (shells in the order given to Basis)
 
 `make_basis` creates the shells atom by atom (all shells of atom 0 in file order, then atom 1, ...),
-sets `Shell::atom`, and splits `SP`/`L` shells of a basis-set file into an s and a p shell. Files
+sets `Shell::atom`, and splits `SP` shells (and `L` shells with three columns) of a basis-set file into an s and a p shell; `L` with two columns is l = 8. Files
 parsed by `parse_gaussian94` always give `ncontr = 1` shells (a "general contraction" written as
 separate blocks with zero coefficients stays several shells); `ncontr > 1` only arises from shells
 you build yourself.

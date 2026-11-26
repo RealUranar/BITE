@@ -36,6 +36,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "integrals/erfc_seeds.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 #include "math/boys.hpp"
@@ -278,19 +279,25 @@ void coulomb_3c_core(const ShellPairData& ab, const ShellPairData& c, double ome
   } else {
     std::memset(seeds, 0, sz(npp) * sz(ncombo) * sz(ns) * sizeof(double));
     double g[md::box_max_L + 1];
+    const double* gall = erfc_seeds_all(ab.p, npp, c.p, kc_n, R2, 0.0, sign * kTwoPi52, L0, omega, ws);
     for (int k = 0; k < npp; ++k) {
       const double p = ab.p[k];
       double* sd = seeds + sz(k) * sz(ncombo) * sz(ns);
       for (int kk = 0; kk < kc_n; ++kk) {
-        const double q = c.p[kk];
-        const double s = 1.0 / (p + q);
-        md::hermite_seeds_scaled(L0, p * q * s, R2[k], omega, sign * kTwoPi52 / (p * q) * std::sqrt(s), g);
+        const double* gp = g;
+        if (gall) {
+          gp = gall + (sz(k) * sz(kc_n) + sz(kk)) * sz(ns);
+        } else {
+          const double q = c.p[kk];
+          const double s = 1.0 / (p + q);
+          md::hermite_seeds_scaled(L0, p * q * s, R2[k], omega, sign * kTwoPi52 / (p * q) * std::sqrt(s), g);
+        }
         for (int j = 0; j < nj; ++j)
           for (int cc = 0; cc < ncc; ++cc) {
             const double w = c.wj[(sz(j) * sz(ncc) + sz(cc)) * sz(kc_n) + sz(kk)];
             double* s2 = sd + sz(j * ncc + cc) * sz(ns);
             const int nn = ns - 2 * j;
-            for (int n = 0; n < nn; ++n) s2[n] += w * g[n];
+            for (int n = 0; n < nn; ++n) s2[n] += w * gp[n];
           }
       }
     }
@@ -416,11 +423,15 @@ void coulomb_2c_core(const ShellPairData& a, const ShellPairData& b, double omeg
                              seeds);
   } else {
     std::memset(seeds, 0, sz(ncombo) * sz(L0 + 1) * sizeof(double));
+    const double* gall = erfc_seeds_all(a.p, Ka, b.p, Kb, nullptr, R2, sign * kTwoPi52, L0, omega, ws);
     for (int ia = 0; ia < Ka; ++ia)
       for (int ib = 0; ib < Kb; ++ib) {
         const double pa = a.p[ia], pb = b.p[ib];
         const double s = 1.0 / (pa + pb);
-        md::hermite_seeds_scaled(L0, pa * pb * s, R2, omega, sign * kTwoPi52 / (pa * pb) * std::sqrt(s), g);
+        if (gall)
+          std::memcpy(g, gall + (sz(ia) * sz(Kb) + sz(ib)) * sz(L0 + 1), sz(L0 + 1) * sizeof(double));
+        else
+          md::hermite_seeds_scaled(L0, pa * pb * s, R2, omega, sign * kTwoPi52 / (pa * pb) * std::sqrt(s), g);
         int idx = 0;
         for (int ja = 0; ja < nja; ++ja)
           for (int jb = 0; jb < njb; ++jb) {

@@ -11,6 +11,7 @@
 //   * C ABI round trip.
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -37,7 +38,7 @@ struct CBasis {  // C handle + the equivalent C++ basis
       xyz.insert(xyz.end(), a.position.begin(), a.position.end());
     }
     const std::string path = std::string(GTOINT_SOURCE_DIR) + "/data/basis/" + name + ".gbs";
-    REQUIRE(gtoint_basis_from_gaussian94(&h, path.c_str(), static_cast<int>(at.size()), Z.data(), xyz.data(), 1,
+    REQUIRE(gtoint_basis_from_gaussian94(&h, path.c_str(), static_cast<int64_t>(at.size()), Z.data(), xyz.data(), 1,
                                          GTOINT_NORM_UNIT) == GTOINT_OK);
   }
   ~CBasis() { gtoint_basis_destroy(h); }
@@ -86,7 +87,12 @@ TEST_CASE("DensityFitter: Coulomb metric, residual, variational bound, reuse (wa
       CHECK(res[static_cast<std::size_t>(d)].residual <= 1e-10);
       const Vec gd(gamma.begin() + d * static_cast<std::ptrdiff_t>(m), gamma.begin() + (d + 1) * static_cast<std::ptrdiff_t>(m));
       const Vec cref = dense_solve(M, gd, m);
-      CHECK(rel_err(std::span<const double>(c.data() + d * m, m), cref) <= 1e-8);
+      // Two backward-stable Cholesky solves (MKL / fallback, different blocking and summation order) agree to
+      // the first-order forward-error bound ||dc|| / ||c|| <= kappa(M) u, u = 2^-53 (dimension constant
+      // omitted). Fe(CO)5 / def2-universal-jkfit has kappa ~1.3e10 -> 1.4e-6; measured 1.0e-8 (sequential
+      // MKL; 0.7 % of the bound), which exceeded the former fixed 1e-8.
+      const double tol = std::max(1e-12, fit.info().condition * 0x1p-53);
+      CHECK(rel_err(std::span<const double>(c.data() + d * m, m), cref) <= tol);
       // variational bound (rho_fit|rho_fit) <= (rho|rho); projection == metric_norm without constraint
       const JKResult jk = build_jk(orb, std::span<const double>(D.data() + d * n * n, n * n), true, false);
       const double exact = trace_product(D.data() + d * n * n, jk.J.data(), n * n);
@@ -327,16 +333,16 @@ TEST_CASE("contracted C ABI") {
   Vec gamma(m), J(n * n), K(n * n), c(m), Jri(n * n), nP(m);
   gtoint_exec_options eo;
   REQUIRE(gtoint_exec_options_init(&eo) == GTOINT_OK);
-  CHECK(gtoint_contract_3c_density(orb.h, aux.h, GTOINT_METRIC_COULOMB, &eo, 1, D.data(), static_cast<int64_t>(D.size()),
-                                   gamma.data(), static_cast<int64_t>(m)) == GTOINT_OK);
+  CHECK(gtoint_contract_3c_density(orb.h, aux.h, GTOINT_METRIC_COULOMB, 1, D.data(), static_cast<int64_t>(D.size()),
+                                   gamma.data(), static_cast<int64_t>(m), &eo) == GTOINT_OK);
   CHECK(bit_equal(gamma, contract_3c_density(orb.basis, aux.basis, FitMetric::Coulomb, D)));
-  CHECK(gtoint_contract_3c_density(orb.h, aux.h, GTOINT_METRIC_COULOMB, &eo, 1, D.data(), static_cast<int64_t>(D.size()),
-                                   gamma.data(), static_cast<int64_t>(m - 1)) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(std::string(gtoint_contracted_last_error()).find("too small") != std::string::npos);
-  CHECK(gtoint_contract_3c_density(orb.h, aux.h, 7, nullptr, 1, D.data(), static_cast<int64_t>(D.size()), gamma.data(),
-                                   static_cast<int64_t>(m)) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_contract_3c_coefficients(orb.h, aux.h, GTOINT_METRIC_OVERLAP, nullptr, 1, gamma.data(),
-                                        static_cast<int64_t>(m), J.data(), static_cast<int64_t>(J.size())) == GTOINT_OK);
+  CHECK(gtoint_contract_3c_density(orb.h, aux.h, GTOINT_METRIC_COULOMB, 1, D.data(), static_cast<int64_t>(D.size()),
+                                   gamma.data(), static_cast<int64_t>(m - 1), &eo) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
+  CHECK(gtoint_contract_3c_density(orb.h, aux.h, 7, 1, D.data(), static_cast<int64_t>(D.size()), gamma.data(),
+                                   static_cast<int64_t>(m), nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_contract_3c_coefficients(orb.h, aux.h, GTOINT_METRIC_OVERLAP, 1, gamma.data(),
+                                        static_cast<int64_t>(m), J.data(), static_cast<int64_t>(J.size()), nullptr) == GTOINT_OK);
   CHECK(bit_equal(J, contract_3c_coefficients(orb.basis, aux.basis, FitMetric::Overlap, gamma)));
   CHECK(gtoint_function_integrals(aux.h, nP.data(), static_cast<int64_t>(m)) == GTOINT_OK);
   CHECK(bit_equal(nP, function_integrals(aux.basis)));
@@ -353,31 +359,31 @@ TEST_CASE("contracted C ABI") {
   CHECK(gtoint_fitter_info(f, &info) == GTOINT_OK);
   CHECK(info.method == GTOINT_FIT_CHOLESKY);
   gtoint_fit_result res;
-  CHECK(gtoint_fitter_fit(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), c.data(), static_cast<int64_t>(m), &res) ==
+  CHECK(gtoint_fitter_fit(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), c.data(), static_cast<int64_t>(m), &res, 1) ==
         GTOINT_OK);
   CHECK(std::fabs(res.charge_fit - 10.0) <= 1e-11);
   CHECK(std::fabs(res.charge_target - 10.0) <= 1e-11);
   Vec c2(m);
-  CHECK(gtoint_fit_density(orb.h, aux.h, &fo, 1, D.data(), static_cast<int64_t>(D.size()), c2.data(), static_cast<int64_t>(m),
-                           nullptr) == GTOINT_OK);
+  CHECK(gtoint_fit_density(orb.h, aux.h, 1, D.data(), static_cast<int64_t>(D.size()), c2.data(), static_cast<int64_t>(m),
+                           nullptr, 0, &fo) == GTOINT_OK);
   CHECK(bit_equal(c, c2));
   CHECK(gtoint_fitter_coulomb_matrix(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), Jri.data(),
                                      static_cast<int64_t>(Jri.size())) == GTOINT_OK);
   CHECK(gtoint_fitter_destroy(f) == GTOINT_OK);
   CHECK(gtoint_fitter_destroy(nullptr) == GTOINT_OK);
   Vec Jri2(n * n);
-  CHECK(gtoint_coulomb_matrix_ri(orb.h, aux.h, nullptr, 1, D.data(), static_cast<int64_t>(D.size()), Jri2.data(),
-                                 static_cast<int64_t>(Jri2.size())) == GTOINT_OK);
+  CHECK(gtoint_coulomb_matrix_ri(orb.h, aux.h, 1, D.data(), static_cast<int64_t>(D.size()), Jri2.data(),
+                                 static_cast<int64_t>(Jri2.size()), nullptr) == GTOINT_OK);
   CHECK(bit_equal(Jri2, coulomb_matrix_ri(orb.basis, aux.basis, D)));
-  CHECK(gtoint_build_jk(orb.h, &eo, 1, D.data(), static_cast<int64_t>(D.size()), J.data(), static_cast<int64_t>(J.size()),
-                        K.data(), static_cast<int64_t>(K.size())) == GTOINT_OK);
+  CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J.data(), static_cast<int64_t>(J.size()),
+                        K.data(), static_cast<int64_t>(K.size()), &eo) == GTOINT_OK);
   const JKResult x = build_jk(orb.basis, D);
   CHECK(bit_equal(J, x.J));
   CHECK(bit_equal(K, x.K));
-  CHECK(gtoint_build_jk(orb.h, &eo, 1, D.data(), static_cast<int64_t>(D.size()), nullptr, 0, K.data(),
-                        static_cast<int64_t>(K.size())) == GTOINT_OK);
-  CHECK(gtoint_build_jk(orb.h, &eo, 1, D.data(), static_cast<int64_t>(D.size() - 1), nullptr, 0, K.data(),
-                        static_cast<int64_t>(K.size())) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), nullptr, 0, K.data(),
+                        static_cast<int64_t>(K.size()), &eo) == GTOINT_OK);
+  CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size() - 1), nullptr, 0, K.data(),
+                        static_cast<int64_t>(K.size()), &eo) == GTOINT_ERR_INVALID_ARGUMENT);
   gtoint_fitter* bad = reinterpret_cast<gtoint_fitter*>(1);
   fo.solver = 9;
   CHECK(gtoint_fitter_create(&bad, aux.h, &fo) == GTOINT_ERR_INVALID_ARGUMENT);

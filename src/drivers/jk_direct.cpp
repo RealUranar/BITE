@@ -10,8 +10,12 @@
 //     J = (Jacc + Jacc^T) / 4,   K = (Kacc + Kacc^T) / 8.
 // (Each element of a full quartet block is visited once per orbit member it represents; the transposes
 // collect the mirror images.) Bit-identical for every thread count.
+// Memory: at most max(1, ExecOptions::buffer_bytes / (8 (lenJ + lenK))) chunk buffers exist at a time (a chunk
+// waits until the chunk `window` places before it has been folded), independent of the thread count.
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -147,7 +151,18 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   const size_t lenJ = wantJ ? ndens * n2 : 0, lenK = wantK ? ndens * n2 : 0;
   std::vector<double> acc(lenJ + lenK, 0.0);
   OrderedFold fold(nch, lenJ + lenK, acc.data());
-  parallel_tasks(nch, nt, [&](size_t c, ThreadState& st) {
+  // Memory bound: chunk c may start only once chunk c - window has been folded, so at most `window` chunk
+  // buffers exist at a time (window = opt.buffer_bytes / buffer size, >= 1). Chunks are handed out in
+  // increasing order, so the oldest unfolded chunk is always running (never waiting): no deadlock. The window
+  // decides only WHEN a chunk runs, never what it adds or in which order buffers are folded.
+  const size_t buf_bytes = std::max<size_t>(1, (lenJ + lenK) * sizeof(double));
+  const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
+  std::mutex wmtx;
+  std::condition_variable wcv;
+  std::vector<char> finished(nch, 0);
+  size_t folded = 0;
+  bool aborted = false;
+  auto chunk_body = [&](size_t c, ThreadState& st) {
     double* buf = fold.acquire();
     auto quartet = [&](size_t p, size_t q) {
       {
@@ -225,6 +240,29 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
         for (std::uint64_t q = lo; q < hi; ++q) quartet(static_cast<size_t>(p), static_cast<size_t>(q));
       }
     fold.submit(c, buf);
+  };
+  parallel_tasks(nch, nt, [&](size_t c, ThreadState& st) {
+    {
+      std::unique_lock<std::mutex> lk(wmtx);
+      wcv.wait(lk, [&] { return aborted || c < folded + window; });
+      if (aborted) return;  // another chunk threw; parallel_tasks rethrows its exception
+    }
+    try {
+      chunk_body(c, st);
+    } catch (...) {
+      {
+        std::lock_guard<std::mutex> lk(wmtx);
+        aborted = true;
+      }
+      wcv.notify_all();
+      throw;
+    }
+    {
+      std::lock_guard<std::mutex> lk(wmtx);
+      finished[c] = 1;
+      while (folded < nch && finished[folded]) ++folded;
+    }
+    wcv.notify_all();
   });
 
   for (size_t d = 0; d < ndens; ++d)

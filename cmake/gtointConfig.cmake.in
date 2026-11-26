@@ -5,6 +5,8 @@ include(CMakeFindDependencyMacro)
 # transitive usage requirements (INTERFACE of gtoint::gtoint_openmp / gtoint::gtoint_blas).
 set(gtoint_OPENMP "@GTOINT_OPENMP@")
 set(gtoint_BLAS "@GTOINT_BLAS@")
+# ON: gtoint::gtoint is a shared library (its directory <prefix>/bin must be on PATH at run time on Windows)
+set(gtoint_SHARED "@GTOINT_BUILD_SHARED@")
 # Windows + Intel OpenMP: runtime DLL to copy next to executables (or put its directory on PATH).
 set(gtoint_OPENMP_RUNTIME "@GTOINT_OPENMP_RUNTIME_DLL@")
 

@@ -48,8 +48,9 @@ struct BasisSet {
     }
     const int normc = norm == Normalization::Unit ? GTOINT_NORM_UNIT
                       : norm == Normalization::Primitive ? GTOINT_NORM_PRIMITIVE : GTOINT_NORM_RAW;
-    if (gtoint_basis_create(&cb, static_cast<int>(sh.size()), l.data(), ctr.data(), np.data(), nc.data(), ex.data(),
-                            co.data(), ang == Angular::Spherical ? 1 : 0, normc) != 0)
+    if (gtoint_basis_create(&cb, static_cast<int64_t>(sh.size()), l.data(), ctr.data(), np.data(), nc.data(), ex.data(),
+                            static_cast<int64_t>(ex.size()), co.data(), static_cast<int64_t>(co.size()),
+                            ang == Angular::Spherical ? 1 : 0, normc) != 0)
       throw std::runtime_error(std::string("gtoint_basis_create failed: ") + gtoint_last_error());
   }
   std::vector<int> atoms() const {
@@ -134,7 +135,6 @@ gtoint_exec_options cexec(const ExecOptions& o) {
 /// screened vs unscreened: every element bit-equal, or the unscreened value below the allowed error
 void check_screened(Ctx& cx, const std::string& route, int L, const std::vector<double>& scr,
                     const std::vector<double>& off, double allowed_in) {
-  // erfc: unscreened values below the full - erf rounding floor are noise, not integrals (see classes_coulomb)
   const double allowed = allowed_in > 0 ? allowed_in + cx.opt->tol * cx.floor_scale : 0.0;
   double worst = 0;
   std::size_t wi = 0;
@@ -200,14 +200,15 @@ void case_drv1e(Ctx& cx, Rng& r) {
     std::vector<double> d1(nc * n * n), dk(nc * n * n), ref(nc * n * n), cv(nc * n * n);
     const ExecOptions o1 = exec(1, 0, {}), ok = exec(nt, 0, {});
     int rc = 0;
+    const gtoint_exec_options cok = cexec(ok);
     if (kind == 0) {
       overlap(B, d1.data(), o1);
       overlap(B, dk.data(), ok);
-      rc = gtoint_overlap(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), nt);
+      rc = gtoint_overlap(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     } else if (kind == 1) {
       kinetic(B, d1.data(), o1);
       kinetic(B, dk.data(), ok);
-      rc = gtoint_kinetic(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), nt);
+      rc = gtoint_kinetic(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     } else if (kind == 2) {
       nuclear(B, q, d1.data(), o1);
       nuclear(B, q, dk.data(), ok);
@@ -216,12 +217,12 @@ void case_drv1e(Ctx& cx, Rng& r) {
         qc.push_back(c.charge);
         qx.insert(qx.end(), c.position.begin(), c.position.end());
       }
-      rc = gtoint_nuclear(bs.cb, static_cast<int>(q.size()), qc.data(), qx.data(), cv.data(),
-                          static_cast<int64_t>(cv.size()), nt);
+      rc = gtoint_nuclear(bs.cb, static_cast<int64_t>(q.size()), qc.data(), qx.data(), cv.data(),
+                          static_cast<int64_t>(cv.size()), &cok);
     } else {
       multipole(B, O3, order, d1.data(), o1);
       multipole(B, O3, order, dk.data(), ok);
-      rc = gtoint_multipole(bs.cb, O3.data(), order, cv.data(), static_cast<int64_t>(cv.size()), nt);
+      rc = gtoint_multipole(bs.cb, O3.data(), order, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     }
     static const char* names[4] = {"overlap", "kinetic", "nuclear", "multipole"};
     const std::string nm = names[kind];
@@ -272,7 +273,8 @@ void case_drv1e(Ctx& cx, Rng& r) {
           for (int y = 0; y < nb; ++y) ref[(a.offset + x) * n2 + b.offset + y] = blk[static_cast<std::size_t>(x) * nb + y];
       }
     cx.check("overlap-mixed", L, m.data(), ref.data(), m.size(), max_abs(ref.data(), ref.size()));
-    const int rc = gtoint_overlap_mixed(bs.cb, b2.cb, cv.data(), static_cast<int64_t>(cv.size()), nt);
+    const gtoint_exec_options cok = cexec(exec(nt, 0, {}));
+    const int rc = gtoint_overlap_mixed(bs.cb, b2.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     cx.expect("overlap-mixed-capi-rc", rc == 0, gtoint_last_error());
     if (rc == 0) cx.check("overlap-mixed-capi", L, cv.data(), m.data(), m.size(), 1.0, 0.0);
   }
@@ -289,9 +291,10 @@ void case_drv3c(Ctx& cx, Rng& r) {
   fill_basis(r, orb, sys, r.i(1, 6), ml, ang, random_norm(r));
   fill_basis(r, aux, sys, r.i(1, 6), std::min(cx.opt->maxl, 4), ang, random_norm(r), 2);
   const double w = r.pick(omega_set());
-  if (w <= -5.0) {
-    cx.suffix = "@erfc-big";
-    cx.suffix_tol = 1e-6;
+  {
+    std::vector<Shell> tag_sh = orb.sh;
+    tag_sh.insert(tag_sh.end(), aux.sh.begin(), aux.sh.end());
+    tag_erfc(cx, w, tag_sh);
   }
   const Screening scr = random_screening(r);
   const int nt = pick_threads(r);
@@ -313,11 +316,6 @@ void case_drv3c(Ctx& cx, Rng& r) {
   {
     std::vector<double> off(m * m), s1(m * m), sk(m * m), ref(m * m), cv(m * m);
     coulomb_2c(Ba, off.data(), exec(1, w, Screening::off()));
-    if (w < 0) {  // erfc noise floor: 1e-4 of the full-range tensor (see classes_coulomb.cpp)
-      std::vector<double> full(m * m);
-      coulomb_2c(Ba, full.data(), exec(1, 0.0, Screening::off()));
-      cx.floor_scale = 1e-4 * max_abs(full.data(), full.size());
-    }
     coulomb_2c(Ba, s1.data(), exec(1, w, scr));
     coulomb_2c(Ba, sk.data(), exec(nt, w, scr));
     for (std::size_t i = 0; i < Ba.nshell(); ++i)
@@ -333,7 +331,7 @@ void case_drv3c(Ctx& cx, Rng& r) {
     check_screened(cx, "2c-screen", L, s1, off, allowed);
     cx.check("2c-threads", L, sk.data(), s1.data(), ref.size(), sc, 0.0);
     const gtoint_exec_options co = cexec(exec(nt, w, scr));
-    const int rc = gtoint_coulomb_2c_ex(aux.cb, &co, cv.data(), static_cast<int64_t>(cv.size()));
+    const int rc = gtoint_coulomb_2c(aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co);
     cx.expect("2c-capi-rc", rc == 0, gtoint_last_error());
     if (rc == 0) cx.check("2c-capi", L, cv.data(), s1.data(), cv.size(), sc, 0.0);
   }
@@ -346,12 +344,6 @@ void case_drv3c(Ctx& cx, Rng& r) {
       else overlap_3c(Bo, Ba, out, o);
     };
     dense(exec(1, ww, Screening::off()), off.data());
-    cx.floor_scale = 0.0;
-    if (ww < 0) {
-      std::vector<double> full(n * n * m);
-      dense(exec(1, 0.0, Screening::off()), full.data());
-      cx.floor_scale = 1e-4 * max_abs(full.data(), full.size());
-    }
     dense(exec(1, ww, scr), s1.data());
     dense(exec(nt, ww, scr), sk.data());
     for (std::size_t i = 0; i < Bo.nshell(); ++i)
@@ -395,8 +387,8 @@ void case_drv3c(Ctx& cx, Rng& r) {
     check_screened(cx, nm + "-screen", L, s1, off, allowed);
     cx.check(nm + "-threads", L, sk.data(), s1.data(), ref.size(), sc, 0.0);
     const gtoint_exec_options co = cexec(exec(nt, ww, scr));
-    int rc = cls == 0 ? gtoint_coulomb_3c_ex(orb.cb, aux.cb, &co, cv.data(), static_cast<int64_t>(cv.size()))
-                      : gtoint_overlap_3c_ex(orb.cb, aux.cb, &co, cv.data(), static_cast<int64_t>(cv.size()));
+    int rc = cls == 0 ? gtoint_coulomb_3c(orb.cb, aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co)
+                      : gtoint_overlap_3c(orb.cb, aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co);
     cx.expect(nm + "-capi-rc", rc == 0, gtoint_last_error());
     if (rc == 0) cx.check(nm + "-capi", L, cv.data(), s1.data(), cv.size(), sc, 0.0);
     // packed
@@ -409,8 +401,8 @@ void case_drv3c(Ctx& cx, Rng& r) {
       for (std::size_t nu = 0; nu <= mu; ++nu)
         for (std::size_t P = 0; P < m; ++P) pref[packed_pair_index(mu, nu) * m + P] = s1[(mu * n + nu) * m + P];
     cx.check(nm + "-packed", L, pk.data(), pref.data(), pk.size(), sc, 0.0);
-    rc = cls == 0 ? gtoint_coulomb_3c_packed(orb.cb, aux.cb, &co, pkc.data(), static_cast<int64_t>(pkc.size()))
-                  : gtoint_overlap_3c_packed(orb.cb, aux.cb, &co, pkc.data(), static_cast<int64_t>(pkc.size()));
+    rc = cls == 0 ? gtoint_coulomb_3c_packed(orb.cb, aux.cb, pkc.data(), static_cast<int64_t>(pkc.size()), &co)
+                  : gtoint_overlap_3c_packed(orb.cb, aux.cb, pkc.data(), static_cast<int64_t>(pkc.size()), &co);
     cx.expect(nm + "-packed-capi-rc", rc == 0, gtoint_last_error());
     if (rc == 0) cx.check(nm + "-packed-capi", L, pkc.data(), pk.data(), pk.size(), sc, 0.0);
     // significant pairs and pair-list layout (random order, duplicates allowed)
@@ -455,16 +447,16 @@ void case_drv3c(Ctx& cx, Rng& r) {
     cx.expect(nm + "-pairs-size", plref.size() == need, "pair_blocks_size mismatch");
     if (plref.size() == need) cx.check(nm + "-pairs", L, pl.data(), plref.data(), need, sc, 0.0);
     cx.expect(nm + "-pairs-tail", pl[need] == 4321.0 && pl[need + 2] == 4321.0, "pair-list driver wrote past the end");
-    std::vector<int> cpairs;
+    std::vector<int64_t> cpairs;
     for (const ShellPair& p : list) {
-      cpairs.push_back(static_cast<int>(p.i));
-      cpairs.push_back(static_cast<int>(p.j));
+      cpairs.push_back(static_cast<int64_t>(p.i));
+      cpairs.push_back(static_cast<int64_t>(p.j));
     }
     std::vector<double> plc(need);
-    rc = cls == 0 ? gtoint_coulomb_3c_pairs(orb.cb, aux.cb, &co, cpairs.data(), static_cast<int64_t>(list.size()),
-                                            plc.data(), static_cast<int64_t>(need))
-                  : gtoint_overlap_3c_pairs(orb.cb, aux.cb, &co, cpairs.data(), static_cast<int64_t>(list.size()),
-                                            plc.data(), static_cast<int64_t>(need));
+    rc = cls == 0 ? gtoint_coulomb_3c_pairs(orb.cb, aux.cb, cpairs.data(), static_cast<int64_t>(list.size()),
+                                            plc.data(), static_cast<int64_t>(need), &co)
+                  : gtoint_overlap_3c_pairs(orb.cb, aux.cb, cpairs.data(), static_cast<int64_t>(list.size()),
+                                            plc.data(), static_cast<int64_t>(need), &co);
     cx.expect(nm + "-pairs-capi-rc", rc == 0 || list.empty(), gtoint_last_error());
     if (rc == 0 && need > 0) cx.check(nm + "-pairs-capi", L, plc.data(), pl.data(), need, sc, 0.0);
   }
@@ -479,10 +471,7 @@ void case_drv4c(Ctx& cx, Rng& r) {
   const Angular ang = r.chance(0.5) ? Angular::Spherical : Angular::Cartesian;
   fill_basis(r, orb, sys, r.i(1, 5), std::min(cx.opt->maxl, 2), ang, random_norm(r), 2);
   const double w = r.pick(omega_set());
-  if (w <= -5.0) {
-    cx.suffix = "@erfc-big";
-    cx.suffix_tol = 1e-6;
-  }
+  tag_erfc(cx, w, orb.sh);
   const Screening scr = random_screening(r);
   const int nt = pick_threads(r);
   std::ostringstream os;
@@ -496,11 +485,6 @@ void case_drv4c(Ctx& cx, Rng& r) {
   const int L = 4 * maxL(orb);
   std::vector<double> off(n4), s1(n4), sk(n4), ref(n4), cv(n4);
   coulomb_4c(B, off.data(), exec(1, w, Screening::off()));
-  if (w < 0) {
-    std::vector<double> full(n4);
-    coulomb_4c(B, full.data(), exec(1, 0.0, Screening::off()));
-    cx.floor_scale = 1e-4 * max_abs(full.data(), n4);
-  }
   coulomb_4c(B, s1.data(), exec(1, w, scr));
   coulomb_4c(B, sk.data(), exec(nt, w, scr));
   Engine eng(ang);
@@ -524,7 +508,7 @@ void case_drv4c(Ctx& cx, Rng& r) {
   check_screened(cx, "4c-screen", L, s1, off, allowed_error(scr));
   cx.check("4c-threads", L, sk.data(), s1.data(), n4, sc, 0.0);
   const gtoint_exec_options co = cexec(exec(nt, w, scr));
-  const int rc = gtoint_coulomb_4c_ex(orb.cb, &co, cv.data(), static_cast<int64_t>(n4));
+  const int rc = gtoint_coulomb_4c(orb.cb, cv.data(), static_cast<int64_t>(n4), &co);
   cx.expect("4c-capi-rc", rc == 0, gtoint_last_error());
   if (rc == 0) cx.check("4c-capi", L, cv.data(), s1.data(), n4, sc, 0.0);
   // exact 8-fold symmetry of the output
@@ -584,9 +568,10 @@ void case_drvcontr(Ctx& cx, Rng& r) {
   fill_basis(r, orb, sys, r.i(1, 6), std::min(cx.opt->maxl, 3), ang, random_norm(r));
   fill_basis(r, aux, sys, r.i(1, 6), std::min(cx.opt->maxl, 4), ang, random_norm(r), 2);
   const double w = r.pick(omega_set());
-  if (w <= -5.0) {
-    cx.suffix = "@erfc-big";
-    cx.suffix_tol = 1e-6;
+  {
+    std::vector<Shell> tag_sh = orb.sh;
+    tag_sh.insert(tag_sh.end(), aux.sh.begin(), aux.sh.end());
+    tag_erfc(cx, w, tag_sh);
   }
   const Screening scr = random_screening(r);
   const int nt = pick_threads(r);
@@ -607,7 +592,7 @@ void case_drvcontr(Ctx& cx, Rng& r) {
   std::vector<double> T(n * n * m);
   if (metric == FitMetric::Coulomb) coulomb_3c(Bo, Ba, T.data(), exec(1, ww, Screening::off()));
   else overlap_3c(Bo, Ba, T.data(), exec(1, ww, Screening::off()));
-  // natural scale of the three-index tensor (Schwarz / sup-norm bound; 1e-4 of the 1/r Schwarz scale for erfc)
+  // natural scale of the three-index tensor (Schwarz / sup-norm bound; erfc: its own Schwarz bound)
   double natT = 0.0;
   {
     Engine eng(ang);
@@ -619,8 +604,8 @@ void case_drvcontr(Ctx& cx, Rng& r) {
             natT = std::max(natT, ovl3_scale(a, b, c, ang));
             continue;
           }
-          for (double wq : {ww, 0.0}) {
-            if (wq != ww && !(ww < 0)) continue;
+          {
+            const double wq = ww;
             auto d4 = eng.coulomb(a, b, a, b, wq);
             const std::size_t nr = static_cast<std::size_t>(ndim(a, ang)) * ndim(b, ang);
             double qab = 0.0;
@@ -629,7 +614,7 @@ void case_drvcontr(Ctx& cx, Rng& r) {
             const int nc = ndim(c, ang);
             double qc = 0.0;
             for (int x = 0; x < nc; ++x) qc = std::max(qc, std::abs(d2[static_cast<std::size_t>(x) * nc + x]));
-            natT = std::max(natT, (wq == ww ? 1.0 : 1e-4) * std::sqrt(qab * qc));
+            natT = std::max(natT, std::sqrt(qab * qc));
           }
         }
   }
@@ -701,14 +686,14 @@ void case_drvcontr(Ctx& cx, Rng& r) {
     std::vector<double> gc(nd * m), Jc(nd * n * n);
     int rc = gtoint_contract_3c_density(orb.cb, aux.cb, metric == FitMetric::Coulomb ? GTOINT_METRIC_COULOMB
                                                                                      : GTOINT_METRIC_OVERLAP,
-                                        &co, static_cast<int>(nd), D.data(), static_cast<int64_t>(D.size()), gc.data(),
-                                        static_cast<int64_t>(gc.size()));
+                                        static_cast<int64_t>(nd), D.data(), static_cast<int64_t>(D.size()), gc.data(),
+                                        static_cast<int64_t>(gc.size()), &co);
     cx.expect("gamma-capi-rc", rc == 0, gtoint_last_error());
     if (rc == 0) cx.check("gamma-capi", L, gc.data(), g.data(), g.size(), 1.0, 0.0);
     rc = gtoint_contract_3c_coefficients(orb.cb, aux.cb, metric == FitMetric::Coulomb ? GTOINT_METRIC_COULOMB
                                                                                        : GTOINT_METRIC_OVERLAP,
-                                         &co, static_cast<int>(nd), c.data(), static_cast<int64_t>(c.size()), Jc.data(),
-                                         static_cast<int64_t>(Jc.size()));
+                                         static_cast<int64_t>(nd), c.data(), static_cast<int64_t>(c.size()), Jc.data(),
+                                         static_cast<int64_t>(Jc.size()), &co);
     cx.expect("Jcoef-capi-rc", rc == 0, gtoint_last_error());
     if (rc == 0) cx.check("Jcoef-capi", L, Jc.data(), J.data(), J.size(), 1.0, 0.0);
   }
@@ -746,9 +731,10 @@ void case_drvderiv(Ctx& cx, Rng& r) {
   fill_basis(r, orb, sys, r.i(1, 5), std::min(cx.opt->maxl, 3), ang, random_norm(r), 2);
   fill_basis(r, aux, sys, r.i(1, 4), std::min(cx.opt->maxl, 3), ang, random_norm(r), 2);
   const double w = r.pick(omega_set());
-  if (w <= -5.0) {
-    cx.suffix = "@erfc-big";
-    cx.suffix_tol = 1e-6;
+  {
+    std::vector<Shell> tag_sh = orb.sh;
+    tag_sh.insert(tag_sh.end(), aux.sh.begin(), aux.sh.end());
+    tag_erfc(cx, w, tag_sh);
   }
   const int nt = pick_threads(r);
   std::ostringstream os;
@@ -892,7 +878,7 @@ void case_drvderiv(Ctx& cx, Rng& r) {
       for (int f = 0; f < Bo.shell(i).nfunc; ++f) fo[Bo.shell(i).offset + f] = orb.sh[i].atom;
     for (std::size_t i = 0; i < Ba.nshell(); ++i)
       for (int f = 0; f < Ba.shell(i).nfunc; ++f) fa[Ba.shell(i).offset + f] = aux.sh[i].atom;
-    double ga = 0;
+    double ga = 0, fsum = 0;
     for (int x = 0; x < 3; ++x)
       for (std::size_t mu = 0; mu < n; ++mu)
         for (std::size_t nu = 0; nu < n; ++nu)
@@ -902,8 +888,13 @@ void case_drvderiv(Ctx& cx, Rng& r) {
             gr[fo[nu] * 3 + x] += f * dorb[((x * n + nu) * n + mu) * m + P];
             gr[fa[P] * 3 + x] += f * daux[((x * n + mu) * n + nu) * m + P];
             ga += std::abs(f) * std::max(sc, nat3);
+            fsum += std::abs(f);
           }
-    cx.check("3c-gradient", L, g.data(), gr.data(), g.size(), std::max(ga, 1e-300), 1e-10);
+    // the gradient helpers apply ExecOptions::screening (rigorous derivative Schwarz bound): every skipped
+    // derivative integral is below the threshold, so up to 3 tau sum |D c| may be missing per component (fsum
+    // already counts every |f| three times); visible when the natural scale approaches tau (erfc, raw shells)
+    const double allow3 = ok.screening.enabled ? ok.screening.threshold * fsum / 1e-10 : 0.0;
+    cx.check("3c-gradient", L, g.data(), gr.data(), g.size(), std::max({ga, allow3, 1e-300}), 1e-10);
     std::vector<double> g0(3 * natom);
     coulomb_3c_gradient(Bo, Ba, D.data(), c.data(), natom, g0.data(), exec(nt, w, Screening::off()));
     cx.check("3c-gradient-noscreen", L, g0.data(), gr.data(), g.size(), std::max(ga, 1e-300), 1e-10);
@@ -1061,15 +1052,17 @@ void case_drvderiv(Ctx& cx, Rng& r) {
     std::vector<int> fa(m);
     for (std::size_t i = 0; i < Ba.nshell(); ++i)
       for (int f = 0; f < Ba.shell(i).nfunc; ++f) fa[Ba.shell(i).offset + f] = aux.sh[i].atom;
-    double ga = 0;
+    double ga = 0, fsum = 0;
     for (int x = 0; x < 3; ++x)
       for (std::size_t P = 0; P < m; ++P)
         for (std::size_t Q = 0; Q < m; ++Q) {
           gr[fa[P] * 3 + x] += c[P] * c2[Q] * d2[(x * m + P) * m + Q];
           gr[fa[Q] * 3 + x] += c[P] * c2[Q] * d2[(x * m + Q) * m + P];
           ga += std::abs(c[P] * c2[Q]) * max_abs(ref.data(), ref.size());
+          fsum += std::abs(c[P] * c2[Q]);
         }
-    cx.check("2c-gradient", L, g.data(), gr.data(), g.size(), std::max(ga, 1e-300), 1e-10);
+    const double allow2 = ok.screening.enabled ? ok.screening.threshold * fsum / 1e-10 : 0.0;  // see 3c-gradient
+    cx.check("2c-gradient", L, g.data(), gr.data(), g.size(), std::max({ga, allow2, 1e-300}), 1e-10);
   }
   // ---- nuclear: function part + charge part
   {

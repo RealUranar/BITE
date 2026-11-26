@@ -36,8 +36,8 @@ int main(int argc, char** argv) {
     rc = 1;
     goto cleanup;
   }
-  CHECK(gtoint_overlap(basis, S, nbf * nbf, 0));
-  CHECK(gtoint_kinetic(basis, T, nbf * nbf, 0));
+  CHECK(gtoint_overlap(basis, S, nbf * nbf, NULL)); /* NULL options = defaults (all threads) */
+  CHECK(gtoint_kinetic(basis, T, nbf * nbf, NULL));
   for (i = 0; i < nbf; ++i) {
     trS += S[i * nbf + i];
     trT += T[i * nbf + i];

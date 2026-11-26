@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "integrals/deriv_kernels.hpp"
+#include "integrals/erfc_seeds.hpp"
 #include "math/boys.hpp"
 #include "math/simd.hpp"
 #include "md/hermite.hpp"
@@ -166,7 +167,7 @@ void check_same_ang(const ShellPairData& x, const ShellPairData& y) {
 // seeds[(k*ncombo + combo)*ns + n], combo = j*ncc + cc, ns = Lt + 1; prefactor and ket sign included.
 // scratch: R2, T, sc, m2a (npp each), F (ns * npp).
 void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, int Lt, double* __restrict seeds,
-                double* R2, double* T, double* sc, double* m2a, double* F) {
+                double* R2, double* T, double* sc, double* m2a, double* F, Workspace& ws) {
   const int npp = ab.nprim, kc_n = c.nprim, nj = c.nj, ncc = c.ncontr_a;
   const int ncombo = nj * ncc, ns = Lt + 1;
   const double sign = (c.la & 1) ? -1.0 : 1.0;
@@ -205,13 +206,18 @@ void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, i
       }
     }
   } else {
+    Workspace::Scope scope(ws);
+    const double* gall = erfc_seeds_all(ab.p, npp, c.p, kc_n, R2, 0.0, sign * kTwoPi52, Lt, omega, ws);
     for (int k = 0; k < npp; ++k) {
       const double p = ab.p[k];
       double* sd = seeds + sz(k) * sz(ncombo) * sz(ns);
       for (int kk = 0; kk < kc_n; ++kk) {
         const double q = c.p[kk];
         const double s = 1.0 / (p + q);
-        md::hermite_seeds_scaled(Lt, p * q * s, R2[k], omega, sign * kTwoPi52 / (p * q) * std::sqrt(s), g);
+        if (gall)
+          std::memcpy(g, gall + (sz(k) * sz(kc_n) + sz(kk)) * sz(ns), sz(ns) * sizeof(double));
+        else
+          md::hermite_seeds_scaled(Lt, p * q * s, R2[k], omega, sign * kTwoPi52 / (p * q) * std::sqrt(s), g);
         for (int j = 0; j < nj; ++j)
           for (int cc = 0; cc < ncc; ++cc) {
             const double w = c.wj[(sz(j) * sz(ncc) + sz(cc)) * sz(kc_n) + sz(kk)];
@@ -268,7 +274,7 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
   double* __restrict gath = F + nF;
   double* XT = gath + nG;
   double* Wx = XT + nX;
-  make_seeds(base, c, omega, L1, seeds, R2, T, sc, m2a, F);
+  make_seeds(base, c, omega, L1, seeds, R2, T, sc, m2a, F, ws);
 
   const int* idx_all = plan.idx.data();
   const double* kv = kt.val;
@@ -462,7 +468,10 @@ void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega,
                       double* out) {
   mask &= 7u;
   if (!mask) return;
-  if (c.la > deriv_max_l) throw std::invalid_argument("gtoint::kernel::coulomb_3c_deriv: auxiliary l too large");
+  // the C derivative is a Hermite shift of the bra index (no l+1 auxiliary), but the documented limit for
+  // differentiated shells is l <= deriv_max_l; an l = 10 auxiliary is fine when C is not differentiated
+  if (c.la > deriv_max_l && (mask & kDerivC))
+    throw std::invalid_argument("gtoint::kernel::coulomb_3c_deriv: differentiated auxiliary has l > deriv_max_l");
   const std::size_t nr = sz(ab.base.nrows), ncol = sz(c.ncontr_a) * sz(c.nfa), blk = nr * ncol, b3 = 3 * blk;
   int slot[3] = {-1, -1, -1};
   {
@@ -703,7 +712,7 @@ void coulomb_3c_deriv_contracted(const ContractedBra& cb, const ShellPairData& c
         }
       }
   }
-  make_seeds(base, c, omega, L1, seeds, R2, T, sc, m2a, F);
+  make_seeds(base, c, omega, L1, seeds, R2, T, sc, m2a, F, ws);
   const int* idx_all = plan.idx.data();
   const int* __restrict sh = shift_plan(Lb).sh.data();
   const double Cx = c.A[0], Cy = c.A[1], Cz = c.A[2];

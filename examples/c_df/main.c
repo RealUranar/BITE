@@ -15,17 +15,15 @@
 
 #include <gtoint/gtoint.h>
 
-/* Error messages: the basis / driver functions report through gtoint_last_error(), the contracted
- * drivers (fitter, build_jk, ...) through gtoint_contracted_last_error(); print both (one is empty). */
-#define CHECK(call)                                                                                    \
-  do {                                                                                                 \
-    int status_ = (call);                                                                              \
-    if (status_ != 0) {                                                                                \
-      fprintf(stderr, "error in %s (status %d): %s%s\n", #call, status_, gtoint_last_error(),          \
-              gtoint_contracted_last_error());                                                         \
-      rc = 1;                                                                                          \
-      goto cleanup;                                                                                    \
-    }                                                                                                  \
+/* Every gtoint function reports errors through gtoint_last_error(). */
+#define CHECK(call)                                                                       \
+  do {                                                                                    \
+    int status_ = (call);                                                                 \
+    if (status_ != 0) {                                                                   \
+      fprintf(stderr, "error in %s (status %d): %s\n", #call, status_, gtoint_last_error()); \
+      rc = 1;                                                                             \
+      goto cleanup;                                                                       \
+    }                                                                                     \
   } while (0)
 
 static double dot(const double* a, const double* b, int64_t n) {
@@ -79,7 +77,7 @@ int main(int argc, char** argv) {
 
   /* exact J (four-centre, integral-direct): the reference for the fit */
   CHECK(gtoint_exec_options_init(&eopt));
-  CHECK(gtoint_build_jk(orb, &eopt, 1, D, n * n, J, n * n, NULL, 0));
+  CHECK(gtoint_build_jk(orb, 1, D, n * n, J, n * n, NULL, 0, &eopt));
   rho_rho = dot(D, J, n * n); /* (rho|rho) = Tr(D J[D]) */
 
   /* Coulomb-metric fit with exact charge conservation */
@@ -87,7 +85,7 @@ int main(int argc, char** argv) {
   fopt.conserve_charge = 1;
   CHECK(gtoint_fitter_create(&fitter, aux, &fopt));
   CHECK(gtoint_fitter_info(fitter, &info));
-  CHECK(gtoint_fitter_fit(fitter, orb, 1, D, n * n, c, m, &res));
+  CHECK(gtoint_fitter_fit(fitter, orb, 1, D, n * n, c, m, &res, 1));
   err2 = rho_rho - 2.0 * res.projection + res.metric_norm; /* ||rho - rho_fit||^2, Coulomb metric */
 
   /* RI-J with the same fitter, compared with the direct J */

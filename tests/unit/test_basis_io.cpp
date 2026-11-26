@@ -92,6 +92,37 @@ TEST_CASE("parse_gaussian94: higher l letters, bare L, multi-element line") {
   }
 }
 
+TEST_CASE("parse_gaussian94: letter L is decided by the column count; SP equals three-column L") {
+  // multi-primitive shells: SP (BSE spelling) and a three-column L (original Gaussian meaning) are identical
+  const char* sp =
+      "H 0\nSP 2 1.00\n 3.0 0.1 0.4\n 1.0 0.9 0.6\n****\n";
+  const char* l3 =
+      "H 0\nL 2 1.00\n 3.0 0.1 0.4\n 1.0 0.9 0.6\n****\n";
+  const BasisSet a = parse_gaussian94(sp), b = parse_gaussian94(l3);
+  for (const BasisSet* s : {&a, &b}) {
+    const auto h = s->shells(1);
+    REQUIRE(h.size() == 2);
+    CHECK(h[0].l == 0);
+    CHECK(h[1].l == 1);
+    CHECK(h[0].exponents == std::vector<double>{3.0, 1.0});
+    CHECK(h[1].exponents == std::vector<double>{3.0, 1.0});
+    CHECK(h[0].coefficients == std::vector<double>{0.1, 0.9});
+    CHECK(h[1].coefficients == std::vector<double>{0.4, 0.6});
+  }
+  // two columns: the single shell l = 8 (BSE letter sequence S P D F G H I K L M N), also for several primitives
+  const BasisSet c = parse_gaussian94("H 0\nL 2 1.00\n 3.0 0.1\n 1.0 0.9\nM 1 1.00\n 1.0 1.0\nN 1 1.00\n 1.0 1.0\n****\n");
+  const auto h = c.shells(1);
+  REQUIRE(h.size() == 3);
+  CHECK(h[0].l == 8);
+  CHECK(h[0].coefficients == std::vector<double>{0.1, 0.9});
+  CHECK(h[1].l == 9);
+  CHECK(h[2].l == 10);
+  // mixing column counts inside one L shell is an error with the line number; SP needs three columns
+  CHECK(error_of("H 0\nL 2 1.00\n 3.0 0.1\n 1.0 0.9 0.6\n").find("line 4") != std::string::npos);
+  CHECK(error_of("H 0\nL 2 1.00\n 3.0 0.1 0.4\n 1.0 0.9\n").find("line 4") != std::string::npos);
+  CHECK(error_of("H 0\nL 1 1.00\n 3.0\n").find("line 3") != std::string::npos);
+}
+
 TEST_CASE("parse_gaussian94: errors carry line numbers") {
   CHECK(error_of("H 0\nS 1 1.00\n1.0 abc\n").find("line 3") != std::string::npos);
   CHECK(error_of("S 1 1.00\n1.0 1.0\n").find("line 1") != std::string::npos);

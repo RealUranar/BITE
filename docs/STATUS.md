@@ -43,24 +43,32 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   `coulomb_4c_diag`. Single-thread vs libcint now: (ab|P) 0.45–0.68, (ab|cd) 0.44–0.55,
   (P|Q) 0.83–0.86, 1e 0.13–0.89, ∫abP 0.64; still > 1: micro (dd|f) K=1 1.33, (ff|g) K=1 1.03.
 
-## Running (second test/fix round)
-- sonnet: configuration matrix (debug, ASan, UBSan, OpenMP off, BLAS none, arch portable/native,
-  SIMD width 1/2, no libcint), warnings/integer-overflow audit, portability wrappers, ARM64
-  syntax check, WSL Linux build if a toolchain is already installed, Linux/mac presets.
-  Build dirs `build\r-*`.
-- opus: `gtoint_stress` differential stress tool (all entry routes vs each other, vs the
-  `prototype-v0` kernels as oracle, vs libcint/identities), defect fixes + regression tests,
-  `docs/verification.md`. Build dir `build\s-stress`.
-- sonnet: `README.md`, `docs/guide.md`, `docs/conventions.md`, `docs/migrating_from_libcint.md`,
-  examples (`df_fit`, `gradient`, `c_df`, Fortran/ctypes sketches). Build dir `build\d-docs`.
+## Second test/fix round, part 1 (commits 5a86244 docs, 53267a2 fixes; 53/53 tests)
+- Docs: `README.md`, `docs/guide.md`, `docs/conventions.md`, `docs/migrating_from_libcint.md`,
+  examples `df_fit`, `gradient`, `c_df` (in the install test), Fortran/ctypes sketches.
+- Stress tool `tests/stress` (`gtoint_stress`, oracle = `prototype-v0` kernels, `stress.smoke`),
+  `docs/verification.md`; 5 defects fixed (coincident-centre parity, deriv plan cache OOB at
+  l=10, three size overflows).
+- Configuration matrix (debug, ASan, UBSan, OpenMP off/LLVM, BLAS none, arch, SIMD width 1/2,
+  no libcint, tests off), GCC 11 fixes (WSL: unit/properties/golden 30/30 with plain g++),
+  ARM64 syntax check, Linux/macOS presets (untested), `src/core/portability.hpp`.
+
+## Running (second test/fix round, part 2; launched from 53267a2)
+- sonnet, build dirs `build\a-*`: C ABI clean-up (single `gtoint_last_error`, one driver form
+  with nullable `gtoint_exec_options*`, length arguments, int64 sizes, `fit_info.note`),
+  `GTOINT_BUILD_SHARED` + ctypes ctest, header comment fixes, `gen_cart2sph.py` main guard, docs.
+- opus, build dirs `build\n-*`: direct erfc evaluation (no 1/r − erf cancellation),
+  Estimate-mode erfc screening check, config-sensitive failures (`stress.smoke` and
+  `ref.test_contracted_fit` with OpenMP off; ASan guard), `build_jk` memory cap, l=10 limits.
+  Owns `src/math`, `src/md`, `src/integrals`, `src/drivers/screening.*`, `jk_direct.cpp`.
 
 ## Next
-- Verify + commit the three results; act on the header-inconsistency list from the docs agent.
+- Verify both (default + `-DGTOINT_OPENMP=OFF` + shared build), commit.
+- Speed pass 3 (opus, after the two above so timings are clean): J-engine for contracted 3c,
+  dense 4c fill (62 % efficiency at 8 threads), screening in 3c/4c derivative drivers,
+  batched ∫abP list, (dd|f)/(ff|g) K=1 overhead, ipovlp derivative path.
 - Final clean benchmark run of all suites (`all`, `mt`, `deriv`, `contracted`) on an idle machine,
   refresh `docs/benchmarks.md`; regenerate/check golden data; final report to Daniel.
-- Possible further speed work if budget allows: J-engine for contracted 3c (no J-engine yet),
-  batched ∫abP list, 3c/4c derivative-driver screening, dense 4c fill (62 % efficiency at 8
-  threads), (dd|f)/(ff|g) K=1 overhead.
 
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
@@ -70,8 +78,10 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 - Nuclear = −Σ q_C/|r−R_C|; omega: 0 → 1/r, >0 → erf, <0 → erfc (libcint sign).
 
 ## Technical follow-ups (for the fix round)
-- (10,10|10,10) 4c block (L=40) untested (150 MB block).
-- SIMD code tested at widths 4/2/1 on x86 only; no real ARM64/NEON build yet.
+- (10,10|10,10) 4c block (L=40) untested (150 MB block) — part of the running numerics pass.
+- SIMD code tested at widths 4/2/1 on x86 only; ARM64 passes a syntax-only check, never run.
+- Linux: only a direct g++ 11 build in WSL (cmake there is 3.22, too old for the presets);
+  libcint reference tests never run off Windows; macOS, OpenBLAS, Accelerate untested.
 - `docs/benchmarks.md` still shows only the prototype baseline table — refresh at the end.
 
 ## Open issues for Daniel

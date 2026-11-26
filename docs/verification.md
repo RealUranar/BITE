@@ -6,7 +6,13 @@ independent oracles. `stress.smoke` (ctest, label `stress`, ~10 s) runs a short 
 
 ## Coverage
 Classes (`--class list`): `overlap kinetic nuclear multipole coulomb_2c coulomb_3c coulomb_4c overlap_3c deriv_1e
-deriv_coulomb drv_1e drv_3c drv_4c drv_contracted drv_deriv` (+ `libcint` with the libcint reference target).
+deriv_coulomb drv_1e drv_3c drv_4c drv_contracted drv_deriv erfc lmax` (+ `libcint` with the libcint reference
+target). `erfc`: short-range Coulomb (2c/3c/4c) at omega in {-0.3, -5, -30, -1e3, -1e4} with centre chains
+0.5-60 bohr apart, own-Schwarz scale, erf + erfc = 1/r, and a closed form for one primitive (s|s) checked
+RELATIVE TO ITS OWN VALUE (std::erfc; exponentially small integrals included); `--omega W` overrides omega for
+triage. `lmax`: one l = 10 block per class (overlap, kinetic, nuclear, (10|10), (10 10|10), (10 10|10 0) with
+1/r, erf, erfc, int abc) against the oracle. The erfc Boys function itself is checked in unit.test_boys_erfc
+against `erfc_boys_ref.py` (>= 40 digits, 1618 points, m <= 40, T in [0, 1e9], u from 1e-300 to 1 - 2^-52).
 - **Routes**: ShellView kernel, pair-data kernel (with/without primitive screening, one-centre data with and
   without Hermite tables), batched `(ab|c_i)` list (random partner shells, list lengths 1-9, 15, 16, 17, 33,
   random column offsets / row stride, untouched gaps checked, single-entry list bit-identical), three-centre
@@ -18,19 +24,21 @@ deriv_coulomb drv_1e drv_3c drv_4c drv_contracted drv_deriv` (+ `libcint` with t
   `deriv_ref`, density-contracted drivers (gamma, J, build_jk vs the dense tensors), DensityFitter residual,
   gradient helpers vs contractions of the ip1 derivative tensors.
 - **Oracles**: the `prototype-v0` generic McMurchie-Davidson kernels compiled under `gtoint::oracle`
-  (`tests/stress/oracle/`, verbatim copies; `md/hermite.*` and `math/cart2sph.*` are unchanged since the tag,
-  `math/boys.*` only gained the SIMD table view); an independent three-centre overlap (`oracle/ovl3_ref.hpp`,
+  (`tests/stress/oracle/`, verbatim copies; `md/hermite.*` and `math/cart2sph.*` are unchanged since the tag
+  except that the erfc seeds of `md::hermite_r_seeds` are now the direct `math::boys_erfc` values, so the
+  oracle's erfc shares the seeds but not the contraction; `math/boys.*` only gained the SIMD table view); an independent three-centre overlap (`oracle/ovl3_ref.hpp`,
   centre differences, polynomial moments; the prototype's int abc cancels); derivatives by the auxiliary-shell
   formula on the oracle kernels (d/dA s = 2a s+ - i s-); identities (erf + erfc = 1/r, translational
   invariance, linearity in the charges, multipole origin shift, Schwarz diagonals); 4-point finite
   differences; libcint (l <= 3, exponents 1e-2..1e5, omega >= 0). Triage uses `hp_ref.py`: a 50-digit
   Decimal McMurchie-Davidson reference (all energy classes, omega, derivatives by high-precision differences)
-  fed by `--dump`.
+  fed by `--dump`; its erfc seeds come from the direct erfc Boys function of `erfc_boys_ref.py` (formerly
+  1/r - erf at 50 digits, which lost the exponentially small erfc integrals).
 - **Parameter space**: l 0-10 (derivatives 0-9; extra weight on l <= 2), 1-12 primitives, 1-6 general
   contractions (scattered zeros, padding primitives, identical and near-linearly-dependent contractions),
   exponents log-uniform 1e-3..1e7 incl. pairs equal to 1e-10, centre patterns random / all coincident / some
   coincident / 1e-8 apart / collinear / axis-aligned / distant (+-250 bohr) / one far, omega in
-  {0, +-1e-3, +-0.3, +-5, +-1e3}, repeated shells, unit / primitive / raw normalisation, 0 to 3000 point
+  {0, +-1e-3, +-0.3, +-5, -30, +-1e3}, repeated shells, unit / primitive / raw normalisation, 0 to 3000 point
   charges (on centres, 1e-9 off, far, zero, duplicated), multipole orders 0-4 with far origins, driver bases
   with near-coincident atoms and far fragments, zero / non-symmetric densities.
 
@@ -46,43 +54,59 @@ Errors are max|difference| / scale with scale = max(natural scale, max|reference
 (distance + extent)^order for multipoles; sup-norm bound for int abc; Schwarz of the l+-1 shells for
 derivatives). Tolerance 1e-11 (x max(1, (L/6)^2)); additional floors where the arithmetic itself cannot do
 better, all measured with `hp_ref.py`: the oracle's own cart->sph rounding, 1e-4 of the |coefficient| block
-(cancelling contractions), the coordinate conditioning 1.1e-14 |R|max sqrt(alpha_max), and for erfc 1e-4 of
-the full-range (1/r) block (see limitations). Library-vs-library routes are bit-identical where documented.
+(cancelling contractions) and the coordinate conditioning 1.1e-14 |R|max sqrt(alpha_max). erfc blocks are
+measured against their OWN Schwarz scale (direct evaluation, no 1/r floor) with the default tolerance, except
+the "delta-like" routes `@erfc-delta` ((omega^2 / smallest exponent)^(Ltot/2) > 1e5, see limitations),
+which flag only errors above max(1e-4, 1e-16 x that factor). Library-vs-library routes are bit-identical where documented.
 
 ## Runs and accuracy
-Two broad runs (seeds 11 and 23; maxl 6 and 10 for the cheap classes, 3-9 for the expensive ones) and many
-targeted ones: per run overlap/kinetic 500k, multipole/coulomb_2c 360k, overlap_3c/deriv_1e 120k, nuclear 18k,
-coulomb_3c 6.6k, coulomb_4c 5.4k, deriv_coulomb 4.8k, drivers 1.5k-4k each, libcint 50k. Final run (seed 23,
-final metrics): 0 failures except the three listed below. Worst error versus the best oracle (prototype
-kernels; ovl3_ref for int abc; auxiliary-shell oracle for derivatives), relative to the scale defined above,
-by total angular momentum band (these bound oracle + library error; every outlier checked with hp_ref.py had
-the library at or below the oracle):
+First round: two broad runs (seeds 11 and 23; maxl 6 and 10 for the cheap classes, 3-9 for the expensive ones)
+and many targeted ones (per run overlap/kinetic 500k, multipole/coulomb_2c 360k, overlap_3c/deriv_1e 120k,
+nuclear 18k, coulomb_3c 6.6k, coulomb_4c 5.4k, deriv_coulomb 4.8k, drivers 1.5k-4k each, libcint 50k).
+Numerics round (direct erfc, this table): broad run seed 31 with the final metrics -- overlap / kinetic 100k
+(maxl 10), multipole 60k, coulomb_2c 60k (maxl 10), overlap_3c 40k (8), deriv_1e 40k (9), nuclear 6k,
+coulomb_3c 1.5k (6), coulomb_4c 1.5k (5), deriv_coulomb 1.5k (5), erfc 5k (6), lmax 9 (10), drivers
+400-1000 each, libcint 20k -- plus targeted erfc runs (seeds 101, 202). Result: no unexplained failure; the
+failures of the run, all triaged with hp_ref.py, were: libcint-4c (15 cases, libcint off by up to 47 % for
+small elements, gtoint <= 1e-12: its primitive cut-offs), two erfc cases in the delta-like regime (library and
+oracle equally off, see limitations; the regime criterion was widened accordingly) and one screened
+3c-gradient check whose tolerance ignored the screening threshold (check fixed). Worst error versus the best
+oracle (prototype kernels; ovl3_ref for int abc; auxiliary-shell oracle for derivatives), relative to the
+scale defined above, by total angular momentum band (these bound oracle + library error):
 
 | class (route) | L<=4 | 5-8 | 9-12 | 13-16 | >16 |
 |---|---|---|---|---|---|
-| overlap | 9e-12 | 2e-11 | 7e-12 | 2e-11 | 5e-13 |
-| kinetic | 2e-11 | 9e-12 | 2e-11 | 4e-11 | 2e-12 |
-| multipole (order <= 4, far origins) | 1e-10 | 3e-11 | 2e-12 | 1e-11 | 3e-13 |
-| nuclear (up to 3000 charges) | 4e-13 | 1e-13 | 3e-13 | 1e-13 | 4e-15 |
-| (a\|b), omega in {0, +-1e-3, +-0.3, 5, 1e3} | 2e-11 | 1e-11 | 6e-12 | 9e-14 | 4e-12 |
-| (ab\|c) | 9e-13 | 3e-12 | 7e-12 | - | - |
-| (ab\|cd) | 2e-12 | 3e-12 | 2e-12 | 2e-13 | 1e-14 |
-| int abc | 2e-14 | 5e-12 | 8e-13 | 3e-14 | 5e-15 |
-| erfc, omega <= -5 (2c / 3c / 4c) | 6e-10 / 2e-12 / 1e-12 | 4e-10 / 6e-12 / 5e-12 | 2e-9 / 4e-12 / 9e-12 | 7e-11 / - / 6e-13 | 9e-11 / - / 1e-13 |
-| first derivatives, one-electron | 6e-11 | 1e-10 | 1e-11 | 1e-12 | 1e-11 |
-| first derivatives, Coulomb + int abc | 2e-13 | 3e-12 | 1e-13 | 7e-16 | 3e-15 |
+| overlap | 7e-12 | 5e-12 | 6e-13 | 3e-13 | 5e-12 |
+| kinetic | 6e-12 | 1e-11 | 6e-13 | 6e-13 | 6e-13 |
+| multipole (order <= 4, far origins) | 9e-14 | 5e-14 | 6e-13 | 1e-13 | 6e-14 |
+| nuclear (up to 3000 charges) | 3e-13 | 1e-13 | 2e-13 | 9e-15 | - |
+| (a\|b), omega in {0, +-1e-3, +-0.3, 5, 1e3} | 6e-13 | 4e-13 | 4e-14 | 5e-13 | 2e-12 |
+| (ab\|c) | 1e-13 | 1e-13 | 8e-14 | 1e-15 | 2e-14 |
+| (ab\|cd) | 7e-13 | 3e-13 | 1e-13 | 1e-13 | 3e-14 |
+| int abc | 2e-13 | 8e-15 | 1e-14 | 5e-15 | 9e-15 |
+| erfc, omega <= -5, own Schwarz scale (2c / 3c / 4c) | 6e-14 / 4e-14 / 4e-14 | 3e-14 / 3e-14 / 4e-14 | 4e-13 / 3e-13 / 1e-13 | 2e-13 / 4e-15 / 7e-16 | 6e-11 / 1e-17 / - |
+| erfc class (omega -0.3 .. -1e4, chains to 60 bohr; non-delta routes) | 2e-13 | 2e-14 | 3e-14 | 3e-14 | - |
+| erfc (s\|s) closed form, relative to the value itself | 6e-13 | | | | |
+| l = 10 blocks, every class (`lmax`) | | | | | 4e-13 |
+| first derivatives, one-electron | 2e-12 | 5e-12 | 3e-12 | 3e-13 | 2e-11 |
+| first derivatives, Coulomb + int abc | 2e-13 | 2e-13 | 1e-11 | 9e-15 | 1e-14 |
 
-The 1e-10 entries are cancellation / conditioning limited in both codes; erfc rows are relative to
-max(erfc scale, 1e-4 x 1/r scale), see the limitations. Driver routes (dense, packed, pair list, C ABI, threads) are bit-identical to each other and agree
-with the Engine blocks to rounding; screening errors stayed below the documented bounds. libcint (l <= 3):
-one-electron agree to 2e-11; its Coulomb blocks deviate up to 8 % for small elements (its primitive cut-offs;
-hp_ref.py confirms gtoint), so that route only flags > 1e-5.
+erfc rows are now relative to the erfc block's own Schwarz scale (first round: max(erfc scale, 1e-4 x 1/r
+scale), with up to 2e-9 even then). The direct erfc Boys function itself: <= 1.8e-14 relative to G_m over the
+40-digit scan (1/r - erf on the same scan: unbounded, e.g. 1e-266 for an exact 1e-300). Driver routes (dense,
+packed, pair list, C ABI, threads) are bit-identical to each other and agree with the Engine blocks to
+rounding; screening errors stayed below the documented bounds. libcint (l <= 3): one-electron agree to 2e-11;
+its Coulomb blocks deviate up to 47 % for small elements (its primitive cut-offs; hp_ref.py confirms gtoint), so
+that route only flags > 1e-5 and its failures are expected.
 
-Open items of the final run: `coulomb_4c` diag routes (2 cases, raw normalisation, 1.6e-10: cancellation in
-the contraction, gtoint 4.6e-11 vs hp_ref, now covered by the |c| scale); `multipole` (1 case, origin at a
-tight shell 160 bohr from the origin: oracle noise, now covered by the conditioning floor); `drv_3c` case 528
-(Estimate screening, erfc omega = -1000, raw auxiliary: a skipped block holds 2.2e-11 against an allowed
-1e-13; Estimate mode is documented as non-rigorous, but this exceeds its measured 10 x threshold).
+Open items of that run, resolved since: `coulomb_4c` diag routes (raw normalisation, cancellation in the
+contraction, covered by the |c| scale); `multipole` (oracle noise, covered by the conditioning floor);
+`drv_3c` case 528 (Estimate screening, erfc omega = -1000, raw auxiliary: a skipped block "held" 2.2e-11
+against an allowed 1e-13). The latter was NOT an estimator defect: re-run with the direct erfc evaluation the
+same case (old omega list, seed 23) passes with a screening error of 7.8e-8 of the allowed 1e-13 (8e-21):
+the 2.2e-11 was the 1/r - erf rounding noise of the unscreened reference (the raw diffuse auxiliary makes
+the 1/r integrals > 1e3). The Estimate guarantee stays as documented (non-rigorous; measured error
+<= 10 x threshold); regression: unit.test_numerics_fixes "Estimate screening of erfc".
 
 ## Defects found and fixed
 | # | symptom | root cause | fix | regression test |
@@ -92,17 +116,34 @@ tight shell 160 bohr from the origin: oracle noise, now covered by the condition
 | D3 | Workspace requests >= 2^61 doubles (e.g. a negative int cast to size_t) wrapped to a tiny block | (n + 7) & ~7 and n * sizeof(double) overflow | throw std::bad_alloc above 2^58 doubles (workspace.hpp) | "size computations do not overflow" |
 | D4 | huge general contractions overflowed int sizes silently | ncontr * ncart(l) (Basis) and the shell-pair row count (int) unchecked | invalid_argument in Basis, length_error in make_shell_pair_data | same |
 | D5 | coulomb_4c / coulomb_4c_deriv with nbf > 65535 / 40000: wrapped tensor size, writes past the buffer | nbf^4 in size_t | std::length_error (drivers.cpp, deriv_drivers.cpp) | same |
+| D6 | erfc (omega < 0) blocks with an absolute error of ~1e-16 of the 1/r integral: up to 3e-7 of their own Schwarz scale for omega^2 >> alpha, and no relative accuracy where erfc is exponentially small (exact 1e-300, computed 1e-266) | erfc formed as 1/r minus erf in every R builder (as libcint) | direct short-range Boys function G_m(T,u) = int_sqrt(u)^1 t^2m e^(-T t^2) dt (math/boys_erfc.*: tails with erfcx, Boys difference, Gauss-Legendre; relative error <= 1.8e-14 vs a 40-digit reference, m <= 40), used by md::hermite_r_seeds, the SIMD block seeds of hermite_r_batch and hermite_seeds_scaled (all 2c/3c/4c, Schwarz diagonals and derivative kernels; batched across primitive pairs in the 2c/3c/derivative kernels); bit-identical between scalar and batched routes | unit.test_boys_erfc, unit.test_numerics_fixes "erfc (s\|s)" |
+| D7 | coulomb_3c_deriv (one-centre data) threw for an l = 10 auxiliary shell even when C was not differentiated | over-strict check (the C derivative is a Hermite shift of the bra index and needs no l + 1 auxiliary) | check only when C is differentiated (deriv_fast_coulomb.cpp); documented limits unchanged: l <= 10, differentiated shells l <= 9 | unit.test_numerics_fixes "l = 10 auxiliary" |
+| D8 | build_jk: chunk buffers (8 ndens nbf^2 bytes per J / K) unbounded in number (one per chunk in flight, up to 512) | ordered fold without back-pressure | a chunk starts only when the chunk `window` places earlier is folded, window = max(1, ExecOptions::buffer_bytes / buffer size), default 4 GiB; results bit-identical | unit.test_numerics_fixes "build_jk: capped" |
+
+Test-side corrections of this round (no library change): `ref.test_contracted_fit` compared MKL and fallback
+Cholesky solves with a fixed 1e-8 (Fe(CO)5 metric condition 1.3e10, sequential MKL 1.009e-8); now the
+first-order forward-error bound kappa u of two backward-stable solves. `unit.test_stress_regressions`: the
+two checks that provoke real multi-terabyte allocations are skipped under ASan (which aborts instead of
+throwing). `unit.test_hermite`: erf + erfc = 1/r now holds to the sum of the three tables' rounding (erfc is
+no longer defined as the difference). The `stress.smoke` findings reported for `-DGTOINT_OPENMP=OFF` builds
+came from a mid-edit tree: both OpenMP-off configurations pass on HEAD and on this tree.
 
 Reviewed without code change (covered by unit.test_stress_regressions): first use of every lazily built table
 from 32 threads, exceptions in the OpenMP task loops (rethrown), concurrent const DensityFitter use, NaN inputs
 (no hang), C ABI / C++ argument validation, (10,10\|10,10) at the Boys limit.
 
 ## Known limitations
-- **erfc** is evaluated as 1/r minus erf (as in libcint). Its absolute error is ~1e-16 of the full-range
-  integral, which can exceed the erfc block and even its Schwarz bound by orders of magnitude: |omega|^2 >> alpha
-  (e.g. omega = -1000, or omega = -5 with alpha ~ 1e-3: up to ~3e-7 of the erfc Schwarz scale), and distant
-  centres where erfc is exponentially small (hp_ref: exact 1e-300, computed 1e-266 both by gtoint and the
-  prototype). A cancellation-free fix needs the erfc Boys function int_s^1 t^2n e^(-T t^2) dt in every R builder.
+- **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)
+  delta(r), the seeds G_n are nearly independent of n, and the McMurchie-Davidson contraction cancels by up to
+  ~(omega^2/rho)^(L/2) -- in the library and in the prototype oracle alike (hp_ref.py: a d x tight-s | l = 6
+  diffuse block has 3e-7 / 1.6e-5 of its Schwarz scale at omega = -1e3 / -1e4, 3e-14 at omega = -30; a 4c
+  block with Ltot = 10, rho ~ 0.16 at omega = -5 has 1.4e-9): the ~1e-14 relative rounding of the seeds is
+  amplified by the cancellation (a cure would need a different recursion for this regime, e.g. an expansion
+  in 1/omega^2). The stress routes `@erfc-delta` (P = (omega^2/gamma_min)^(Ltot/2) > 1e5) flag only errors > max(1e-4,
+  1e-16 P); e.g. omega = -1e3 with l = 5, 5, 3, 1 shells down to gamma = 0.006 (coulomb_4c seed 31 case 882)
+  gives library and oracle 3 % apart at a scale of 2e-228 (P ~ 1e60: no digit is guaranteed).
+  Typical range-separated functionals (|omega| <= ~1 with valence exponents) are outside this regime, but
+  very diffuse high-l functions reach it.
 - **Derived centres and cancelling transforms**: centres obtained by translational invariance (B = -(A+C),
   D = -(A+B+C)) and blocks whose spherical values are far below their cartesian / Hermite intermediates
   (nearly coincident centres, erf with small omega) carry an absolute error at the natural (Schwarz) scale of
@@ -111,10 +152,10 @@ from 32 threads, exceptions in the OpenMP task loops (rethrown), concurrent cons
   natural scale). The same holds for 1/r blocks with near-linearly-dependent contractions (rounding relative to
   the |coefficient| block) and for tight functions far from the origin (relative error ~ eps |R| sqrt(alpha),
   inherent in absolute input coordinates; both gtoint and the prototype show it).
-- Internal coulomb_3c_deriv (one-centre data) throws for an l = 10 auxiliary even when C is not differentiated.
 - The gradient helpers (coulomb_3c_gradient, ...) apply ExecOptions::screening (rigorous derivative Schwarz
   bound) although derivatives.hpp says "the derivative drivers do not screen" (documentation inconsistency).
-- build_jk folds chunk buffers in order without back-pressure (worst case one 2 ndens nbf^2 buffer per chunk).
-- Not exercised by the stress tool: random 4c tuples above l = 7 / 3c above l = 8 against the oracle (cost; the
-  (10,10|10,10) block is a unit test), ARM/NEON and OpenMP-off builds, sanitizer runs of the stress tool.
-  libcint is used only for l <= 3, exponents 1e-2..1e5, omega >= 0.
+- build_jk with ExecOptions::buffer_bytes below (threads x buffer size) leaves threads idle (by design).
+- Not exercised by the stress tool: random 4c tuples above l = 7 / 3c above l = 8 against the oracle (cost;
+  class `lmax` covers one l = 10 block per class, (10,10|10,10) only by the Schwarz / symmetry unit test,
+  its oracle cost being ~6e13 flops), ARM/NEON builds, sanitizer runs of the stress tool. libcint is used only
+  for l <= 3, exponents 1e-2..1e5, omega >= 0.

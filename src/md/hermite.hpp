@@ -37,6 +37,10 @@
 //         i.e. seeds s_n = theta (-2 alpha')^n F_n(alpha' |R_PC|^2)
 //      R^{erfc(w)}_{tuv}(alpha, R_PC) = R_{tuv}(alpha, R_PC) - R^{erf(w)}_{tuv}(alpha, R_PC)
 //         i.e. seeds s_n = (-2 alpha)^n F_n(alpha |R_PC|^2) - theta (-2 alpha')^n F_n(alpha' |R_PC|^2)
+//                        = (-2 alpha)^n G_n(alpha |R_PC|^2, theta^2),
+//      G_n(T, u) = F_n(T) - u^(n+1/2) F_n(u T) = int_sqrt(u)^1 t^2n e^(-T t^2) dt  (positive integrand),
+//      evaluated DIRECTLY by math::boys_erfc (no cancellation of the 1/r and erf parts: the erfc seeds
+//      are accurate relative to themselves, also for |w|^2 >> alpha and exponentially small erfc).
 //  The class prefactors below are unchanged by range separation.
 //
 // ============================================================================================

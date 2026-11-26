@@ -49,4 +49,9 @@ void hermite_e_1d_from(int la, int lb, double oo2p, double XPA, double XPB, doub
 /// L <= box_max_L.
 void hermite_seeds_scaled(int L, double alpha, double R2, double omega, double scale, double* g) noexcept;
 
+/// erfc (omega < 0) seeds of n items at once: g[i*ldg + m] = hermite_seeds_scaled(L, alpha[i], R2[i], omega,
+/// scale[i]) bit for bit (math::boys_erfc_batch lanes equal the scalar call), but vectorised across items.
+void hermite_seeds_scaled_erfc_batch(int L, std::size_t n, const double* alpha, const double* R2, double omega,
+                                     const double* scale, double* g, std::size_t ldg) noexcept;
+
 }  // namespace gtoint::md
