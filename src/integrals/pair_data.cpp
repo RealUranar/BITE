@@ -9,6 +9,7 @@
 #include <mutex>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <new>
 #include <stdexcept>
@@ -401,6 +402,10 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   }
   d.L = d.la + d.lb;
   d.nherm = md::nherm(d.L);
+  // row counts are int (derivative views use 6 * nrows): refuse pairs whose function-pair count cannot be
+  // represented instead of wrapping around (huge general contractions)
+  if (static_cast<long long>(d.ncontr_a) * d.nfa * d.ncontr_b * d.nfb > std::numeric_limits<int>::max() / 8)
+    throw std::length_error("gtoint::kernel::make_shell_pair_data: shell pair has too many function pairs");
   d.nrows = d.ncontr_a * d.nfa * d.ncontr_b * d.nfb;
   d.nrows_pad = (d.nrows + 3) & ~3;
   d.e1_size = static_cast<int>(md::e_size(d.la, d.lb));
@@ -449,9 +454,13 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
       const double oo2p = 0.5 * ip;
       double P[3];
       for (int x = 0; x < 3; ++x) {
-        P[x] = (ea * d.A[x] + eb * d.B[x]) * ip;
+        // P - A, P - B from the centre difference (exact zeros for coincident centres; the absolute form
+        // (a A + b B)/p - A leaves ulp(|A|) offsets that odd Hermite terms amplify, e.g. for erf with small
+        // omega), and P from the centre of the tighter primitive (P = A exactly when A = B)
+        const double PA = -(eb * ip) * AB[x], PB = (ea * ip) * AB[x];
+        P[x] = ea >= eb ? d.A[x] + PA : d.B[x] + PB;
         // the full Gaussian-product factor K goes into the x table
-        e1d(oo2p, P[x] - d.A[x], P[x] - d.B[x], x == 0 ? K : 1.0, e + sz(x) * e1);
+        e1d(oo2p, PA, PB, x == 0 ? K : 1.0, e + sz(x) * e1);
       }
       const double s = std::sqrt(2.0 * pp);
       const double pq = kPi * ip;

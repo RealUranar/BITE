@@ -93,3 +93,24 @@ int main(void) {
 
 ## Licence
 Licence to be decided by the owner.
+
+## Platform status
+Only Windows x64 (clang-cl 22 from `.mambaenv`, MSVC STL) has the full test suite behind it. Everything else is listed with what was
+actually run; "untested" means no machine was available, not that it is known to fail. Counts are ctest entries unless noted.
+
+| Platform / configuration | Status |
+|---|---|
+| Windows x64, clang-cl, `win-clang-release` (IOMP + MKL, AVX2) | built, full suite (unit, properties, golden, ref vs libcint, install consumers, stress) |
+| Windows x64, `win-clang-debug` | built, full suite |
+| Windows x64, `GTOINT_OPENMP=OFF`, `GTOINT_BLAS=NONE`, both, `GTOINT_OPENMP=LLVM` (libomp), `GTOINT_ARCH=portable` / `native`, SIMD width 1 / 2 | built, full suite |
+| Windows x64, `GTOINT_WITH_LIBCINT_REF=OFF` (golden + unit + properties) | built, tested |
+| Windows x64, `GTOINT_BUILD_TESTS=OFF` (library + install + all `examples/` consumers) | built, install and examples run |
+| Windows x64, AddressSanitizer (`win-clang-asan`) | built; unit, properties, golden, ref run (`install.consumer` is not meaningful there) |
+| Windows x64, UndefinedBehaviorSanitizer (clang-cl, standalone runtime) | built; unit, properties, golden run, no reports |
+| Linux x86-64, g++ 11.4, `-O2`, portable (SSE2, width 2), `-march=native` (AVX2, width 4), widths 1 and 2, `-fopenmp`; no BLAS | built by a direct `g++` command line (WSL Ubuntu 22.04); unit, properties, golden run |
+| Linux x86-64, g++ 11.4, `-fsanitize=address,undefined` | unit, properties, golden run, no reports |
+| Linux, `linux-gcc-release` / `linux-clang-release` presets (CMake >= 3.25, Ninja) | untested (WSL only has CMake 3.22 and no clang) |
+| Linux, libcint reference tests | untested (not built outside Windows) |
+| macOS (AppleClang, `macos-clang-release`, Accelerate / optional libomp) | untested |
+| ARM64 (Windows `aarch64-pc-windows-msvc`, also the NEON width-2 path) | every library source compiles with `clang-cl --target=aarch64-pc-windows-msvc -fsyntax-only`; nothing linked or run |
+| `GTOINT_BLAS=OPENBLAS`, `GTOINT_BLAS=ACCELERATE` | untested |

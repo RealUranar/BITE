@@ -72,7 +72,7 @@ GTOINT_SIMD_INLINE void level_t(const double* src, const vd* X, const vd* Y, con
 template <int NV, int L, class Sink>
 GTOINT_SIMD_INLINE void propagate_t(const double* seeds, const vd* X, const vd* Y, const vd* Z, double* buf0,
                                     double* buf1, Sink& sink) noexcept {
-  constexpr int CH = NV * W;
+  static constexpr int CH = NV * W;
   [&]<int... M>(std::integer_sequence<int, M...>) {
     (
         [&] {

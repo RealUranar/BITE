@@ -78,7 +78,9 @@ struct DerivPlan {
   std::vector<double> ucoef;
 };
 
-constexpr int kMaxL = deriv_max_l;
+// Indexed by BOTH angular momenta: only the differentiated shell is limited to deriv_max_l, the other one
+// may have any supported l (<= max_angular_momentum).
+constexpr int kMaxL = max_angular_momentum;
 std::atomic<const DerivPlan*> g_dplans[2][2][kMaxL + 1][kMaxL + 1];
 std::mutex g_dplan_mutex;
 

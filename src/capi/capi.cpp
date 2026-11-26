@@ -227,14 +227,21 @@ int gtoint_basis_from_gaussian94(gtoint_basis** out, const char* path, int natom
     const gtoint::Normalization norm = norm_of(normalization);
     std::vector<gtoint::Atom> atoms;
     for (int a = 0; a < natom; ++a) atoms.push_back({Z[a], {xyz[3 * a], xyz[3 * a + 1], xyz[3 * a + 2]}});
+    // translate I/O and lookup errors outside the handlers: throwing a new exception from inside a
+    // catch block is legal but crashes the clang-cl + AddressSanitizer runtime on Windows
+    bool io_failed = false;
+    std::string io_message;
     try {
       const gtoint::BasisSet set = gtoint::load_gaussian94(path);
       *out = new gtoint_basis{gtoint::make_basis(atoms, set, angular_of(spherical), norm)};
     } catch (const std::runtime_error& e) {
-      fail(GTOINT_ERR_IO, e.what());
+      io_failed = true;
+      io_message = e.what();
     } catch (const std::out_of_range& e) {
-      fail(GTOINT_ERR_IO, e.what());
+      io_failed = true;
+      io_message = e.what();
     }
+    if (io_failed) fail(GTOINT_ERR_IO, std::move(io_message));
   });
 }
 

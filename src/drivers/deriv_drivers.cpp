@@ -325,6 +325,7 @@ void place4(double* out, size_t n, const double* blk, const size_t dim[4], const
 // carry mathematically identical values and are written once.
 void run4_ip1(const Shells& O, double* out, const ExecOptions& opt) {
   const size_t n = O.nbf;
+  if (n > 40000) throw std::length_error("gtoint::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
   require_out(out, 3 * n * n * n * n);
   if (n == 0) return;
   require_deriv_l(O);
@@ -612,6 +613,7 @@ std::vector<double> overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, con
 }
 std::vector<double> coulomb_4c_deriv(const Basis& orb, const ExecOptions& opt) {
   const size_t n = orb.nbf();
+  if (n > 40000) throw std::length_error("gtoint::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
   std::vector<double> r(3 * n * n * n * n);
   coulomb_4c_deriv(orb, r.data(), opt);
   return r;

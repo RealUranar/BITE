@@ -110,6 +110,28 @@ if(GTOINT_BUILD_TESTS)
       endif()
     endif()
   endif()
+
+  # differential stress tool (tests/stress, docs/verification.md); only the short smoke run is a ctest entry
+  file(GLOB _stress CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/stress/*.cpp"
+                                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/stress/oracle/*.cpp")
+  if(_stress)
+    add_executable(gtoint_stress ${_stress})
+    target_include_directories(gtoint_stress PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/stress")
+    target_link_libraries(gtoint_stress PRIVATE gtoint::gtoint gtoint_test_common)
+    if(GTOINT_WITH_LIBCINT_REF AND TARGET cint_ref)
+      target_sources(gtoint_stress PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/reference/libcint_adapter.cpp")
+      target_link_libraries(gtoint_stress PRIVATE cint_ref)
+      target_compile_definitions(gtoint_stress PRIVATE GTOINT_STRESS_LIBCINT=1)
+    endif()
+    gtoint_apply_options(gtoint_stress)
+    if(WIN32 AND GTOINT_OPENMP STREQUAL "IOMP")
+      add_custom_command(TARGET gtoint_stress POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "${GTOINT_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:gtoint_stress>")
+    endif()
+    add_test(NAME stress.smoke COMMAND gtoint_stress --smoke --seed 1 --count 60 --maxl 4)
+    set_tests_properties(stress.smoke PROPERTIES LABELS stress TIMEOUT 60)
+  endif()
 endif()
 
 # ---- bench / tools / reference: only when they carry a CMakeLists.txt ------

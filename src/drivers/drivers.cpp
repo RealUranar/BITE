@@ -607,6 +607,7 @@ void scatter4(double* out, size_t n, const double* blk, std::array<size_t, 4> di
 // Schwarz: |(ab|cd)| <= Q_ab Q_cd; screened quartets write exact zeros to all 8 positions.
 void run4(const Shells& O, double* out, double omega, const ExecOptions& opt) {
   const size_t n = O.nbf;
+  if (n > 65535) throw std::length_error("gtoint::coulomb_4c: nbf^4 elements exceed the addressable size");
   require_out(out, n * n * n * n);
   if (n == 0) return;
   const double tau = screen_threshold(opt);
@@ -823,6 +824,7 @@ std::vector<double> overlap_3c_pairs(const Basis& orb, const Basis& aux, std::sp
   return r;
 }
 std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt) {
+  if (orb.nbf() > 65535) throw std::length_error("gtoint::coulomb_4c: nbf^4 elements exceed the addressable size");
   std::vector<double> r(sq(sq(orb.nbf())));
   coulomb_4c(orb, r.data(), opt);
   return r;

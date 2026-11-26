@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -39,6 +40,10 @@ Basis::Basis(std::vector<Shell> shells, Angular angular, Normalization norm)
                   std::to_string(max_angular_momentum) + "]");
     if (sh.exponents.empty()) fail(s, "nprim must be >= 1 (no exponents)");
     if (sh.ncontr < 1) fail(s, "ncontr must be >= 1");
+    // every size is stored as int (ShellView::nprim, nfunc, kernel block extents): reject what cannot be
+    if (sh.exponents.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        static_cast<long long>(sh.ncontr) * ncart(sh.l) > std::numeric_limits<int>::max())
+      fail(s, "too many primitives or contracted functions (sizes must fit in int)");
     const std::size_t nprim = sh.exponents.size();
     const std::size_t ncontr = static_cast<std::size_t>(sh.ncontr);
     if (sh.coefficients.size() != ncontr * nprim)

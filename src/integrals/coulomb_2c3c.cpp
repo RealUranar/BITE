@@ -502,12 +502,13 @@ void coulomb_3c_sv1(const ShellView& a, int ia, const ShellView& b, int ib, cons
     std::memset(out, 0, sz(nrows) * sz(nf) * sizeof(double));
     return;
   }
-  double P[3], PA[3], PB[3], PC[3];
+  double PA[3], PB[3], PC[3];
   for (int x = 0; x < 3; ++x) {
-    P[x] = (ea * a.center[x] + eb * b.center[x]) * ip;
-    PA[x] = P[x] - a.center[x];
-    PB[x] = P[x] - b.center[x];
-    PC[x] = P[x] - c.A[x];
+    // from centre differences, as make_shell_pair_data (exact zeros for coincident centres)
+    const double XAB = a.center[x] - b.center[x];
+    PA[x] = -(eb * ip) * XAB;
+    PB[x] = (ea * ip) * XAB;
+    PC[x] = ea >= eb ? (a.center[x] - c.A[x]) + PA[x] : (b.center[x] - c.A[x]) + PB[x];
   }
   const double R2 = PC[0] * PC[0] + PC[1] * PC[1] + PC[2] * PC[2];
   const int nj = c.nj, kc_n = c.nprim, ns = L0 + 1;
@@ -577,7 +578,9 @@ void coulomb_sss(const ShellView& a, const ShellView& b, const ShellView& c, Ang
       if (cb == 0.0 || !(K > 0.0)) continue;
       double r2 = 0.0;
       for (int x = 0; x < 3; ++x) {
-        const double d = (ea * a.center[x] + eb * b.center[x]) * ip - c.center[x];
+        const double XAB = a.center[x] - b.center[x];
+        const double d = ea >= eb ? (a.center[x] - c.center[x]) - (eb * ip) * XAB
+                                  : (b.center[x] - c.center[x]) + (ea * ip) * XAB;
         r2 += d * d;
       }
       double sk = 0.0;

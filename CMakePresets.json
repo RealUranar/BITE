@@ -48,23 +48,45 @@
       }
     },
     {
-      "name": "linux-clang-release",
-      "displayName": "Linux clang Release (UNTESTED placeholder)",
+      "name": "linux-base",
+      "hidden": true,
       "inherits": "common-base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "GTOINT_OPENMP": "SYSTEM",
+        "GTOINT_BLAS": "NONE",
+        "GTOINT_WITH_LIBCINT_REF": "OFF"
+      }
+    },
+    {
+      "name": "linux-clang-release",
+      "displayName": "Linux clang Release (system clang >= 14, system OpenMP; BLAS: -DGTOINT_BLAS=OPENBLAS optional)",
+      "inherits": "linux-base",
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
     },
     {
+      "name": "linux-gcc-release",
+      "displayName": "Linux GCC Release (g++ >= 11, libgomp; BLAS: -DGTOINT_BLAS=OPENBLAS optional)",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
       "name": "macos-clang-release",
-      "displayName": "macOS clang Release (UNTESTED placeholder)",
+      "displayName": "macOS AppleClang Release (Accelerate; OpenMP off, opt in: -DGTOINT_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp))",
       "inherits": "common-base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GTOINT_OPENMP": "OFF",
+        "GTOINT_BLAS": "ACCELERATE",
+        "GTOINT_WITH_LIBCINT_REF": "OFF"
       }
     }
   ]

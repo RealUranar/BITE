@@ -68,7 +68,10 @@ void nuclear_batched(const ShellView& a, const ShellView& b, std::span<const Poi
         md::hermite_e_3d(la, lb, ea, eb, a.center, b.center, E);
         if (E[0] * E[esz] * E[2 * esz] == 0.0) continue;  // Gaussian product underflows
         double P[3];
-        for (int d = 0; d < 3; ++d) P[d] = (ea * a.center[d] + eb * b.center[d]) / p;
+        for (int d = 0; d < 3; ++d) {  // from the centre difference: P = A exactly for coincident centres
+          const double XAB = a.center[d] - b.center[d];
+          P[d] = ea >= eb ? a.center[d] - (eb / p) * XAB : b.center[d] + (ea / p) * XAB;
+        }
         md::hermite_r_batch_sum(L, p, P, nq, cx, cy, cz, w, 0.0, Rsum, scratch);
         md::hermite_contract_e3_r(la, lb, E, Rsum, prim);
         const ContractionIndex idx[2] = {contraction_index(a, ia), contraction_index(b, ib)};

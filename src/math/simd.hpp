@@ -248,6 +248,18 @@ GTOINT_SIMD_INLINE vi to_int(vd x) noexcept {
 /// 2^k for integer lanes -1022 <= k <= 1023.
 GTOINT_SIMD_INLINE vd pow2i(vi k) noexcept { return as_vd((k + set1i(1023)) << 52); }
 
+// ---- lane shuffles -----------------------------------------------------------------------------
+// clang and GCC >= 12 have __builtin_shufflevector; older GCC only __builtin_shuffle (mask vector).
+#if GTOINT_SIMD_WIDTH > 1
+#if GTOINT_SIMD_HAS_BUILTIN(__builtin_shufflevector)
+#define GTOINT_SHUF2(a, b, i0, i1) __builtin_shufflevector(a, b, i0, i1)
+#define GTOINT_SHUF4(a, b, i0, i1, i2, i3) __builtin_shufflevector(a, b, i0, i1, i2, i3)
+#else
+#define GTOINT_SHUF2(a, b, i0, i1) __builtin_shuffle(a, b, (vi){i0, i1})
+#define GTOINT_SHUF4(a, b, i0, i1, i2, i3) __builtin_shuffle(a, b, (vi){i0, i1, i2, i3})
+#endif
+#endif
+
 // ---- table access ------------------------------------------------------------------------------
 GTOINT_SIMD_INLINE void prefetch(const void* p) noexcept {
 #if defined(__clang__) || defined(__GNUC__)
@@ -274,20 +286,17 @@ GTOINT_SIMD_INLINE vd gather(const double* base, vi idx) noexcept {
 ///   out[c] lane l = rows[l][c],  c = 0, 1.
 GTOINT_SIMD_INLINE void load2_transpose(const double* const* rows, vd* out) noexcept {
 #if GTOINT_SIMD_WIDTH == 4
-  typedef double v2 __attribute__((vector_size(16)));
-  v2 a0, a1, a2, a3;
-  std::memcpy(&a0, rows[0], 16);
-  std::memcpy(&a1, rows[1], 16);
-  std::memcpy(&a2, rows[2], 16);
-  std::memcpy(&a3, rows[3], 16);
-  const vd u0 = __builtin_shufflevector(a0, a2, 0, 1, 2, 3);  // r0[0] r0[1] r2[0] r2[1]
-  const vd u1 = __builtin_shufflevector(a1, a3, 0, 1, 2, 3);  // r1[0] r1[1] r3[0] r3[1]
-  out[0] = __builtin_shufflevector(u0, u1, 0, 4, 2, 6);
-  out[1] = __builtin_shufflevector(u0, u1, 1, 5, 3, 7);
+  vd u0, u1;  // u0 = r0[0] r0[1] r2[0] r2[1], u1 = r1[0] r1[1] r3[0] r3[1]
+  std::memcpy(reinterpret_cast<char*>(&u0), rows[0], 16);
+  std::memcpy(reinterpret_cast<char*>(&u0) + 16, rows[2], 16);
+  std::memcpy(reinterpret_cast<char*>(&u1), rows[1], 16);
+  std::memcpy(reinterpret_cast<char*>(&u1) + 16, rows[3], 16);
+  out[0] = GTOINT_SHUF4(u0, u1, 0, 4, 2, 6);
+  out[1] = GTOINT_SHUF4(u0, u1, 1, 5, 3, 7);
 #elif GTOINT_SIMD_WIDTH == 2
   const vd a0 = load(rows[0]), a1 = load(rows[1]);
-  out[0] = __builtin_shufflevector(a0, a1, 0, 2);
-  out[1] = __builtin_shufflevector(a0, a1, 1, 3);
+  out[0] = GTOINT_SHUF2(a0, a1, 0, 2);
+  out[1] = GTOINT_SHUF2(a0, a1, 1, 3);
 #elif GTOINT_SIMD_WIDTH == 1
   out[0] = rows[0][0];
   out[1] = rows[0][1];
@@ -303,21 +312,21 @@ GTOINT_SIMD_INLINE void load2_transpose(const double* const* rows, vd* out) noex
 GTOINT_SIMD_INLINE void load4_transpose(const double* const* rows, vd* out) noexcept {
 #if GTOINT_SIMD_WIDTH == 4
   const vd r0 = load(rows[0]), r1 = load(rows[1]), r2 = load(rows[2]), r3 = load(rows[3]);
-  const vd t0 = __builtin_shufflevector(r0, r1, 0, 4, 2, 6);  // r0[0] r1[0] r0[2] r1[2]
-  const vd t1 = __builtin_shufflevector(r0, r1, 1, 5, 3, 7);  // r0[1] r1[1] r0[3] r1[3]
-  const vd t2 = __builtin_shufflevector(r2, r3, 0, 4, 2, 6);
-  const vd t3 = __builtin_shufflevector(r2, r3, 1, 5, 3, 7);
-  out[0] = __builtin_shufflevector(t0, t2, 0, 1, 4, 5);
-  out[1] = __builtin_shufflevector(t1, t3, 0, 1, 4, 5);
-  out[2] = __builtin_shufflevector(t0, t2, 2, 3, 6, 7);
-  out[3] = __builtin_shufflevector(t1, t3, 2, 3, 6, 7);
+  const vd t0 = GTOINT_SHUF4(r0, r1, 0, 4, 2, 6);  // r0[0] r1[0] r0[2] r1[2]
+  const vd t1 = GTOINT_SHUF4(r0, r1, 1, 5, 3, 7);  // r0[1] r1[1] r0[3] r1[3]
+  const vd t2 = GTOINT_SHUF4(r2, r3, 0, 4, 2, 6);
+  const vd t3 = GTOINT_SHUF4(r2, r3, 1, 5, 3, 7);
+  out[0] = GTOINT_SHUF4(t0, t2, 0, 1, 4, 5);
+  out[1] = GTOINT_SHUF4(t1, t3, 0, 1, 4, 5);
+  out[2] = GTOINT_SHUF4(t0, t2, 2, 3, 6, 7);
+  out[3] = GTOINT_SHUF4(t1, t3, 2, 3, 6, 7);
 #elif GTOINT_SIMD_WIDTH == 2
   const vd a0 = load(rows[0]), b0 = load(rows[0] + 2);
   const vd a1 = load(rows[1]), b1 = load(rows[1] + 2);
-  out[0] = __builtin_shufflevector(a0, a1, 0, 2);
-  out[1] = __builtin_shufflevector(a0, a1, 1, 3);
-  out[2] = __builtin_shufflevector(b0, b1, 0, 2);
-  out[3] = __builtin_shufflevector(b0, b1, 1, 3);
+  out[0] = GTOINT_SHUF2(a0, a1, 0, 2);
+  out[1] = GTOINT_SHUF2(a0, a1, 1, 3);
+  out[2] = GTOINT_SHUF2(b0, b1, 0, 2);
+  out[3] = GTOINT_SHUF2(b0, b1, 1, 3);
 #elif GTOINT_SIMD_WIDTH == 1
   for (int c = 0; c < 4; ++c) out[c] = rows[0][c];
 #else

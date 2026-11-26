@@ -172,7 +172,11 @@ inline void boys_one(const Table& tab, int mmax, double T, double* F, std::size_
   double f = std::sqrt(kPiOver4 / T);
   F[0] = f;
   if (mmax == 0) return;
-  const double e = std::exp(-T);
+  // For T > 700, e^{-T} < 1e-304 is far below half an ulp of (2m+1) F_m; only whether it is nonzero
+  // matters (it decides the rounding of exact ties in fmadd(2m+1, f, -e)). std::exp's behaviour for
+  // subnormal results differs between C runtimes (the debug UCRT returns 0, release a denormal), so use
+  // the same stand-in as boys_simd.cpp: DBL_MIN while e^{-T} > 0 (T <= 1075 ln2), else 0.
+  const double e = T > 700.0 ? (T > 745.13321910194110842 ? 0.0 : 2.2250738585072014e-308) : std::exp(-T);
   const double rhi = 0.5 / T;                       // 1/(2T) rounded
   const double rlo = std::fma(-rhi, T, 0.5) / T;    // its residual: 1/(2T) = rhi + rlo
   for (int m = 0; m < mmax; ++m) {

@@ -50,7 +50,12 @@ void nuclear_scalar_ref(const ShellView& a, const ShellView& b, std::span<const 
         md::hermite_e_3d(la, lb, ea, eb, a.center, b.center, E);
         if (E[0] * E[esz] * E[2 * esz] == 0.0) continue;
         double P[3];
-        for (int d = 0; d < 3; ++d) P[d] = (ea * a.center[d] + eb * b.center[d]) / p;
+        // P from the centre difference, as the library since the D1 fix (docs/verification.md): the former
+        // absolute form (a A + b B)/p left ulp offsets for coincident centres (noise in parity-zero elements)
+        for (int d = 0; d < 3; ++d) {
+          const double XAB = a.center[d] - b.center[d];
+          P[d] = ea >= eb ? a.center[d] - (eb / p) * XAB : b.center[d] + (ea / p) * XAB;
+        }
         std::memset(Rsum, 0, sz(nh) * sizeof(double));
         for (const PointCharge& c : q) {
           if (c.charge == 0.0) continue;

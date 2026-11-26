@@ -44,6 +44,9 @@ class Workspace {
 
   /// n doubles, 64-byte aligned, uninitialised. Throws std::bad_alloc only while growing.
   double* alloc(std::size_t n) {
+    // sizes beyond any addressable arena (e.g. a negative int cast to size_t) must not wrap around in the
+    // rounding below or in n * sizeof(double): fail like an allocation failure instead
+    if (n > kMaxDoubles) throw std::bad_alloc();
     n = (n + 7) & ~std::size_t{7};
     if (n == 0) n = 8;
     if (blocks_.empty() || blocks_[cur_].size - used_ < n) {
@@ -107,6 +110,7 @@ class Workspace {
     std::size_t size = 0;
   };
   static constexpr std::size_t kMinBlock = 1 << 14;  // 128 KiB
+  static constexpr std::size_t kMaxDoubles = (std::size_t{1} << 58);  // 2 EiB: never satisfiable
   static constexpr std::align_val_t kAlign{64};
 
   void add_block(std::size_t n) {
