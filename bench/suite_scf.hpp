@@ -473,6 +473,29 @@ void suite_scf_threaded(Ctx& c) {
                  1e-10 * std::max(1.0, testing::max_abs(*dens))}});
   }
 
+  // DensityFitter set-up on the Cholesky path: inverse of the factor (inverse_root), LAPACK dtrtri (MKL builds)
+  // against the forward substitution that was the only implementation before
+  for (int n : {1000, 3000}) {
+    const std::size_t un = static_cast<std::size_t>(n);
+    std::vector<double> L(un * un);
+    std::mt19937_64 rng(5);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    for (std::size_t i = 0; i < un; ++i) {
+      for (std::size_t j = 0; j < i; ++j) L[i * un + j] = L[j * un + i] = u(rng) / static_cast<double>(n);
+      L[i * un + i] = 2.0 + u(rng) * 0.5;
+    }
+    if (la::cholesky(n, L.data(), 0) != 0) continue;
+    scf_case(c, "invert_lower n=" + std::to_string(n), un * un, static_cast<double>(n) * n * n / 3.0, "flop", {1, 8},
+             [&](int nt, double* out) {
+               std::copy(L.begin(), L.end(), out);
+               la::invert_lower(n, out, nt);
+             },
+             {{"forward-substitution", [&](int, double* out) {
+                 std::copy(L.begin(), L.end(), out);
+                 la::fallback::invert_lower(n, out);
+               }, 1e-9}});
+  }
+
   // pnucp vs nuclear on the same basis
   for (const char* orb : {"def2-svp", "def2-tzvp"}) {
     const Basis o = load_basis(benz, orb);

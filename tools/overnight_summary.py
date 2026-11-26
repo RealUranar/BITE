@@ -74,7 +74,7 @@ def main():
                "Ratio = first side / second side, geometric mean over the runs with a 95 % interval.")
     out.append("")
 
-    for label in sorted(k for k in runs if not k.startswith("ab-")):
+    for label in sorted(k for k in runs if not re.match(r"ab\d*-", k)):
         rounds = runs[label]
         names = []
         for r in sorted(rounds):
@@ -101,10 +101,12 @@ def main():
                 out.append(f"| {nm} | {max(len(a), len(b))} | {am} | {bm} | - | - | - |")
         out.append("")
 
-    base = {k: v for k, v in runs.items() if k.startswith("ab-base")}
-    new = {k: v for k, v in runs.items() if k.startswith("ab-new")}
-    if base and new:
-        out.append("## A/B of two builds (new / base, paired inside each round)")
+    for group in sorted({k.split("-")[0] for k in runs if k.startswith("ab")}):
+        base = {k: v for k, v in runs.items() if k.startswith(group + "-base")}
+        new = {k: v for k, v in runs.items() if k.startswith(group + "-new")}
+        if not (base and new):
+            continue
+        out.append(f"## A/B of two builds, group {group} (new / base, paired inside each round)")
         out.append("")
         out.append("| case | n pairs | base, median (s) | new, median (s) | new / base | 95 % interval | verdict |")
         out.append("|---|---|---|---|---|---|---|")
@@ -112,7 +114,7 @@ def main():
         bt = defaultdict(list)
         nt = defaultdict(list)
         for bl in sorted(base):
-            nl = bl.replace("ab-base", "ab-new")
+            nl = bl.replace(group + "-base", group + "-new")
             if nl not in new:
                 continue
             for r in sorted(base[bl]):

@@ -118,19 +118,10 @@ struct DensityFitter::Impl {
     std::call_once(root_once, [&] {
       X.assign(n * n, 0.0);
       if (info.method == FitInfo::Method::Cholesky) {
-        // Y = L^-1 row by row (forward substitution on contiguous rows): Y_i = (e_i - sum_{k<i} L_ik Y_k) / L_ii
-        std::vector<double> Y(n * n, 0.0);
-        for (size_t i = 0; i < n; ++i) {
-          double* yi = Y.data() + i * n;
-          yi[i] = 1.0;
-          for (size_t k = 0; k < i; ++k) {
-            const double lik = L[i * n + k];
-            const double* yk = Y.data() + k * n;
-            for (size_t j = 0; j <= k; ++j) yi[j] -= lik * yk[j];
-          }
-          const double inv = 1.0 / L[i * n + i];
-          for (size_t j = 0; j <= i; ++j) yi[j] *= inv;
-        }
+        // Y = L^-1 (LAPACK dtrtri with MKL, else forward substitution), X = Y^T
+        std::vector<double> Y = L;
+        if (la::invert_lower(static_cast<int>(n), Y.data(), opt.exec.nthreads) != 0)
+          throw std::runtime_error("bite::DensityFitter: singular Cholesky factor");
         for (size_t P = 0; P < n; ++P)
           for (size_t Q = P; Q < n; ++Q) X[P * n + Q] = Y[Q * n + P];
       } else {

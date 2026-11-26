@@ -217,6 +217,30 @@ TEST_CASE("linalg: fallback and front end agree") {
   for (int k = 0; k < n; ++k) CHECK(std::fabs(w1[static_cast<std::size_t>(k)] - w2[static_cast<std::size_t>(k)]) <= 1e-13);
 }
 
+TEST_CASE("linalg: invert_lower times the factor is the identity (fallback and front end)") {
+  for (int n : {1, 9, 70, 133}) {
+    const std::size_t un = static_cast<std::size_t>(n);
+    Vec L = spd(n, 1e4, 31u + static_cast<unsigned>(n));
+    REQUIRE(la::fallback::cholesky(n, L.data()) == 0);
+    for (int which = 0; which < 2; ++which) {
+      Vec Y = L;
+      REQUIRE((which == 0 ? la::fallback::invert_lower(n, Y.data()) : la::invert_lower(n, Y.data(), 1)) == 0);
+      double d = 0.0;
+      for (std::size_t i = 0; i < un; ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+          double s = 0.0;
+          for (std::size_t k = j; k <= i; ++k) s += L[i * un + k] * Y[k * un + j];
+          d = std::max(d, std::fabs(s - (i == j ? 1.0 : 0.0)));
+        }
+      CAPTURE(n);
+      CAPTURE(which);
+      CHECK(d <= 1e-11);
+    }
+  }
+  Vec Z = {1.0, 0.0, 2.0, 0.0};  // zero diagonal element
+  CHECK(la::fallback::invert_lower(2, Z.data()) == 2);
+}
+
 TEST_CASE("linalg: trmm_right_upper equals the general product with the upper triangle") {
   for (int n : {1, 7, 64, 131}) {
     const int m = 37;

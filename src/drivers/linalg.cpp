@@ -327,6 +327,26 @@ double cholesky_condition(int n, const double* L, double anorm1) {
   return anorm1 * inverse_norm1_estimate(n, [&](double* x) { cholesky_solve(n, 1, L, x); });
 }
 
+int invert_lower(int n, double* A) {
+  require_size(n);
+  // rows by forward substitution, Y_i = (e_i - sum_{k<i} L_ik Y_k) / L_ii; rows k < i already hold Y_k
+  std::vector<double> y(static_cast<size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    const double d = A[at(i, i, n)];
+    if (d == 0.0 || !std::isfinite(d)) return i + 1;
+    std::fill(y.begin(), y.begin() + i + 1, 0.0);
+    y[static_cast<size_t>(i)] = 1.0;
+    for (int k = 0; k < i; ++k) {
+      const double lik = A[at(i, k, n)];
+      const double* yk = A + at(k, 0, n);
+      for (int j = 0; j <= k; ++j) y[static_cast<size_t>(j)] -= lik * yk[j];
+    }
+    const double inv = 1.0 / d;
+    for (int j = 0; j <= i; ++j) A[at(i, j, n)] = y[static_cast<size_t>(j)] * inv;
+  }
+  return 0;
+}
+
 void trmm_right_upper(int m, int n, const double* U, double* B) {
   require_size(m);
   require_size(n);
@@ -416,6 +436,13 @@ void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const dou
               lda, B, ldb, beta, C, ldc);
 }
 
+int invert_lower(int n, double* A, int nthreads) {
+  require_size(n);
+  if (n == 0) return 0;
+  MklThreads g(nthreads);
+  return static_cast<int>(LAPACKE_dtrtri(LAPACK_ROW_MAJOR, 'L', 'N', n, A, n));
+}
+
 void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads) {
   require_size(m);
   require_size(n);
@@ -463,6 +490,7 @@ void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, cons
   fallback::gemv(trans, m, n, alpha, A, lda, x, beta, y);
 }
 void trmm_right_upper(int m, int n, const double* U, double* B, int) { fallback::trmm_right_upper(m, n, U, B); }
+int invert_lower(int n, double* A, int) { return fallback::invert_lower(n, A); }
 int eigh(int n, double* A, double* w, int) { return fallback::eigh(n, A, w); }
 double cholesky_condition(int n, const double* L, double anorm1, int) {
   return fallback::cholesky_condition(n, L, anorm1);

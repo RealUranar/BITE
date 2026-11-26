@@ -65,7 +65,7 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   // symmetrised densities and shell-block maxima. nonsymmetric_k: the antisymmetric parts follow as ndens
   // further densities that only K sees; the four K updates below then give Kacc[Da], and the mirror images of
   // the quartet contribute -Kacc[Da]^T instead of +Kacc[Ds]^T (see the final loop).
-  const bool nsk = wantK && opt.nonsymmetric_k;
+  const bool nsk = wantK && opt.nonsymmetric_k && any_nonsymmetric(D, ndens, n);  // symmetric input: default path
   const size_t ndk = nsk ? 2 * ndens : ndens;
   std::vector<double> Ds(ndk * n2);
   for (size_t d = 0; d < ndens; ++d)

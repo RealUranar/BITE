@@ -15,6 +15,11 @@ param(
   [Parameter(Mandatory = $true)][string]$Deadline,   # HH:mm local time (next day if not after the start)
   [string]$BaseExe = '',
   [string]$ABFilter = '',
+  # second A/B: -BaseExe2 (another older build) against -Exe for the cases named by -ABFilter2
+  # (labels ab2-base-*, ab2-new-*)
+  [string]$BaseExe2 = '',
+  [string]$ABFilter2 = '',
+  [string]$ABSuite2 = 'scf',
   [string]$Lock = 'D:\bench_running.lock',
   [string]$Owner = 'BITE',
   [int]$Pin = 2,
@@ -26,6 +31,7 @@ function Full([string]$p) { if ([System.IO.Path]::IsPathRooted($p)) { $p } else 
 $Exe = Full $Exe
 $OutDir = Full $OutDir
 if ($BaseExe -ne '') { $BaseExe = Full $BaseExe }
+if ($BaseExe2 -ne '') { $BaseExe2 = Full $BaseExe2; if (-not (Test-Path $BaseExe2)) { Write-Output "FAILED: $BaseExe2 not found"; exit 2 } }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $Log = Join-Path $OutDir 'driver.log'
 function Say([string]$m) { $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m"; Add-Content -Path $Log -Value $line; Write-Output $line }
@@ -66,6 +72,11 @@ if ($BaseExe -ne '' -and $ABFilter -ne '') {
   $f = @('--suite', 'scf', '--filter', $ABFilter)
   $jobs += @{ label = 'ab'; est = 3; steps = @((Step 'ab-base-1' $BaseExe $f), (Step 'ab-new-1' $Exe $f),
                                               (Step 'ab-base-2' $BaseExe $f), (Step 'ab-new-2' $Exe $f)) }
+}
+if ($BaseExe2 -ne '' -and $ABFilter2 -ne '') {
+  $f2 = @('--suite', $ABSuite2, '--filter', $ABFilter2)
+  $jobs += @{ label = 'ab2'; est = 3; steps = @((Step 'ab2-base-1' $BaseExe2 $f2), (Step 'ab2-new-1' $Exe $f2),
+                                               (Step 'ab2-base-2' $BaseExe2 $f2), (Step 'ab2-new-2' $Exe $f2)) }
 }
 $jobs += @(
   @{ label = 'all';        est = 30; steps = @((Step 'all' $Exe @('--suite', 'all'))) },

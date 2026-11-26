@@ -50,6 +50,10 @@ void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, cons
 /// read). Half the work of the general product.
 void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads = 0);
 
+/// In place inverse of the lower-triangular n x n matrix A (row-major; only the lower triangle is read and
+/// written). Returns 0, or k > 0 if diagonal element k is zero or not finite.
+int invert_lower(int n, double* A, int nthreads = 0);
+
 /// Eigen-decomposition of a symmetric n x n matrix (row-major, both triangles valid on input).
 /// On return w[0..n) holds the eigenvalues in ascending order and A the orthonormal eigenvectors as
 /// COLUMNS: A[i*n + k] = component i of eigenvector k. Returns 0, or > 0 if the iteration failed.
@@ -70,6 +74,7 @@ void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const dou
           int ldb, double beta, double* C, int ldc);
 void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y);
 void trmm_right_upper(int m, int n, const double* U, double* B);
+int invert_lower(int n, double* A);
 /// Householder tridiagonalisation + implicit QL with Wilkinson shifts (EISPACK tred2/tql2 lineage).
 int eigh(int n, double* A, double* w);
 double cholesky_condition(int n, const double* L, double anorm1);

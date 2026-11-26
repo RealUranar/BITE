@@ -1669,7 +1669,7 @@ $$ M^{+} = V\,\mathrm{diag}\big(1/\lambda_k \ \text{if}\ \lambda_k > \lambda_{\m
 
 **Code.** The constructor first copies $M$ to `L` and calls `la::cholesky`; on success it computes `la::cholesky_condition` and accepts the factor if the solver is `Cholesky` or the estimate is within `max_condition` (lines 124–147). Otherwise:
 
-Source: `src/drivers/density_fit.cpp` lines 183–200
+Source: `src/drivers/density_fit.cpp` lines 174–191
 ```cpp
     if (!done) {
       V = M;
@@ -1695,7 +1695,7 @@ The pseudo-inverse is triggered by a failed Cholesky (non-positive or non-finite
 
 The solve is per vector: two triangular solves `la::trsv_lower` (plain C++ in every build) on the Cholesky path, or two plain C++ `gemv` (`la::fallback::gemv`) on the eigen path. The comment in `apply_inverse` gives the reason: the result of one vector does not depend on how many vectors are solved together, which a blocked multi-right-hand-side solve would not guarantee. The constraint is then added per vector:
 
-Source: `src/drivers/density_fit.cpp` lines 241–249
+Source: `src/drivers/density_fit.cpp` lines 232–240
 ```cpp
     const bool constrain = opt.conserve_charge && charges != nullptr;
     std::vector<double> lam(nvec, 0.0);
