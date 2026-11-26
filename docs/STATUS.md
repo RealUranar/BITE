@@ -106,6 +106,17 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   OpenMP-off builds not run here.
 - Benchmark numbers in this file and in `REPORT.md` are from the first machine; do not compare runs made here with them.
 
+## Name and remote (Lukas, 2026-11-26)
+
+- The library is now called BITE (Basis-function Integral Engine). The code still uses the placeholder
+  `gtoint` everywhere (namespace, `include/gtoint/`, C prefix `gtoint_`, CMake target and options `GTOINT_*`,
+  package name). How far the rename goes is NOT decided yet; it breaks the SCF library's includes and must be
+  coordinated with that session. Do not rename piecemeal.
+- GitHub: `https://github.com/RealUranar/BITE.git` (private), remote `origin`. `main` and the tags
+  `prototype-v0`, `speed-2`, `speed-3`, `speed-4` were pushed on 2026-11-26 at commit 9ae8fb1. The agent
+  worktree branches (`worktree-agent-*`, under `.claude/worktrees/`) are local only. Push only when Lukas asks.
+  This replaces the handover's "nothing pushed, no remote".
+
 ## Requests from the SCF library (D:\Claude_SCF, session "Quantum Chemistry SCF library", 2026-11-26)
 
 Lukas decided that integrals the SCF library needs are implemented here. Agreed order: 1, 3, 2, 5, 4, 6.
