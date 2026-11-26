@@ -28,7 +28,10 @@ New-Item -ItemType Directory -Force $LogDir | Out-Null
 
 # ---- VS x64 environment ----------------------------------------------------
 if (-not $env:VSCMD_VER -and -not $env:VCINSTALLDIR) {
-  $vcvars = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat'
+  # newest installed Visual Studio with the C++ tools (2022 on the first machine, 18 on the second)
+  $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+  $vsRoot = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { 'C:\Program Files\Microsoft Visual Studio\2022\Community' }
+  $vcvars = "$vsRoot\VC\Auxiliary\Build\vcvars64.bat"
   if (-not (Test-Path $vcvars)) { Write-Output "FAILED: vcvars64.bat not found: $vcvars"; exit 2 }
   # VSCMD_SKIP_SENDTELEMETRY: otherwise vcvars spawns vctip.exe, which can keep our pipes open and hang the caller
 $dump = cmd.exe /d /c "set VSCMD_SKIP_SENDTELEMETRY=1&& `"$vcvars`" >nul 2>&1 && set"

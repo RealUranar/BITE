@@ -32,7 +32,13 @@ option(GTOINT_BUILD_SHARED "Build gtoint as a shared library (C ABI + C++ API ex
 option(GTOINT_BUILD_TESTS "Build tests" ON)
 option(GTOINT_BUILD_BENCH "Build benchmarks" OFF)
 option(GTOINT_WITH_LIBCINT_REF "Build libcint reference + ref tests" ${WIN32})
-set(LIBCINT_SOURCE_DIR "D:/NoSpherA2_work/libcint" CACHE PATH "libcint source tree (reference only)")
+# first existing location wins: the original development machine, then a NoSpherA2 checkout in the user's repos
+set(_lc_default "D:/NoSpherA2_work/libcint")
+file(TO_CMAKE_PATH "$ENV{USERPROFILE}/source/repos/NoSpherA2/libcint" _lc_alt)
+if(NOT EXISTS "${_lc_default}/CMakeLists.txt" AND EXISTS "${_lc_alt}/CMakeLists.txt")
+  set(_lc_default "${_lc_alt}")
+endif()
+set(LIBCINT_SOURCE_DIR "${_lc_default}" CACHE PATH "libcint source tree (reference only)")
 set(GTOINT_ENV_PREFIX "${CMAKE_SOURCE_DIR}/.mambaenv/env" CACHE PATH "micromamba env prefix (MKL, intel-openmp)")
 
 if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
