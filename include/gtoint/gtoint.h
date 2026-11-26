@@ -104,6 +104,11 @@ GTOINT_API const char* gtoint_build_info(void);     /* openmp/blas/arch of this 
 /* Message of the last failure on the calling thread ("" if none yet). Never NULL. The only error
  * channel: every function of this header reports through it. */
 GTOINT_API const char* gtoint_last_error(void);
+/* Frees every buffer the library keeps alive between driver calls (per-thread scratch workspaces, up to
+ * 64 MiB per thread; the pair-data arena pool, up to 256 MiB; the 4c scratch buffer, up to 512 MiB); the
+ * next call allocates afresh. Thread-safe; call it while no driver is running (buffers in use are kept).
+ * Returns 0. */
+GTOINT_API int gtoint_release_memory(void);
 
 /* ---- execution options ------------------------------------------------------------------------- */
 /* Screening of the Coulomb / three-centre / contracted drivers (see gtoint/drivers.hpp, Screening):

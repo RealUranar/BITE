@@ -660,12 +660,25 @@ class ScratchCache {
       cap_ = cap;
     }
   }
+  void clear() {
+    std::unique_ptr<double[]> drop;
+    std::lock_guard<std::mutex> lk(m_);
+    drop = std::move(buf_);
+    cap_ = 0;
+  }
+  size_t held() {
+    std::lock_guard<std::mutex> lk(m_);
+    return buf_ ? cap_ : 0;
+  }
 
  private:
   std::mutex m_;
   std::unique_ptr<double[]> buf_;
   size_t cap_ = 0;
 };
+// test hook (drv::force_4c_fallback): behave as if the packed scratch buffer could not be allocated
+std::atomic<bool> g_force_4c_fallback{false};
+
 ScratchCache& scratch4() {
   static ScratchCache c;
   return c;
@@ -728,7 +741,8 @@ void run4(const Shells& O, double* out, double omega, const ExecOptions& opt) {
   }
   for (size_t p = 0; p < np; ++p) rowoff[p + 1] = rowoff[p] + pdim[p] * cum[p + 1];
   size_t pk_cap = 0;
-  std::unique_ptr<double[]> pk = scratch4().take(rowoff[np], pk_cap);
+  std::unique_ptr<double[]> pk =
+      g_force_4c_fallback.load(std::memory_order_relaxed) ? nullptr : scratch4().take(rowoff[np], pk_cap);
 
   if (!pk) {  // direct 8-fold scatter
     const std::vector<Task> tasks = plan_tasks(
@@ -1051,6 +1065,20 @@ std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt) {
   std::vector<double> r(sq(sq(orb.nbf())));
   coulomb_4c(orb, r.data(), opt);
   return r;
+}
+
+// ---- memory kept between calls --------------------------------------------------------------------
+void release_memory() {
+  drv::detail::release_thread_states();
+  drv::detail::ArenaPool::get().clear();
+  scratch4().clear();
+}
+
+void drv::force_4c_fallback(bool on) { g_force_4c_fallback.store(on); }
+
+std::size_t drv::retained_bytes() {
+  return sizeof(double) *
+         (drv::detail::thread_states_held() + drv::detail::ArenaPool::get().held() + scratch4().held());
 }
 
 }  // namespace gtoint

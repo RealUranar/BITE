@@ -15,6 +15,8 @@
 #include "gtoint/fock.hpp"
 #include "gtoint/gtoint.h"
 #include "integrals/deriv_kernels.hpp"
+#include "integrals/kernels.hpp"
+#include "integrals/pair_data.hpp"
 #include "oracle_util.hpp"
 #include "stress_common.hpp"
 #include "stress_dump.hpp"
@@ -718,6 +720,78 @@ void case_drvcontr(Ctx& cx, Rng& r) {
     }
   } catch (const std::exception& e) {
     cx.fail_msg("fit-exception", e.what());
+  }
+  // J-engine kernels directly (the route of the Coulomb-metric drivers above), auxiliary l up to 8: per
+  // orbital shell pair, Hermite density / Hermite potential vs the Engine's (ab|c) blocks contracted by hand
+  {
+    BasisSet hx;
+    fill_basis(r, hx, sys, r.i(1, 4), std::min(cx.opt->maxl, 8), ang, random_norm(r), 2);
+    const Basis& Bh = *hx.b;
+    const std::size_t mh = Bh.nbf();
+    const int Lh = 2 * maxL(orb) + maxL(hx);
+    {
+      std::vector<Shell> all = orb.sh;
+      all.insert(all.end(), hx.sh.begin(), hx.sh.end());
+      cx.suffix.clear();
+      cx.suffix_tol = -1.0;
+      tag_erfc(cx, w, all);
+      cx.cond_tol = conditioning_tol(all);
+    }
+    Engine eng(ang);
+    double qcmax = 0.0;  // max_c sqrt(max (c|c)): natural scale with the pair's Schwarz factor
+    for (std::size_t k = 0; k < Bh.nshell(); ++k) {
+      const ShellView c = Bh.shell(k);
+      const auto d2 = eng.coulomb(c, c, w);
+      const std::size_t nc = static_cast<std::size_t>(ndim(c, ang));
+      for (std::size_t x = 0; x < nc; ++x) qcmax = std::max(qcmax, std::sqrt(std::abs(d2[x * nc + x])));
+    }
+    gtoint::kernel::Workspace kw;
+    std::vector<gtoint::kernel::ShellPairData> cd;
+    std::vector<const gtoint::kernel::ShellPairData*> list;
+    std::vector<std::size_t> off;
+    for (std::size_t k = 0; k < Bh.nshell(); ++k) cd.push_back(gtoint::kernel::make_one_centre_data(Bh.shell(k), ang, kw));
+    for (std::size_t k = 0; k < Bh.nshell(); ++k) {
+      list.push_back(&cd[k]);
+      off.push_back(Bh.shell(k).offset);
+    }
+    for (std::size_t i = 0; i < Bo.nshell(); ++i)
+      for (std::size_t j = 0; j <= i; ++j) {
+        gtoint::kernel::Workspace::Scope scope(kw);
+        const ShellView a = Bo.shell(i), b = Bo.shell(j);
+        const gtoint::kernel::ShellPairData pd = gtoint::kernel::make_shell_pair_data(a, b, ang, kw);
+        const std::size_t nr = static_cast<std::size_t>(pd.nrows);
+        std::vector<double> Dp(nr), cv(mh), gr(mh, 0.0), ga(mh, 0.0), jr(nr, 0.0), ja(nr, 0.0);
+        double dsum1 = 0.0, csum1 = 0.0, qab = 0.0;
+        for (double& x : Dp) dsum1 += std::abs(x = r.u(-1, 1));
+        for (double& x : cv) csum1 += std::abs(x = r.u(-1, 1));
+        {
+          const auto d4 = eng.coulomb(a, b, a, b, w);
+          for (std::size_t x = 0; x < nr; ++x) qab = std::max(qab, std::abs(d4[x * nr + x]));
+          qab = std::sqrt(qab);
+        }
+        for (std::size_t k = 0; k < Bh.nshell(); ++k) {
+          const ShellView c = Bh.shell(k);
+          const std::size_t nc = static_cast<std::size_t>(ndim(c, ang));
+          const auto blk = eng.coulomb(a, b, c, w);
+          for (std::size_t x = 0; x < nr; ++x)
+            for (std::size_t f = 0; f < nc; ++f) {
+              const double v = blk[x * nc + f];
+              gr[c.offset + f] += Dp[x] * v;
+              ga[c.offset + f] += std::abs(Dp[x] * v);
+              jr[x] += v * cv[c.offset + f];
+              ja[x] += std::abs(v * cv[c.offset + f]);
+            }
+        }
+        const std::size_t ldh = static_cast<std::size_t>(pd.nprim) * static_cast<std::size_t>(pd.nherm);
+        std::vector<double> Dh(ldh + 1), Vh(ldh + 1, 0.0), g(mh, 0.0), J(nr, 0.0);
+        gtoint::kernel::hermite_density(pd, 1, Dp.data(), ldh, Dh.data());
+        gtoint::kernel::coulomb_3c_jdens(pd, 1, Dh.data(), ldh, Dp.data(), list, off.data(), mh, w, kw, g.data());
+        gtoint::kernel::coulomb_3c_jpot(pd, 1, cv.data(), mh, list, off.data(), w, kw, Vh.data(), ldh, J.data());
+        gtoint::kernel::hermite_apply(pd, 1, Vh.data(), ldh, J.data());
+        cx.check("jengine-gamma", Lh, g.data(), gr.data(), mh,
+                 std::max({max_abs(ga.data(), mh), dsum1 * qab * qcmax, 1e-300}));
+        cx.check("jengine-J", Lh, J.data(), jr.data(), nr, std::max({max_abs(ja.data(), nr), csum1 * qab * qcmax, 1e-300}));
+      }
   }
 }
 

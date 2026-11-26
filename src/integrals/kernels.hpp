@@ -91,6 +91,34 @@ void coulomb_2c(const ShellPairData& a, const ShellPairData& b, double omega, Wo
 void coulomb_3c(const ShellPairData& ab, std::span<const ShellPairData* const> cs, const std::size_t* col_off,
                 std::size_t ldo, double omega, Workspace& ws, double* out);
 
+// ---- J-engine: (ab|c) contracted in the Hermite basis (coulomb_3c_batch.cpp) -----------------------
+// The bra pair enters only through its Hermite expansion rho_row = sum_{k,h} E[k][h][row] Lambda_h(P_k):
+//   density side    Dh[k][h] = sum_row E[k][h][row] Dp[row]     (hermite_density)
+//                   gamma_c[f] = sum_row Dp[row] (ab|c)[row][f] = sum_{k,h} Dh[k][h] (Lambda_{k,h}|c_f)
+//   potential side  Vh[k][h] = sum_{c,f} (Lambda_{k,h}|c_f) coef_c[f]
+//                   J[row] = sum_{c,f} (ab|c)[row][f] coef_c[f] = sum_{k,h} E[k][h][row] Vh[k][h] (hermite_apply)
+// (Lambda_{k,h}|c_f) = pref (-1)^lc sum_{g} Int[f][g] R_{h + h'_g}: only the R tables and one Hermite
+// contraction per lane are evaluated; no AO-basis block, no bra transformation per auxiliary shell.
+// nd densities / coefficient vectors at once (the R tables are shared). Layouts: Dh / Vh [d*ldh + k*nherm + h]
+// (ldh >= nprim*nherm), Dp / Jrow [d*nrows + row]. Auxiliary shells outside the batched scheme (general
+// contractions, contracted cartesian shells with several degree groups) take the AO-block route through
+// Dp / Jrow. Every gamma element depends only on its own shell (bit-identical for any list composition);
+// Vh / Jrow accumulate in list order (deterministic for a given list).
+
+/// Dh[d*ldh + k*nherm + h] = sum_row E[k][h][row] Dp[d*nrows + row]   (OVERWRITTEN)
+void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh);
+/// Jrow[d*nrows + row] += sum_{k,h} E[k][h][row] Vh[d*ldh + k*nherm + h]
+void hermite_apply(const ShellPairData& ab, std::size_t nd, const double* Vh, std::size_t ldh, double* Jrow);
+/// gamma[d*ldg + col_off[i] + f] += sum_row Dp[d*nrows + row] (ab|c_i)[row][f]
+void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh, std::size_t ldh, const double* Dp,
+                      std::span<const ShellPairData* const> cs, const std::size_t* col_off, std::size_t ldg, double omega,
+                      Workspace& ws, double* gamma);
+/// Vh[d*ldh + k*nherm + h] += sum_i sum_f (Lambda_{k,h}|c_i,f) coef[d*ldc + col_off[i] + f]
+/// (non-batchable shells: Jrow[d*nrows + row] += sum_f (ab|c_i)[row][f] coef[...])
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc,
+                     std::span<const ShellPairData* const> cs, const std::size_t* col_off, double omega, Workspace& ws,
+                     double* Vh, std::size_t ldh, double* Jrow);
+
 // ---- pair-reusing three-centre overlap (integrals/overlap_pair.hpp, overlap_3c.cpp) ----------
 // Same results (bit-identical: the ShellView kernel is implemented through it) and output layout as
 // overlap_3c(a, b, c, ...); Angular comes from the pair data. Build the pair once

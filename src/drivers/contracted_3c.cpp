@@ -1,15 +1,24 @@
 // Density-contracted three-index drivers (gtoint/density_fitting.hpp):
 //   gamma[d][P]   = sum_{mu nu} D[d][mu][nu] T[mu][nu][P]
 //   J[d][mu][nu]  = sum_P c[d][P] T[mu][nu][P]
-// T = (mu nu|P) or <mu nu P>. Unique orbital shell pairs (i >= j) are the work items; a pair's shell
-// blocks (ij|k) for all surviving auxiliary shells k are computed by the production kernels from pair data
-// built once per pair, contracted immediately and discarded.
+// T = (mu nu|P) or <mu nu P>. Unique orbital shell pairs (i >= j) are the work items.
+//   Coulomb metric (J-engine, integrals/coulomb_3c_batch.cpp): no AO block is formed. gamma: the pair density
+//     block is folded into Hermite densities once per pair (kernel::hermite_density); every surviving
+//     auxiliary shell then costs its R tables and one Hermite contraction (kernel::coulomb_3c_jdens). J: the
+//     coefficients are folded into the solid-harmonic auxiliary kets, the pair's Hermite potential is
+//     accumulated over all surviving auxiliary shells (kernel::coulomb_3c_jpot) and mapped to the AO block
+//     once (kernel::hermite_apply). The auxiliary list of a pair is passed sorted by l (xorder).
+//   Overlap metric: the blocks <ij k> are computed by the production kernel from pair data built once per
+//     pair, contracted immediately and discarded.
+// Screening (both): a (pair, auxiliary shell) block is skipped iff its density- or coefficient-weighted
+// bound is below the threshold (compute_block), exactly as for the AO-block route.
 //
 // Determinism: the significant pairs are sorted by cost and cut into fixed chunks (drivers/
 // contracted_detail.hpp); one chunk = one task, processed sequentially in a fixed order. J: every pair
 // writes only its own block (and the mirror), so the result never depends on scheduling. gamma: each chunk
-// accumulates into its own buffer and the buffers are folded in chunk order. Both are bit-identical for
-// every thread count.
+// accumulates into its own buffer and the buffers are folded in chunk order (J-engine: kFoldChunks chunks,
+// fewer than for J, since every chunk folds a whole gamma-sized buffer). Both are bit-identical for every
+// thread count.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -36,6 +45,8 @@ using kernel::Workspace;
 using std::size_t;
 
 constexpr size_t kMaxChunks = 1024;
+// J-engine gamma: every chunk adds a whole gamma-sized buffer in the ordered fold, so fewer, larger chunks
+constexpr size_t kFoldChunks = 256;
 
 /// dot product with four independent partial sums (vectorises without reassociation flags)
 inline double dot4(const double* x, const double* y, size_t n) {
@@ -69,6 +80,7 @@ struct Contract3 {
   std::vector<PairIJ> pairs;
   std::vector<double> wpair;  // Gamma: density weight of every kept pair
   std::vector<double> qab;    // Coulomb + screening: Schwarz factor of every kept pair
+  std::vector<std::uint32_t> xorder;  // auxiliary shells sorted by l (stable): the J-engine groups by l
 
   Contract3(const Shells& o, const Shells& x, FitMetric m, Mode md, const ExecOptions& op, size_t ndv, const double* inp)
       : O(o), X(x), metric(m), mode(md), opt(op), tau(screen_threshold(op)), nd(ndv), in(inp) {
@@ -82,6 +94,9 @@ struct Contract3 {
       for (size_t i = 0; i < O.size(); ++i) envO[i] = drv::shell_envelope(O.v[i], O.ang);
       for (size_t k = 0; k < X.size(); ++k) envX[k] = drv::shell_envelope(X.v[k], X.ang);
     }
+    xorder.resize(X.size());
+    for (size_t k = 0; k < X.size(); ++k) xorder[k] = static_cast<std::uint32_t>(k);
+    std::stable_sort(xorder.begin(), xorder.end(), [&](std::uint32_t a, std::uint32_t b) { return X.v[a].l < X.v[b].l; });
     if (mode == Mode::J) {
       wP.assign(X.size(), 0.0);
       for (size_t k = 0; k < X.size(); ++k) {
@@ -180,73 +195,63 @@ struct Contract3 {
     return bound * w >= tau;
   }
 
-  /// f(kidx, coff, nl, blk, ld) for the computed blocks of pair r, a list at a time: block i (auxiliary
-  /// shell kidx[i]) is blk[row * ld + coff[i] + p], row < drow, p < dim(kidx[i]). Coulomb: the surviving
-  /// auxiliary shells go to the batched list kernel in groups of up to kList shells (each block is
-  /// independent of the list composition, so the grouping does not affect results); overlap: one shell
-  /// per call.
+  /// Overlap metric: f(kidx, coff, nl, blk, ld) for the computed blocks of pair r, one auxiliary shell per
+  /// call: block (auxiliary shell kidx[0]) is blk[row * ld + p], row < drow, p < dim(kidx[0]).
   template <class F>
   void for_blocks(size_t r, ThreadState& st, F&& f) const {
-    constexpr size_t kList = 64;
     const PairIJ pr = pairs[r];
-    const ShellView& sa = O.v[pr.i];
-    const ShellView& sb = O.v[pr.j];
     const size_t drow = O.dim[pr.i] * O.dim[pr.j];
     drv::PairEnvelope pe{};
     if (tau > 0.0) pe = drv::pair_envelope(envO[pr.i], envO[pr.j]);
     Workspace::Scope scope(st.ws);
     kernel::OverlapPairData opd{};
-    kernel::ShellPairData cpd{};
     bool have = false;
-    const kernel::ShellPairData** clist = reinterpret_cast<const kernel::ShellPairData**>(st.ws.alloc(kList));
-    size_t* coff = reinterpret_cast<size_t*>(st.ws.alloc(kList));
-    size_t* kidx = reinterpret_cast<size_t*>(st.ws.alloc(kList));
-    size_t nl = 0, width = 0;
-    auto flush = [&]() {
-      if (nl == 0) return;
-      st.blk.resize(drow * width);
-      kernel::coulomb_3c(cpd, std::span<const kernel::ShellPairData* const>(clist, nl), coff, width, opt.omega, st.ws,
-                         st.blk.data());
-      f(kidx, coff, nl, st.blk.data(), width);
-      nl = 0;
-      width = 0;
-    };
     for (size_t k = 0; k < X.size(); ++k) {
       if (!compute_block(r, k, pe)) continue;
       if (!have) {
-        if (metric == FitMetric::Overlap)
-          opd = kernel::make_overlap_pair_data(sa, sb, O.ang, st.ws);
-        else
-          cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
+        opd = kernel::make_overlap_pair_data(O.v[pr.i], O.v[pr.j], O.ang, st.ws);
         have = true;
       }
       const size_t dk = X.dim[k];
-      if (metric == FitMetric::Coulomb) {
-        clist[nl] = &aux->d[k];
-        coff[nl] = width;
-        kidx[nl] = k;
-        width += dk;
-        if (++nl == kList) flush();
-      } else {
-        st.blk.resize(drow * dk);
-        kernel::overlap_3c(opd, X.v[k], st.ws, st.blk.data());
-        const size_t zero = 0;
-        f(&k, &zero, size_t{1}, st.blk.data(), dk);
-      }
+      st.blk.resize(drow * dk);
+      kernel::overlap_3c(opd, X.v[k], st.ws, st.blk.data());
+      const size_t zero = 0;
+      f(&k, &zero, size_t{1}, st.blk.data(), dk);
     }
-    flush();
   }
 
-  std::vector<size_t> chunks() const {
+  std::vector<size_t> chunks(size_t maxc = kMaxChunks) const {
     std::vector<double> c(pairs.size());
     for (size_t r = 0; r < pairs.size(); ++r) c[r] = pair_cost(r);
-    return fixed_chunks(c, std::min(kMaxChunks, pairs.size()));
+    return fixed_chunks(c, std::min(maxc, pairs.size()));
+  }
+
+  /// Coulomb metric, J-engine: the surviving auxiliary shells of pair r as one-centre data list (+ the
+  /// auxiliary function offsets); returns their number. Arrays from st.ws (caller's scope).
+  size_t aux_list(size_t r, ThreadState& st, const kernel::ShellPairData**& clist, size_t*& coff) const {
+    const PairIJ pr = pairs[r];
+    drv::PairEnvelope pe{};
+    if (tau > 0.0) pe = drv::pair_envelope(envO[pr.i], envO[pr.j]);
+    clist = reinterpret_cast<const kernel::ShellPairData**>(st.ws.alloc(X.size() + 1));
+    coff = reinterpret_cast<size_t*>(st.ws.alloc(X.size() + 1));
+    size_t nl = 0;
+    for (const std::uint32_t k : xorder) {
+      if (!compute_block(r, k, pe)) continue;
+      clist[nl] = &aux->d[k];
+      coff[nl] = X.v[k].offset;
+      ++nl;
+    }
+    return nl;
   }
 
   void run_gamma(double* gamma) const {
     const size_t n = O.nbf, naux = X.nbf;
     std::fill(gamma, gamma + nd * naux, 0.0);
     if (pairs.empty()) return;
+    if (metric == FitMetric::Coulomb) {
+      run_gamma_jengine(gamma);
+      return;
+    }
     const std::vector<size_t> cb = chunks();
     const size_t nchunk = cb.size() - 1;
     OrderedFold fold(nchunk, nd * naux, gamma);
@@ -294,17 +299,117 @@ struct Contract3 {
     });
   }
 
-  void run_j(double* J) const {
+  /// gamma through the J-engine: per pair the AO pair density is folded into a Hermite density once
+  /// (kernel::hermite_density); every auxiliary shell then needs only R tables and one Hermite contraction.
+  void run_gamma_jengine(double* gamma) const {
     const size_t n = O.nbf, naux = X.nbf;
-    std::fill(J, J + nd * n * n, 0.0);
-    if (pairs.empty()) return;
+    const std::vector<size_t> cb = chunks(kFoldChunks);
+    const size_t nchunk = cb.size() - 1;
+    OrderedFold fold(nchunk, nd * naux, gamma);
+    parallel_tasks(nchunk, opt.nthreads, [&](size_t c, ThreadState& st) {
+      double* buf = fold.acquire();
+      for (size_t r = cb[c]; r < cb[c + 1]; ++r) {
+        const PairIJ pr = pairs[r];
+        const ShellView& sa = O.v[pr.i];
+        const ShellView& sb = O.v[pr.j];
+        const size_t di = O.dim[pr.i], dj = O.dim[pr.j], drow = di * dj;
+        const bool diag = pr.i == pr.j;
+        Workspace::Scope scope(st.ws);
+        const kernel::ShellPairData** clist = nullptr;
+        size_t* coff = nullptr;
+        const size_t nl = aux_list(r, st, clist, coff);
+        if (nl == 0) continue;
+        const kernel::ShellPairData cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
+        if (cpd.nprim == 0) continue;
+        // pair density Dp[d][row]: D_ab + D_ba off the diagonal (both orders of the pair), D_ab on it
+        double* Dp = st.ws.alloc(nd * drow);
+        for (size_t d = 0; d < nd; ++d) {
+          const double* Dd = in + d * n * n;
+          for (size_t x = 0; x < di; ++x)
+            for (size_t y = 0; y < dj; ++y) {
+              const size_t mu = sa.offset + x, nu = sb.offset + y;
+              Dp[d * drow + x * dj + y] = diag ? Dd[mu * n + nu] : Dd[mu * n + nu] + Dd[nu * n + mu];
+            }
+        }
+        const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
+        double* Dh = st.ws.alloc(nd * ldh);
+        kernel::hermite_density(cpd, nd, Dp, ldh, Dh);
+        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, std::span<const kernel::ShellPairData* const>(clist, nl), coff,
+                                 naux, opt.omega, st.ws, buf);
+      }
+      fold.submit(c, buf);
+    });
+  }
+
+  /// J through the J-engine: the Hermite potential Vh of every pair is accumulated over all surviving
+  /// auxiliary shells (coefficients folded into the solid-harmonic kets first), then mapped to the AO
+  /// block once (kernel::hermite_apply).
+  void run_j_jengine(double* J) const {
+    const size_t naux = X.nbf;
     const std::vector<size_t> cb = chunks();
     parallel_tasks(cb.size() - 1, opt.nthreads, [&](size_t c, ThreadState& st) {
       for (size_t r = cb[c]; r < cb[c + 1]; ++r) {
         const PairIJ pr = pairs[r];
         const ShellView& sa = O.v[pr.i];
         const ShellView& sb = O.v[pr.j];
-        const size_t di = O.dim[pr.i], dj = O.dim[pr.j], drow = di * dj;
+        const size_t drow = O.dim[pr.i] * O.dim[pr.j];
+        Workspace::Scope scope(st.ws);
+        double* acc = st.ws.alloc(nd * drow);
+        std::fill(acc, acc + nd * drow, 0.0);
+        const kernel::ShellPairData** clist = nullptr;
+        size_t* coff = nullptr;
+        const size_t nl = aux_list(r, st, clist, coff);
+        if (nl > 0) {
+          const kernel::ShellPairData cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
+          if (cpd.nprim > 0) {
+            const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
+            double* Vh = st.ws.alloc(nd * ldh);
+            std::fill(Vh, Vh + nd * ldh, 0.0);
+            kernel::coulomb_3c_jpot(cpd, nd, in, naux, std::span<const kernel::ShellPairData* const>(clist, nl), coff,
+                                    opt.omega, st.ws, Vh, ldh, acc);
+            kernel::hermite_apply(cpd, nd, Vh, ldh, acc);
+          }
+        }
+        store_j_block(pr, acc, J);
+      }
+    });
+  }
+
+  /// J[d] block of pair pr (and its mirror) from acc[d][row]; diagonal blocks symmetrised (lower = master)
+  void store_j_block(PairIJ pr, double* acc, double* J) const {
+    const size_t n = O.nbf;
+    const ShellView& sa = O.v[pr.i];
+    const ShellView& sb = O.v[pr.j];
+    const size_t di = O.dim[pr.i], dj = O.dim[pr.j], drow = di * dj;
+    const bool diag = pr.i == pr.j;
+    for (size_t d = 0; d < nd; ++d) {
+      double* a = acc + d * drow;
+      double* Jd = J + d * n * n;
+      if (diag)
+        for (size_t x = 0; x < di; ++x)
+          for (size_t y = x + 1; y < dj; ++y) a[x * dj + y] = a[y * dj + x];
+      for (size_t x = 0; x < di; ++x)
+        for (size_t y = 0; y < dj; ++y) {
+          const size_t mu = sa.offset + x, nu = sb.offset + y;
+          Jd[mu * n + nu] = a[x * dj + y];
+          Jd[nu * n + mu] = a[x * dj + y];
+        }
+    }
+  }
+
+  void run_j(double* J) const {
+    const size_t n = O.nbf, naux = X.nbf;
+    std::fill(J, J + nd * n * n, 0.0);
+    if (pairs.empty()) return;
+    if (metric == FitMetric::Coulomb) {
+      run_j_jengine(J);
+      return;
+    }
+    const std::vector<size_t> cb = chunks();
+    parallel_tasks(cb.size() - 1, opt.nthreads, [&](size_t c, ThreadState& st) {
+      for (size_t r = cb[c]; r < cb[c + 1]; ++r) {
+        const PairIJ pr = pairs[r];
+        const size_t drow = O.dim[pr.i] * O.dim[pr.j];
         st.buf.assign(nd * drow, 0.0);
         double* acc = st.buf.data();
         for_blocks(r, st, [&](const size_t* kidx, const size_t* coff, size_t nl, const double* blk, size_t ld) {
@@ -322,20 +427,7 @@ struct Contract3 {
             for (size_t row = 0; row < drow; ++row) a[row] += dot4(blk + row * ld, cv, ld);
           }
         });
-        const bool diag = pr.i == pr.j;
-        for (size_t d = 0; d < nd; ++d) {
-          double* a = acc + d * drow;
-          double* Jd = J + d * n * n;
-          if (diag)  // exact symmetry inside the diagonal block: lower triangle is the master
-            for (size_t x = 0; x < di; ++x)
-              for (size_t y = x + 1; y < dj; ++y) a[x * dj + y] = a[y * dj + x];
-          for (size_t x = 0; x < di; ++x)
-            for (size_t y = 0; y < dj; ++y) {
-              const size_t mu = sa.offset + x, nu = sb.offset + y;
-              Jd[mu * n + nu] = a[x * dj + y];
-              Jd[nu * n + mu] = a[x * dj + y];
-            }
-        }
+        store_j_block(pr, acc, J);
       }
     });
   }

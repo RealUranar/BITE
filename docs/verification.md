@@ -21,7 +21,9 @@ against `erfc_boys_ref.py` (>= 40 digits, 1618 points, m <= 40, T in [0, 1e9], u
   normalisation), all argument permutations ((ab|cd) 8, (ab|c) a<->b, int abc 6, two-index transposes),
   screening off / rigorous / estimate at 1e-14, 1e-10, 1e-8 (every element bit-equal or the unscreened value
   below the allowed error), 1/3/8/32 threads (bit-identical), derivative centre masks and pair-need bits,
-  `deriv_ref`, density-contracted drivers (gamma, J, build_jk vs the dense tensors), DensityFitter residual,
+  `deriv_ref`, density-contracted drivers (gamma, J, build_jk vs the dense tensors; the J-engine kernels
+  directly, routes `jengine-gamma` / `jengine-J`, auxiliary l up to min(maxl, 8), per orbital shell pair
+  vs the Engine's `(ab|c)` blocks), DensityFitter residual,
   gradient helpers vs contractions of the ip1 derivative tensors.
 - **Oracles**: the `prototype-v0` generic McMurchie-Davidson kernels compiled under `gtoint::oracle`
   (`tests/stress/oracle/`, verbatim copies; `md/hermite.*` and `math/cart2sph.*` are unchanged since the tag

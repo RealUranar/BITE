@@ -148,17 +148,24 @@ class OrderedFold {
     return b;
   }
 
-  /// Hands in the finished buffer of chunk c; folds every chunk whose predecessors are all folded.
+  /// Hands in the finished buffer of chunk c; folds every chunk whose predecessors are all folded. One
+  /// thread at a time folds (outside the lock, so other threads only deposit their buffer and go on); it
+  /// keeps folding while the next chunk in order is available. The order of the additions is fixed.
   void submit(size_t c, double* buf) {
-    std::lock_guard<std::mutex> lk(m_);
+    std::unique_lock<std::mutex> lk(m_);
     slot_[c] = buf;
+    if (folding_) return;  // the active folder picks it up when its turn comes
+    folding_ = true;
     while (next_ < slot_.size() && slot_[next_] != nullptr) {
-      const double* s = slot_[next_];
+      double* s = slot_[next_];
+      lk.unlock();
       for (size_t i = 0; i < len_; ++i) target_[i] += s[i];
-      free_.push_back(slot_[next_]);
+      lk.lock();
+      free_.push_back(s);
       slot_[next_] = nullptr;
       ++next_;
     }
+    folding_ = false;
   }
 
   bool complete() const { return next_ == slot_.size(); }
@@ -169,6 +176,7 @@ class OrderedFold {
   std::mutex m_;
   std::vector<double*> slot_;
   size_t next_ = 0;
+  bool folding_ = false;
   std::vector<std::unique_ptr<double[]>> store_;
   std::vector<double*> free_;
 };

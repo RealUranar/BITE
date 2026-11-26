@@ -35,7 +35,8 @@
 //     scheduling, so results are BIT-IDENTICAL for every thread count.
 //   * Memory kept between calls (to avoid re-faulting fresh pages in every call): each OS thread that ran
 //     a driver keeps its scratch workspace (released after a call if it grew beyond 64 MiB), and the
-//     pair-data arenas are recycled through a process-wide pool (at most 256 MiB).
+//     pair-data arenas are recycled through a process-wide pool (at most 256 MiB). release_memory()
+//     (end of this header) frees all of it.
 //   * coulomb_4c computes the unique quartet blocks into a packed scratch buffer (about nbf^4 / 8
 //     doubles; one buffer of up to 512 MiB is kept for the next call) and then writes the dense tensor
 //     row by row; if the scratch buffer cannot be allocated it scatters the blocks directly (slower).
@@ -181,5 +182,13 @@ std::vector<double> coulomb_2c(const Basis& bra, const Basis& ket, const ExecOpt
 std::vector<double> coulomb_3c(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
 std::vector<double> overlap_3c(const Basis& orb, const Basis& aux, const ExecOptions& opt = {});
 std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt = {});
+
+// ---- memory kept between calls ------------------------------------------------------------------------
+/// Frees every buffer the library keeps alive between driver calls (see "Memory kept between calls" above
+/// and docs/guide.md): the scratch workspace of every thread that ran a driver (up to 64 MiB each), the
+/// pair-data arena pool (up to 256 MiB) and the coulomb_4c scratch buffer (up to 512 MiB). The next driver
+/// call allocates afresh (slightly slower: new pages). Thread-safe; meant to be called while no driver is
+/// running (a buffer in use by a concurrent call is skipped and kept).
+void release_memory();
 
 }  // namespace gtoint

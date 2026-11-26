@@ -1,0 +1,167 @@
+// J-engine kernels (kernel::hermite_density / coulomb_3c_jdens / coulomb_3c_jpot / hermite_apply) against the
+// AO blocks of the single-shell (ab|c) kernel contracted explicitly:
+//   gamma[d][c_f] = sum_row Dp[d][row] (ab|c)[row][f],   J[d][row] = sum_{c,f} (ab|c)[row][f] coef[d][c_f]
+// Random shells: bra l <= 4 with general contractions, auxiliary l = 0..8 (segmented, contracted segmented,
+// generally contracted = AO-block fallback, contracted cartesian l >= 2 = fallback), coincident centres (a = b,
+// c = a), spherical and cartesian, omega = 0 / erf / erfc, two densities / coefficient vectors at once.
+// Criteria: <= 1e-12 relative to max|result| (per vector); several vectors == one at a time (bit-identical);
+// gamma independent of the order / composition of the auxiliary list (bit-identical).
+#include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <random>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "common/random_shells.hpp"
+#include "integrals/kernels.hpp"
+#include "integrals/pair_data.hpp"
+
+using namespace gtoint;
+using namespace gtoint::testing;
+
+namespace {
+
+using Vec = std::vector<double>;
+using kernel::ShellPairData;
+
+double maxabs(std::span<const double> v) {
+  double m = 0.0;
+  for (double x : v) m = std::max(m, std::fabs(x));
+  return m;
+}
+double maxdiff(std::span<const double> a, std::span<const double> b) {
+  double m = 0.0;
+  for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::fabs(a[i] - b[i]));
+  return m;
+}
+
+struct Setup {
+  Basis bra, aux;
+};
+
+Setup make_setup(Angular ang, std::uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  std::vector<Shell> b, x;
+  for (const ShellSpec sp : {ShellSpec{0, 4, 1}, ShellSpec{1, 3, 2}, ShellSpec{2, 1, 1}, ShellSpec{3, 2, 1},
+                             ShellSpec{4, 1, 1}, ShellSpec{2, 3, 2}})
+    b.push_back(random_shell(rng, sp.l, sp.nprim, sp.ncontr, 1.5));
+  b[1].center = b[0].center;  // coincident bra centres (pairs with A = B of different shells)
+  for (int l = 0; l <= 8; ++l) x.push_back(random_shell(rng, l, 1, 1, 1.5));
+  x.push_back(random_shell(rng, 0, 4, 1, 1.5));  // contracted segmented
+  x.push_back(random_shell(rng, 2, 3, 1, 1.5));  // contracted segmented (cartesian: AO-block fallback)
+  x.push_back(random_shell(rng, 1, 2, 2, 1.5));  // general contraction (AO-block fallback)
+  x.push_back(random_shell(rng, 3, 1, 1, 1.5));
+  x.push_back(random_shell(rng, 0, 1, 1, 1.5));
+  x[0].center = b[0].center;  // auxiliary shell on the bra centre
+  x[11].center = b[2].center;
+  return {Basis(std::move(b), ang), Basis(std::move(x), ang)};
+}
+
+/// gamma (nd x naux) and J rows (nd x nrows) of one pair: reference (AO blocks) and J-engine
+struct PairResult {
+  Vec g_ref, g_je, j_ref, j_je;
+};
+
+PairResult run_pair(const ShellPairData& ab, const std::vector<ShellPairData>& cd, const Basis& aux,
+                    const std::vector<int>& order, std::size_t nd, const Vec& Dp, const Vec& coef, double omega,
+                    kernel::Workspace& ws) {
+  const std::size_t nrows = static_cast<std::size_t>(ab.nrows), naux = aux.nbf();
+  PairResult r;
+  r.g_ref.assign(nd * naux, 0.0);
+  r.j_ref.assign(nd * nrows, 0.0);
+  for (std::size_t k = 0; k < cd.size(); ++k) {
+    const ShellView s = aux.shell(k);
+    const std::size_t nc = static_cast<std::size_t>(kernel::block_dim(s, aux.angular()));
+    Vec blk(nrows * nc);
+    kernel::coulomb_3c(ab, cd[k], omega, ws, blk.data());
+    for (std::size_t d = 0; d < nd; ++d)
+      for (std::size_t row = 0; row < nrows; ++row)
+        for (std::size_t f = 0; f < nc; ++f) {
+          r.g_ref[d * naux + s.offset + f] += Dp[d * nrows + row] * blk[row * nc + f];
+          r.j_ref[d * nrows + row] += blk[row * nc + f] * coef[d * naux + s.offset + f];
+        }
+  }
+  std::vector<const ShellPairData*> list;
+  std::vector<std::size_t> off;
+  for (int k : order) {
+    list.push_back(&cd[static_cast<std::size_t>(k)]);
+    off.push_back(aux.shell(static_cast<std::size_t>(k)).offset);
+  }
+  const std::size_t ldh = static_cast<std::size_t>(ab.nprim) * static_cast<std::size_t>(ab.nherm);
+  Vec Dh(nd * ldh + 1), Vh(nd * ldh + 1, 0.0);
+  kernel::hermite_density(ab, nd, Dp.data(), ldh, Dh.data());
+  r.g_je.assign(nd * naux, 0.0);
+  kernel::coulomb_3c_jdens(ab, nd, Dh.data(), ldh, Dp.data(), list, off.data(), naux, omega, ws, r.g_je.data());
+  r.j_je.assign(nd * nrows, 0.0);
+  kernel::coulomb_3c_jpot(ab, nd, coef.data(), naux, list, off.data(), omega, ws, Vh.data(), ldh, r.j_je.data());
+  kernel::hermite_apply(ab, nd, Vh.data(), ldh, r.j_je.data());
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coincident centres, erf/erfc") {
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Setup su = make_setup(ang, ang == Angular::Spherical ? 11 : 12);
+    kernel::Workspace ws;
+    std::vector<ShellPairData> cd;
+    for (std::size_t k = 0; k < su.aux.nshell(); ++k) cd.push_back(kernel::make_one_centre_data(su.aux.shell(k), ang, ws));
+    std::vector<int> order(cd.size());
+    for (std::size_t k = 0; k < cd.size(); ++k) order[k] = static_cast<int>(k);
+    std::mt19937_64 rng(5);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    const std::size_t naux = su.aux.nbf();
+    for (double omega : {0.0, 0.4, -0.4}) {
+      double worst_g = 0.0, worst_j = 0.0;
+      for (std::size_t i = 0; i < su.bra.nshell(); ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+          kernel::Workspace::Scope scope(ws);
+          const ShellPairData ab = kernel::make_shell_pair_data(su.bra.shell(i), su.bra.shell(j), ang, ws);
+          const std::size_t nrows = static_cast<std::size_t>(ab.nrows);
+          const std::size_t nd = 2;
+          Vec Dp(nd * nrows), coef(nd * naux);
+          for (double& v : Dp) v = u(rng);
+          for (double& v : coef) v = u(rng);
+          const PairResult r = run_pair(ab, cd, su.aux, order, nd, Dp, coef, omega, ws);
+          for (std::size_t d = 0; d < nd; ++d) {
+            const std::span<const double> gr(r.g_ref.data() + d * naux, naux), ge(r.g_je.data() + d * naux, naux);
+            const std::span<const double> jr(r.j_ref.data() + d * nrows, nrows), je(r.j_je.data() + d * nrows, nrows);
+            const double eg = maxdiff(gr, ge) / std::max(maxabs(gr), 1e-300);
+            const double ej = maxdiff(jr, je) / std::max(maxabs(jr), 1e-300);
+            worst_g = std::max(worst_g, eg);
+            worst_j = std::max(worst_j, ej);
+            INFO((ang == Angular::Spherical ? "sph" : "cart") << " omega " << omega << " pair (" << i << "," << j
+                                                              << ") d=" << d << " gamma " << eg << " J " << ej);
+            CHECK(eg <= 1e-12);
+            CHECK(ej <= 1e-12);
+          }
+          // one vector at a time == both at once (bit-identical)
+          const Vec D1(Dp.begin() + static_cast<std::ptrdiff_t>(nrows), Dp.end());
+          const Vec c1(coef.begin() + static_cast<std::ptrdiff_t>(naux), coef.end());
+          const PairResult r1 = run_pair(ab, cd, su.aux, order, 1, D1, c1, omega, ws);
+          CHECK(std::equal(r1.g_je.begin(), r1.g_je.end(), r.g_je.begin() + static_cast<std::ptrdiff_t>(naux)));
+          CHECK(std::equal(r1.j_je.begin(), r1.j_je.end(), r.j_je.begin() + static_cast<std::ptrdiff_t>(nrows)));
+          // gamma: reversed list and a sub-list give bit-identical values for the shells they contain
+          std::vector<int> rev(order.rbegin(), order.rend());
+          const PairResult rr = run_pair(ab, cd, su.aux, rev, nd, Dp, coef, omega, ws);
+          CHECK(std::equal(rr.g_je.begin(), rr.g_je.end(), r.g_je.begin()));
+          std::vector<int> sub;
+          for (std::size_t k = 0; k < order.size(); k += 2) sub.push_back(order[k]);
+          const PairResult rs = run_pair(ab, cd, su.aux, sub, nd, Dp, coef, omega, ws);
+          for (int k : sub) {
+            const ShellView s = su.aux.shell(static_cast<std::size_t>(k));
+            const std::size_t nc = static_cast<std::size_t>(kernel::block_dim(s, ang));
+            for (std::size_t d = 0; d < nd; ++d)
+              for (std::size_t f = 0; f < nc; ++f)
+                REQUIRE(rs.g_je[d * naux + s.offset + f] == r.g_je[d * naux + s.offset + f]);
+          }
+        }
+      MESSAGE((ang == Angular::Spherical ? "spherical" : "cartesian")
+              << " omega " << omega << ": worst rel. error gamma " << worst_g << ", J " << worst_j);
+    }
+  }
+}

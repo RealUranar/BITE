@@ -20,6 +20,12 @@
 //
 // Shells that do not fit the batch scheme (general contractions, contracted cartesian shells with
 // several degree groups) are evaluated one by one with the single-shell kernel.
+//
+// The same file holds the J-engine entry points (kernels.hpp: hermite_density, coulomb_3c_jdens,
+// coulomb_3c_jpot, hermite_apply). They share the lane / R-table set-up (lane_tables, on the raw lanes
+// k*S + s) but replace the ket step and the dense product by one contraction of the R tables with the
+// pair's Hermite density (or of the coefficient-folded kets for the Hermite potential), accumulated over
+// the bra primitive pairs in registers (see "J-engine chunks" below).
 // Note: hot loops keep bounds in locals and use __restrict (clang-cl compiles with -fno-strict-aliasing).
 #include <algorithm>
 #include <atomic>
@@ -71,6 +77,9 @@ GTOINT_SIMD_INLINE void t4_fma(double a, const T4& b, T4& c) noexcept {
   const simd::vd va = simd::set1(a);
   for (int i = 0; i < kNV; ++i) c.v[i] = simd::fmadd(va, b.v[i], c.v[i]);
 }
+GTOINT_SIMD_INLINE void t4_fmav(const T4& a, const T4& b, T4& c) noexcept {
+  for (int i = 0; i < kNV; ++i) c.v[i] = simd::fmadd(a.v[i], b.v[i], c.v[i]);
+}
 #else  // forced width 8: plain 4-wide arrays
 struct T4 {
   double v[4];
@@ -84,6 +93,9 @@ inline void t4_store(double* p, const T4& x) noexcept { std::memcpy(p, x.v, size
 inline T4 t4_zero() noexcept { return T4{{0.0, 0.0, 0.0, 0.0}}; }
 inline void t4_fma(double a, const T4& b, T4& c) noexcept {
   for (int i = 0; i < 4; ++i) c.v[i] += a * b.v[i];
+}
+inline void t4_fmav(const T4& a, const T4& b, T4& c) noexcept {
+  for (int i = 0; i < 4; ++i) c.v[i] += a.v[i] * b.v[i];
 }
 #endif
 
@@ -139,6 +151,8 @@ struct Plan3 {
 };
 
 constexpr int kPlanMaxLb = 20;
+// J-engine chunk budgets (doubles of the R table / contraction work, lanes)
+constexpr std::size_t kJRBudget = 32768, kJMaxLanes = 1024;
 std::atomic<const Plan3*> g_plans[2][11][kPlanMaxLb + 1];
 std::mutex g_plan_mutex;
 
@@ -185,60 +199,71 @@ struct ChunkCtx {
   double* out;
 };
 
-void run_chunk(const ChunkCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
-  const ShellPairData& ab = *cx.ab;
-  const ShellPairData& c0 = *cx.cs[shells[0]];
-  const Angular ang = c0.ang;
+// R tables of one chunk (auxiliary shells shells[0..nI) of angular momentum lc, all batchable), allocated
+// in ws (caller's scope). Lanes (k, s): bra primitive pair k, auxiliary primitive slot s < S (the primitives
+// of shell i are the slots [so[i], so[i+1])):
+//   reduce = false: Rs[h*ldrs + k*S + s] = scale(k,s) R_h(alpha_ks, P_k - C_s)
+//   reduce = true:  Rs[h*ldrs + k*nI + i] = sum over the slots s of shell i (equal to the above if all K = 1)
+// h < nherm(Lb + lc), scale = (-1)^lc 2 pi^(5/2) wj / (p q sqrt(p+q)). Lanes beyond the used ones up to ldrs
+// are zero. qp[j*nI + i] = q_i^j (only for nj > 1, K = 1).
+struct LaneTables {
+  const double* Rs = nullptr;
+  std::size_t ldrs = 0;
+  const double* qp = nullptr;
+  int S = 0;
+  const int* so = nullptr;  ///< slot offsets so[0..nI]
+};
+
+LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, const int* shells, int nI, int lc,
+                       double omega, Workspace& ws, bool reduce = true) {
+  const ShellPairData& c0 = *cs[shells[0]];
   const int Lb = ab.L, L0 = Lb + lc;
-  const int npp = ab.nprim, nhb = ab.nherm, nh0 = md::nherm(L0);
-  const int nrows = ab.nrows, nrp = ab.nrows_pad;
-  const int nf = c0.nfa;
+  const int npp = ab.nprim, nh0 = md::nherm(L0);
   const int nj = c0.nj;
   const double sign = (lc & 1) ? -1.0 : 1.0;
+  int* so = reinterpret_cast<int*>(ws.alloc(sz(nI) / 2 + 1));
   int S = 0;
   bool contracted = false;
+  so[0] = 0;
   for (int i = 0; i < nI; ++i) {
-    const int K = cx.cs[shells[i]]->nprim;
+    const int K = cs[shells[i]]->nprim;
     S += K;
+    so[i + 1] = S;
     contracted = contracted || K > 1;
   }
+  contracted = contracted && reduce;
   const int nl = npp * S;
-  const std::size_t ldr = r8(sz(nl));
-  const int ncolp = nf * nI;
-  const int ldw = r4(ncolp);
-  const int ktot = npp * nhb;
+  // raw lanes (reduce = false): 8 slots readable from any k, i.e. up to lane (npp-1)*S + r8(S) - 1
+  const std::size_t ldr = reduce ? r8(sz(nl)) : r8(sz(nl) + 7);
   const std::size_t ldrs = contracted ? r8(sz(npp) * sz(nI)) : ldr;
-
-  Workspace::Scope scope(ws);
-  const std::size_t n_lane = 5 * ldr, n_R = sz(nh0) * ldr, n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L0), md::hermite_r_batch_scaled_scratch(L0, sz(nl))));
+  // lane arrays: stride ldr + 8 (the vectorised setup below writes up to 7 lanes past the last one)
+  const std::size_t ldl = ldr + 8, n_lane = 5 * ldl, n_R = sz(nh0) * ldr,
+                    n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L0), md::hermite_r_batch_scaled_scratch(L0, sz(nl))));
   const std::size_t n_Rs = contracted ? sz(nh0) * ldrs : 0;
   const std::size_t n_q = nj > 1 ? r8(sz(nj) * sz(nI)) : 0;
-  const std::size_t n_W = r8(sz(ktot) * sz(ldw)), n_C = r8(sz(nrows) * sz(ldw));
-  const std::size_t n_slot = r8(5 * sz(S));
-  double* base = ws.alloc(n_lane + n_R + n_scr + n_Rs + n_q + n_W + n_C + n_slot);
+  const std::size_t S8 = r8(sz(S)), n_slot = 5 * S8;
+  double* base = ws.alloc(n_lane + n_R + n_scr + n_Rs + n_q + n_slot);
   double* alpha = base;
-  double* PCx = alpha + ldr;
-  double* PCy = PCx + ldr;
-  double* PCz = PCy + ldr;
-  double* scale = PCz + ldr;
+  double* PCx = alpha + ldl;
+  double* PCy = PCx + ldl;
+  double* PCz = PCy + ldl;
+  double* scale = PCz + ldl;
   double* R = base + n_lane;
   double* scratch = R + n_R;
   double* Rs = contracted ? scratch + n_scr : R;
   double* qp = scratch + n_scr + n_Rs;  // qp[j*nI + i] = q_i^j (cartesian, K = 1)
-  double* W = qp + n_q;
-  double* C = W + n_W;
 
   // ---- lanes ----
   {
     // auxiliary primitive slots (SoA)
-    double* __restrict sq = C + n_C;
-    double* __restrict scx = sq + S;
-    double* __restrict scy = scx + S;
-    double* __restrict scz = scy + S;
-    double* __restrict swq = scz + S;
+    double* __restrict sq = qp + n_q;
+    double* __restrict scx = sq + S8;
+    double* __restrict scy = scx + S8;
+    double* __restrict scz = scy + S8;
+    double* __restrict swq = scz + S8;
     int s = 0;
     for (int i = 0; i < nI; ++i) {
-      const ShellPairData& c = *cx.cs[shells[i]];
+      const ShellPairData& c = *cs[shells[i]];
       const int K = c.nprim;
       for (int kk = 0; kk < K; ++kk, ++s) {
         sq[s] = c.p[kk];
@@ -248,59 +273,96 @@ void run_chunk(const ChunkCtx& cx, int lc, const int* shells, int nI, Workspace&
         swq[s] = c.wj[kk] / c.p[kk];
       }
     }
+    for (; sz(s) < S8; ++s) {  // slot padding (harmless finite values)
+      sq[s] = 1.0;
+      scx[s] = scy[s] = scz[s] = swq[s] = 0.0;
+    }
+    // per lane: t = 1/(p+q), alpha = p q t, PC = P - C, scale = pre (wj/q) sqrt(t); whole SIMD vectors per
+    // bra primitive pair (the tail spills into the next pair's lanes, which are written afterwards, or into
+    // the padding); same operation sequence as the scalar form
+    using simd::vd;
+    constexpr int W = simd::width;
+    const vd one = simd::set1(1.0);
     for (int k = 0; k < npp; ++k) {
-      const double p = ab.p[k], Px = ab.Px[k], Py = ab.Py[k], Pz = ab.Pz[k];
-      const double pre = sign * kTwoPi52 / p;
-      double* __restrict al = alpha + sz(k) * sz(S);
-      double* __restrict px = PCx + sz(k) * sz(S);
-      double* __restrict py = PCy + sz(k) * sz(S);
-      double* __restrict pz = PCz + sz(k) * sz(S);
-      double* __restrict sc = scale + sz(k) * sz(S);
-      for (int j = 0; j < S; ++j) {
-        const double q = sq[j];
-        const double t = 1.0 / (p + q);
-        al[j] = p * q * t;
-        px[j] = Px - scx[j];
-        py[j] = Py - scy[j];
-        pz[j] = Pz - scz[j];
-        sc[j] = pre * swq[j] * std::sqrt(t);
+      const vd p = simd::set1(ab.p[k]), Px = simd::set1(ab.Px[k]), Py = simd::set1(ab.Py[k]), Pz = simd::set1(ab.Pz[k]);
+      const vd pre = simd::set1(sign * kTwoPi52 / ab.p[k]);
+      const std::size_t o = sz(k) * sz(S);
+      for (int j = 0; j < S; j += W) {
+        const vd q = simd::load(sq + j);
+        const vd t = one / (p + q);
+        simd::store(alpha + o + sz(j), p * q * t);
+        simd::store(PCx + o + sz(j), Px - simd::load(scx + j));
+        simd::store(PCy + o + sz(j), Py - simd::load(scy + j));
+        simd::store(PCz + o + sz(j), Pz - simd::load(scz + j));
+        simd::store(scale + o + sz(j), pre * simd::load(swq + j) * simd::sqrt(t));
       }
     }
   }
-  if (cx.omega == 0.0) {
+  if (omega == 0.0) {
     for (std::size_t s = sz(nl); s < ldr; ++s) {  // padding lanes
       alpha[s] = 1.0;
       PCx[s] = PCy[s] = PCz[s] = scale[s] = 0.0;
     }
     md::hermite_r_batch_scaled(L0, sz(nl), alpha, PCx, PCy, PCz, scale, R, ldr, scratch);
+    if (!reduce)
+      for (int h = 0; h < nh0; ++h)
+        for (std::size_t s = r8(sz(nl)); s < ldr; ++s) R[sz(h) * ldr + s] = 0.0;
   } else {
-    md::hermite_r_batch(L0, sz(nl), alpha, PCx, PCy, PCz, cx.omega, R, ldr, scratch);
+    md::hermite_r_batch(L0, sz(nl), alpha, PCx, PCy, PCz, omega, R, ldr, scratch);
     for (int h = 0; h < nh0; ++h) {
       double* __restrict r = R + sz(h) * ldr;
       const double* __restrict sc = scale;
       for (int s = 0; s < nl; ++s) r[s] *= sc[s];
+      for (std::size_t s = sz(nl); s < ldr; ++s) r[s] = 0.0;
     }
   }
-  if (contracted) {  // Rs[h][k*nI + i] = sum over the primitives of shell i
+  if (contracted) {  // Rs
+    const std::size_t used = sz(npp) * sz(nI);
+    const int* __restrict o = so;
     for (int h = 0; h < nh0; ++h) {
       const double* __restrict r = R + sz(h) * ldr;
       double* __restrict d = Rs + sz(h) * ldrs;
-      int s = 0;
-      for (int k = 0; k < npp; ++k)
+      for (int k = 0; k < npp; ++k) {
+        const double* __restrict rk = r + sz(k) * sz(S);
+        double* __restrict dk = d + sz(k) * sz(nI);
         for (int i = 0; i < nI; ++i) {
-          const int K = cx.cs[shells[i]]->nprim;
-          double acc = r[s++];
-          for (int kk = 1; kk < K; ++kk) acc += r[s++];
-          d[k * nI + i] = acc;
+          double acc = rk[o[i]];
+          for (int s = o[i] + 1; s < o[i + 1]; ++s) acc += rk[s];
+          dk[i] = acc;
         }
+      }
+      for (std::size_t m = used; m < ldrs; ++m) d[m] = 0.0;
     }
   }
   if (nj > 1)
     for (int i = 0; i < nI; ++i) {
-      const double q = cx.cs[shells[i]]->p[0];
+      const double q = cs[shells[i]]->p[0];
       double v = 1.0;
       for (int j = 0; j < nj; ++j, v *= q) qp[j * nI + i] = v;
     }
+  return LaneTables{Rs, ldrs, qp, S, so};
+}
+
+void run_chunk(const ChunkCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
+  const ShellPairData& ab = *cx.ab;
+  const ShellPairData& c0 = *cx.cs[shells[0]];
+  const Angular ang = c0.ang;
+  const int Lb = ab.L;
+  const int npp = ab.nprim, nhb = ab.nherm;
+  const int nrows = ab.nrows, nrp = ab.nrows_pad;
+  const int nf = c0.nfa;
+  const int ncolp = nf * nI;
+  const int ldw = r4(ncolp);
+  const int ktot = npp * nhb;
+
+  Workspace::Scope scope(ws);
+  const LaneTables lt = lane_tables(ab, cx.cs, shells, nI, lc, cx.omega, ws);
+  const double* Rs = lt.Rs;
+  const std::size_t ldrs = lt.ldrs;
+  const double* qp = lt.qp;
+  const std::size_t n_W = r8(sz(ktot) * sz(ldw)), n_C = r8(sz(nrows) * sz(ldw));
+  double* W = ws.alloc(n_W + n_C);
+  double* C = W + n_W;
 
   // ---- ket step: W[(k*nhb + h)*ldw + f*nI + i] ----
   const Plan3& plan = plan3(ang, lc, Lb);
@@ -356,6 +418,232 @@ void run_chunk(const ChunkCtx& cx, int lc, const int* shells, int nI, Workspace&
       double* __restrict orow = o + sz(r) * cx.ldo;
       for (int f = 0; f < nf; ++f) orow[f] = cr[sz(f) * sz(nI)];
     }
+  }
+}
+
+// =================================================================================================
+// J-engine chunks (see kernels.hpp). R tables on the raw lanes k*S + s (bra primitive pair k, auxiliary
+// primitive slot s < S; lane_tables(..., reduce = false), rows padded so that 8 slots can be read from
+// any k). Both sides accumulate over the bra primitive pairs in registers, 8 slots per step (slots
+// s >= S of a step read neighbouring finite lanes and are discarded / multiplied by zero):
+//   density side:   u[g][s] = sum_k sum_h Dh[k][h] R[idx[g][h]][k*S + s]        (g tiles of 4)
+//                   gamma_i[f] += sum_g Int[f][g] q_i^j(g) sum_{s in i} u[g][s]
+//   potential side: Vh[k][h] += sum_s sum_g Cl[g][s] R[idx[g][h]][k*S + s]      (h tiles of 4)
+//                   Cl[g][s] = q_i^j(g) sum_f Int[f][g] coef_i[f] (s in shell i; 0 for s >= S)
+// =================================================================================================
+
+// U[gg][s0..s0+8) = sum_k sum_h Dh[k*nhb + h] R[idx_gg[h]*ld + k*S + s0 + ..]
+template <int GW>
+GTOINT_SIMD_INLINE void jd_tile(int npp, int nhb, int S, const int* const* idx, const double* __restrict Dh,
+                                const double* __restrict R, std::size_t ld, double* const* U) noexcept {
+  T4 acc[GW][2];
+  for (int g = 0; g < GW; ++g) acc[g][0] = acc[g][1] = t4_zero();
+  for (int k = 0; k < npp; ++k) {
+    const double* __restrict rk = R + sz(k) * sz(S);
+    const double* __restrict dk = Dh + sz(k) * sz(nhb);
+    for (int h = 0; h < nhb; ++h) {
+      const double d = dk[h];
+      for (int g = 0; g < GW; ++g) {
+        const double* __restrict r = rk + sz(idx[g][h]) * ld;
+        t4_fma(d, t4_load(r), acc[g][0]);
+        t4_fma(d, t4_load(r + 4), acc[g][1]);
+      }
+    }
+  }
+  for (int g = 0; g < GW; ++g) {
+    t4_store(U[g], acc[g][0]);
+    t4_store(U[g] + 4, acc[g][1]);
+  }
+}
+
+// out[hh] += sum_{s < 8*nsb} sum_g Cl[g*ldc + s] rk[idx[g*nhb + h0 + hh]*ld + s]   (horizontal sums in fixed order)
+template <int HW>
+GTOINT_SIMD_INLINE void jp_tile(int ng, int nsb, int nhb, int h0, const int* __restrict idx, const double* __restrict Cl,
+                                std::size_t ldc, const double* __restrict rk, std::size_t ld, double* out) noexcept {
+  T4 acc[HW][2];
+  for (int h = 0; h < HW; ++h) acc[h][0] = acc[h][1] = t4_zero();
+  for (int b = 0; b < nsb; ++b) {
+    for (int g = 0; g < ng; ++g) {
+      const T4 c0 = t4_load(Cl + sz(g) * ldc + 8 * sz(b)), c1 = t4_load(Cl + sz(g) * ldc + 8 * sz(b) + 4);
+      const int* ig = idx + sz(g) * sz(nhb) + sz(h0);
+      for (int h = 0; h < HW; ++h) {
+        const double* __restrict r = rk + sz(ig[h]) * ld + 8 * sz(b);
+        t4_fmav(c0, t4_load(r), acc[h][0]);
+        t4_fmav(c1, t4_load(r + 4), acc[h][1]);
+      }
+    }
+  }
+  for (int h = 0; h < HW; ++h) {
+    double t[8];
+    t4_store(t, acc[h][0]);
+    t4_store(t + 4, acc[h][1]);
+    out[h] += ((t[0] + t[4]) + (t[1] + t[5])) + ((t[2] + t[6]) + (t[3] + t[7]));
+  }
+}
+
+struct JCtx {
+  const ShellPairData* ab;
+  const ShellPairData* const* cs;
+  const std::size_t* col_off;
+  std::size_t nd;
+  const double* in;   // Dh (density side) or coef (potential side)
+  std::size_t ldin;   // ldh or ldc
+  double omega;
+  double* out;        // gamma or Vh
+  std::size_t ldout;  // ldg or ldh
+};
+
+void jdens_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
+  const ShellPairData& ab = *cx.ab;
+  const Angular ang = cx.cs[shells[0]]->ang;
+  const int npp = ab.nprim, nhb = ab.nherm;
+  Workspace::Scope scope(ws);
+  const LaneTables lt = lane_tables(ab, cx.cs, shells, nI, lc, cx.omega, ws, false);
+  const std::size_t ld = lt.ldrs;
+  const Plan3& plan = plan3(ang, lc, ab.L);
+  const KetTable& kt = ket_table(lc, ang);
+  const int ng = plan.ngroups, S = lt.S;
+  const int nsb = (S + 7) / 8;
+  const std::size_t S8 = 8 * sz(nsb);
+  double* U = ws.alloc(sz(ng) * S8);
+  const int* idx = plan.idx.data();
+  for (std::size_t d = 0; d < cx.nd; ++d) {
+    const double* Dh = cx.in + d * cx.ldin;
+    {
+      for (int b = 0; b < nsb; ++b) {
+        const double* R = lt.Rs + 8 * sz(b);
+        int g = 0;
+        for (; g + 4 <= ng; g += 4) {
+          const int* ip[4] = {idx + sz(g) * sz(nhb), idx + sz(g + 1) * sz(nhb), idx + sz(g + 2) * sz(nhb),
+                              idx + sz(g + 3) * sz(nhb)};
+          double* up[4] = {U + sz(g) * S8 + 8 * sz(b), U + sz(g + 1) * S8 + 8 * sz(b), U + sz(g + 2) * S8 + 8 * sz(b),
+                           U + sz(g + 3) * S8 + 8 * sz(b)};
+          jd_tile<4>(npp, nhb, S, ip, Dh, R, ld, up);
+        }
+        const int rem = ng - g;
+        if (rem > 0) {
+          const int* ip[3] = {idx + sz(g) * sz(nhb), nullptr, nullptr};
+          double* up[3] = {U + sz(g) * S8 + 8 * sz(b), nullptr, nullptr};
+          for (int q = 1; q < rem; ++q) {
+            ip[q] = idx + sz(g + q) * sz(nhb);
+            up[q] = U + sz(g + q) * S8 + 8 * sz(b);
+          }
+          if (rem == 3)
+            jd_tile<3>(npp, nhb, S, ip, Dh, R, ld, up);
+          else if (rem == 2)
+            jd_tile<2>(npp, nhb, S, ip, Dh, R, ld, up);
+          else
+            jd_tile<1>(npp, nhb, S, ip, Dh, R, ld, up);
+        }
+      }
+    }
+    double* gm = cx.out + d * cx.ldout;
+    for (int gi = 0; gi < ng; ++gi) {
+      const double* __restrict u = U + sz(gi) * S8;
+      const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
+      for (int i = 0; i < nI; ++i) {
+        double v = u[lt.so[i]];
+        for (int s = lt.so[i] + 1; s < lt.so[i + 1]; ++s) v += u[s];
+        if (j > 0) v *= lt.qp[j * nI + i];
+        double* __restrict gc = gm + cx.col_off[shells[i]];
+        for (int e = gb; e < ge; ++e) gc[kt.f[e]] += kt.val[e] * v;
+      }
+    }
+  }
+}
+
+void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
+  const ShellPairData& ab = *cx.ab;
+  const Angular ang = cx.cs[shells[0]]->ang;
+  const int npp = ab.nprim, nhb = ab.nherm;
+  Workspace::Scope scope(ws);
+  const LaneTables lt = lane_tables(ab, cx.cs, shells, nI, lc, cx.omega, ws, false);
+  const std::size_t ld = lt.ldrs;
+  const Plan3& plan = plan3(ang, lc, ab.L);
+  const KetTable& kt = ket_table(lc, ang);
+  const int ng = plan.ngroups, S = lt.S;
+  const int nsb = (S + 7) / 8;
+  const std::size_t S8 = 8 * sz(nsb);
+  double* Cl = ws.alloc(sz(ng) * S8);
+  const int* idx = plan.idx.data();
+  for (std::size_t d = 0; d < cx.nd; ++d) {
+    const double* cv = cx.in + d * cx.ldin;
+    for (int gi = 0; gi < ng; ++gi) {
+      const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
+      double* __restrict cl = Cl + sz(gi) * S8;
+      for (int i = 0; i < nI; ++i) {
+        const double* ci = cv + cx.col_off[shells[i]];
+        double v = 0.0;
+        for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
+        if (j > 0) v *= lt.qp[j * nI + i];
+        for (int s = lt.so[i]; s < lt.so[i + 1]; ++s) cl[s] = v;
+      }
+      for (std::size_t s = sz(S); s < S8; ++s) cl[s] = 0.0;
+    }
+    double* vh = cx.out + d * cx.ldout;
+    for (int k = 0; k < npp; ++k) {
+      const double* rk = lt.Rs + sz(k) * sz(S);
+      double* vk = vh + sz(k) * sz(nhb);
+      int h = 0;
+      for (; h + 4 <= nhb; h += 4) jp_tile<4>(ng, nsb, nhb, h, idx, Cl, S8, rk, ld, vk + h);
+      switch (nhb - h) {
+        case 3: jp_tile<3>(ng, nsb, nhb, h, idx, Cl, S8, rk, ld, vk + h); break;
+        case 2: jp_tile<2>(ng, nsb, nhb, h, idx, Cl, S8, rk, ld, vk + h); break;
+        case 1: jp_tile<1>(ng, nsb, nhb, h, idx, Cl, S8, rk, ld, vk + h); break;
+        default: break;
+      }
+    }
+  }
+}
+
+// Groups the batchable shells of a list by angular momentum (stable; a list already sorted by l, as the
+// drivers pass it, needs no reordering) and runs fn(lc, shells, nI) per chunk; the others go to other(i)
+// first. Chunk size: R table and lane budgets.
+template <class Fn, class Other>
+void for_jchunks(const ShellPairData& ab, std::span<const ShellPairData* const> cs, Workspace& ws, Fn&& fn,
+                 Other&& other) {
+  const int n = static_cast<int>(cs.size());
+  Workspace::Scope scope(ws);
+  int* list = reinterpret_cast<int*>(ws.alloc(sz(n) + 1));  // two int arrays of n
+  int* lsort = list + n;
+  int m = 0, lprev = 0;
+  bool sorted = true;
+  for (int i = 0; i < n; ++i) {
+    const ShellPairData& c = *cs[sz(i)];
+    if (!c.one_centre)
+      throw std::invalid_argument("gtoint::kernel::coulomb_3c_j*: expects a two-centre pair and one-centre shells");
+    if (c.ang != ab.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+    if (c.nprim == 0) continue;
+    if (!batchable(c)) {
+      other(i);
+      continue;
+    }
+    sorted = sorted && c.la >= lprev;
+    lprev = c.la;
+    list[m++] = i;
+  }
+  if (!sorted) {  // stable counting sort by l
+    int start[12] = {};
+    for (int q = 0; q < m; ++q) ++start[cs[sz(list[q])]->la + 1];
+    for (int l = 0; l < 11; ++l) start[l + 1] += start[l];
+    for (int q = 0; q < m; ++q) lsort[start[cs[sz(list[q])]->la]++] = list[q];
+    list = lsort;
+  }
+  const int npp = ab.nprim;
+  int i = 0;
+  while (i < m) {
+    const int lc = cs[sz(list[i])]->la;
+    const std::size_t nh0 = sz(md::nherm(ab.L + lc));
+    int nI = 0, S = 0;
+    while (i + nI < m && cs[sz(list[i + nI])]->la == lc) {
+      const int K = cs[sz(list[i + nI])]->nprim;
+      const std::size_t lanes = sz(npp) * sz(S + K);
+      if (nI > 0 && (lanes * nh0 > kJRBudget || lanes > kJMaxLanes)) break;
+      S += K;
+      ++nI;
+    }
+    fn(lc, list + i, nI);
+    i += nI;
   }
 }
 
@@ -432,6 +720,104 @@ void coulomb_3c(const ShellPairData& ab, std::span<const ShellPairData* const> c
       i += nI;
     }
   }
+}
+
+// =================================================================================================
+// J-engine entry points
+// =================================================================================================
+
+void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh) {
+  const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
+  for (std::size_t d = 0; d < nd; ++d) {
+    const double* __restrict dp = Dp + d * sz(nrows);
+    double* __restrict dh = Dh + d * ldh;
+    for (int kh = 0; kh < nk; ++kh) {
+      const double* __restrict e = ab.E + sz(kh) * sz(nrp);
+      double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+      int r = 0;
+      for (; r + 4 <= nrows; r += 4) {
+        s0 += e[r] * dp[r];
+        s1 += e[r + 1] * dp[r + 1];
+        s2 += e[r + 2] * dp[r + 2];
+        s3 += e[r + 3] * dp[r + 3];
+      }
+      for (; r < nrows; ++r) s0 += e[r] * dp[r];
+      dh[kh] = (s0 + s1) + (s2 + s3);
+    }
+  }
+}
+
+void hermite_apply(const ShellPairData& ab, std::size_t nd, const double* Vh, std::size_t ldh, double* Jrow) {
+  const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
+  for (std::size_t d = 0; d < nd; ++d) {
+    const double* __restrict vh = Vh + d * ldh;
+    double* __restrict j = Jrow + d * sz(nrows);
+    for (int kh = 0; kh < nk; ++kh) {
+      const double v = vh[kh];
+      if (v == 0.0) continue;
+      const double* __restrict e = ab.E + sz(kh) * sz(nrp);
+      for (int r = 0; r < nrows; ++r) j[r] += e[r] * v;
+    }
+  }
+}
+
+void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh, std::size_t ldh, const double* Dp,
+                      std::span<const ShellPairData* const> cs, const std::size_t* col_off, std::size_t ldg, double omega,
+                      Workspace& ws, double* gamma) {
+  if (cs.empty() || nd == 0) return;
+  if (ab.one_centre)
+    throw std::invalid_argument("gtoint::kernel::coulomb_3c_jdens: expects a two-centre pair and one-centre shells");
+  if (ab.nprim == 0) return;
+  const int nrows = ab.nrows;
+  const JCtx cx{&ab, cs.data(), col_off, nd, Dh, ldh, omega, gamma, ldg};
+  for_jchunks(
+      ab, cs, ws, [&](int lc, const int* shells, int nI) { jdens_chunk(cx, lc, shells, nI, ws); },
+      [&](int i) {  // AO block, contracted with the AO pair density
+        Workspace::Scope s2(ws);
+        const ShellPairData& c = *cs[sz(i)];
+        const int nc = c.ncontr_a * c.nfa;
+        double* blk = ws.alloc(sz(nrows) * sz(nc));
+        coulomb_3c(ab, c, omega, ws, blk);
+        for (std::size_t d = 0; d < nd; ++d) {
+          double* g = gamma + d * ldg + col_off[i];
+          const double* dp = Dp + d * sz(nrows);
+          for (int r = 0; r < nrows; ++r) {
+            const double w = dp[r];
+            const double* b = blk + sz(r) * sz(nc);
+            for (int f = 0; f < nc; ++f) g[f] += w * b[f];
+          }
+        }
+      });
+}
+
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc,
+                     std::span<const ShellPairData* const> cs, const std::size_t* col_off, double omega, Workspace& ws,
+                     double* Vh, std::size_t ldh, double* Jrow) {
+  if (cs.empty() || nd == 0) return;
+  if (ab.one_centre)
+    throw std::invalid_argument("gtoint::kernel::coulomb_3c_jpot: expects a two-centre pair and one-centre shells");
+  if (ab.nprim == 0) return;
+  const int nrows = ab.nrows;
+  const JCtx cx{&ab, cs.data(), col_off, nd, coef, ldc, omega, Vh, ldh};
+  for_jchunks(
+      ab, cs, ws, [&](int lc, const int* shells, int nI) { jpot_chunk(cx, lc, shells, nI, ws); },
+      [&](int i) {  // AO block, contracted with the coefficients
+        Workspace::Scope s2(ws);
+        const ShellPairData& c = *cs[sz(i)];
+        const int nc = c.ncontr_a * c.nfa;
+        double* blk = ws.alloc(sz(nrows) * sz(nc));
+        coulomb_3c(ab, c, omega, ws, blk);
+        for (std::size_t d = 0; d < nd; ++d) {
+          const double* cv = coef + d * ldc + col_off[i];
+          double* j = Jrow + d * sz(nrows);
+          for (int r = 0; r < nrows; ++r) {
+            const double* b = blk + sz(r) * sz(nc);
+            double s = 0.0;
+            for (int f = 0; f < nc; ++f) s += b[f] * cv[f];
+            j[r] += s;
+          }
+        }
+      });
 }
 
 }  // namespace gtoint::kernel

@@ -228,8 +228,11 @@ copy the block into your buffer and report the needed size in `nwritten` when `n
 ### 4.3 Density-contracted drivers (`density_fitting.hpp`, `fock.hpp`)
 
 When you only need `gamma_P = sum D_{mu nu} (mu nu|P)`, `J = sum_P c_P (mu nu|P)`, an RI fit or `J`/`K`
-matrices, do not build the tensor: these drivers compute every block, contract it immediately and drop it
-(memory `O(n^2 + naux)` per density). Layouts and definitions: conventions sections 4 and 5.
+matrices, do not build the tensor: these drivers never store it (memory `O(n^2 + naux)` per density). With the
+Coulomb metric the three-index contractions run as a J-engine: the density of a shell pair is folded into its
+Hermite expansion once, and every auxiliary shell then costs only its Hermite integrals and one contraction
+(no `(mu nu|P)` block is formed); about twice as fast as computing the tensor (see section 13). Layouts and
+definitions: conventions sections 4 and 5.
 
 | function | result |
 |---|---|
@@ -492,6 +495,24 @@ compared to these outputs. Size limits: C ABI counts are `int64_t` (`nbf`, `nout
 and `nvec` are `int`; `Basis` itself uses `std::size_t`; max `l` 10 (derivatives 9). `(10,10|10,10)` four-centre blocks
 (L = 40, a 150 MB block) are not tested.
 
+### 11.1 Memory held between calls
+
+To avoid allocating (and page-faulting) fresh memory in every call, the drivers keep some buffers alive
+after a call returns:
+
+| buffer | kept up to | notes |
+|---|---|---|
+| scratch workspace of every OS thread that ran a driver | 64 MiB per thread | a thread whose workspace grew beyond 64 MiB frees it at the end of the call |
+| pair-data arena pool (process-wide) | 256 MiB | arenas beyond the cap are freed when returned |
+| `coulomb_4c` packed scratch buffer (process-wide) | 512 MiB | one buffer; larger ones are freed after the call |
+
+With 32 OpenMP threads this is at most about 2.8 GiB (in practice far less: the workspaces only grow to what
+the largest shell tuple needed). `gtoint::release_memory()` (`drivers.hpp`; C: `gtoint_release_memory()`)
+frees all of it, e.g. after the integral phase of a program; the next driver call allocates afresh. It is
+thread-safe, but call it while no driver is running (a buffer that a concurrent call is using is skipped and
+stays allocated). Per-call buffers (outputs, `build_jk` accumulators capped by `ExecOptions::buffer_bytes`,
+the contracted drivers' partial sums) are always freed before a driver returns.
+
 ## 12. Accuracy
 
 Integrals are evaluated to double precision (target ~1e-14 absolute at the kernels' own accuracy, see the
@@ -524,5 +545,12 @@ unless you convert the coefficients (migration guide).
   cancellation of the textbook recurrence at high angular momentum).
 * **Drivers.** Unique shell tuples only (permutational symmetry), cost-balanced tasks, Schwarz screening,
   results written once per element; contracted drivers fold partial sums in chunk order.
+* **J-engine.** `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter` and `coulomb_matrix_ri`
+  (Coulomb metric) contract in the Hermite basis: per shell pair the density block is mapped once onto the
+  pair's Hermite densities `Dh[k][h] = sum E[k][h][mu nu] D[mu nu]` (one per primitive pair `k`); for every
+  auxiliary primitive only `R_{h+h'}` and `sum_h Dh R_{h+h'}` are evaluated, then the solid-harmonic
+  auxiliary transformation. For `J` the transpose: the fitting coefficients are folded into the auxiliary
+  Hermite kets, the Hermite potential of the pair is accumulated over all auxiliary shells and mapped to the
+  AO block once.
 * **Derivatives.** Hermite method for Coulomb classes and the nuclear gradient helpers, cartesian
   `l+1` / `l-1` shell combinations for the one-electron and three-centre-overlap derivatives.

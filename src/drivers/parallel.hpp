@@ -53,11 +53,36 @@ namespace detail {
 // workspaces and block buffers are not allocated -- and their fresh pages not faulted in, which serialises
 // in the OS when many threads do it at once -- in every driver call. A state is lent to one parallel_tasks
 // call at a time (a nested call on the same thread gets a fresh one); states holding more than kKeepDoubles
-// after a call are released.
+// after a call are released. Every slot is registered process-wide so that release_thread_states() (from
+// gtoint::release_memory, any thread) can free the states of all threads; the busy flag is taken atomically
+// by both sides, so a state is never freed while a driver uses it (a lease that finds its slot taken by a
+// concurrent release just uses a fresh state).
 inline constexpr std::size_t kKeepDoubles = std::size_t{1} << 23;  // 64 MiB per thread
+struct StateSlot;
+struct SlotRegistry {
+  std::mutex m;
+  std::vector<StateSlot*> slots;
+};
+/// Never destroyed (thread-local slots of threads that exit late unregister themselves from it).
+inline SlotRegistry& slot_registry() {
+  static SlotRegistry* r = new SlotRegistry;
+  return *r;
+}
 struct StateSlot {
   std::unique_ptr<ThreadState> st;
-  bool busy = false;
+  std::atomic<bool> busy{false};
+  StateSlot() {
+    SlotRegistry& r = slot_registry();
+    std::lock_guard<std::mutex> lk(r.m);
+    r.slots.push_back(this);
+  }
+  ~StateSlot() {
+    SlotRegistry& r = slot_registry();
+    std::lock_guard<std::mutex> lk(r.m);
+    r.slots.erase(std::remove(r.slots.begin(), r.slots.end(), this), r.slots.end());
+  }
+  StateSlot(const StateSlot&) = delete;
+  StateSlot& operator=(const StateSlot&) = delete;
 };
 inline StateSlot& state_slot() {
   thread_local StateSlot slot;
@@ -67,9 +92,8 @@ class StateLease {
  public:
   StateLease() {
     StateSlot& s = state_slot();
-    if (!s.busy) {
+    if (!s.busy.exchange(true, std::memory_order_acquire)) {
       if (!s.st) s.st = std::make_unique<ThreadState>();
-      s.busy = true;
       pooled_ = true;
       p_ = s.st.get();
     } else {
@@ -81,7 +105,7 @@ class StateLease {
     if (!pooled_) return;
     StateSlot& s = state_slot();
     if (p_->held() > kKeepDoubles) s.st.reset();
-    s.busy = false;
+    s.busy.store(false, std::memory_order_release);
   }
   StateLease(const StateLease&) = delete;
   StateLease& operator=(const StateLease&) = delete;
@@ -124,13 +148,61 @@ class ArenaPool {
     held_ += c;
     free_.push_back(std::move(w));
   }
+  /// Frees every pooled arena (arenas in use stay with their owners and return later).
+  void clear() {
+    std::vector<std::unique_ptr<kernel::Workspace>> drop;
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      drop.swap(free_);
+      held_ = 0;
+    }
+  }
+  /// doubles held by the pool
+  std::size_t held() {
+    std::lock_guard<std::mutex> lk(m_);
+    return held_;
+  }
 
  private:
   std::mutex m_;
   std::vector<std::unique_ptr<kernel::Workspace>> free_;
   std::size_t held_ = 0;
 };
+/// Frees the kept ThreadState of every thread whose state is not in use; returns nothing.
+inline void release_thread_states() {
+  SlotRegistry& r = slot_registry();
+  std::lock_guard<std::mutex> lk(r.m);
+  for (StateSlot* s : r.slots) {
+    bool expected = false;
+    if (s->busy.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
+      s->st.reset();
+      s->busy.store(false, std::memory_order_release);
+    }
+  }
+}
+
+/// Doubles held by the kept ThreadStates of all threads (states in use included; approximate while drivers run).
+inline std::size_t thread_states_held() {
+  SlotRegistry& r = slot_registry();
+  std::lock_guard<std::mutex> lk(r.m);
+  std::size_t n = 0;
+  for (StateSlot* s : r.slots) {
+    bool expected = false;
+    if (s->busy.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
+      if (s->st) n += s->st->held();
+      s->busy.store(false, std::memory_order_release);
+    }
+  }
+  return n;
+}
 }  // namespace detail
+
+/// Bytes of memory the drivers keep between calls (thread workspaces, arena pool, 4c scratch buffer);
+/// defined in drivers.cpp (for tests).
+std::size_t retained_bytes();
+/// Test hook (drivers.cpp): coulomb_4c behaves as if its packed scratch buffer could not be allocated and
+/// takes the direct-scatter fallback. Not for production use.
+void force_4c_fallback(bool on);
 
 /// A Workspace taken from (and returned to) detail::ArenaPool.
 class PooledArena {

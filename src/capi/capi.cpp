@@ -87,6 +87,9 @@ int gtoint_version(int* major, int* minor, int* patch) {
 const char* gtoint_version_string(void) { return gtoint::version_string(); }
 const char* gtoint_build_info(void) { return gtoint::build_info(); }
 const char* gtoint_last_error(void) { return last_error().c_str(); }
+int gtoint_release_memory(void) {
+  return guard([&] { gtoint::release_memory(); });
+}
 
 int gtoint_exec_options_init(gtoint_exec_options* opts) {
   return guard([&] {
