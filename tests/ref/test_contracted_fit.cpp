@@ -384,6 +384,20 @@ TEST_CASE("contracted C ABI") {
                         static_cast<int64_t>(K.size()), &eo) == GTOINT_OK);
   CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size() - 1), nullptr, 0, K.data(),
                         static_cast<int64_t>(K.size()), &eo) == GTOINT_ERR_INVALID_ARGUMENT);
+  {  // buffer_bytes: default from init = ExecOptions default; a tiny cap (one buffer) gives identical J / K
+    CHECK(eo.buffer_bytes == static_cast<int64_t>(ExecOptions{}.buffer_bytes));
+    gtoint_exec_options small = eo;
+    small.buffer_bytes = 1;
+    small.nthreads = 4;
+    Vec J1(n * n), K1(n * n);
+    CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J1.data(), static_cast<int64_t>(J1.size()),
+                          K1.data(), static_cast<int64_t>(K1.size()), &small) == GTOINT_OK);
+    CHECK(bit_equal(J1, x.J));
+    CHECK(bit_equal(K1, x.K));
+    small.buffer_bytes = -1;
+    CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J1.data(), static_cast<int64_t>(J1.size()),
+                          K1.data(), static_cast<int64_t>(K1.size()), &small) == GTOINT_ERR_INVALID_ARGUMENT);
+  }
   gtoint_fitter* bad = reinterpret_cast<gtoint_fitter*>(1);
   fo.solver = 9;
   CHECK(gtoint_fitter_create(&bad, aux.h, &fo) == GTOINT_ERR_INVALID_ARGUMENT);

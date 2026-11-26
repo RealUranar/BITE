@@ -33,6 +33,14 @@
 //     factors are built once per call, in parallel. Every output element (including the zeros of
 //     screened blocks) is written exactly once, by one kernel call that does not depend on the
 //     scheduling, so results are BIT-IDENTICAL for every thread count.
+//   * Memory kept between calls (to avoid re-faulting fresh pages in every call): each OS thread that ran
+//     a driver keeps its scratch workspace (released after a call if it grew beyond 64 MiB), and the
+//     pair-data arenas are recycled through a process-wide pool (at most 256 MiB).
+//   * coulomb_4c computes the unique quartet blocks into a packed scratch buffer (about nbf^4 / 8
+//     doubles; one buffer of up to 512 MiB is kept for the next call) and then writes the dense tensor
+//     row by row; if the scratch buffer cannot be allocated it scatters the blocks directly (slower).
+//   * Outputs of 32 MiB or more (3c, 4c tensors) are written with streaming (non-temporal) stores; the
+//     values are the same bits.
 //   * The vector-returning overloads value-initialise their result serially; for very large tensors
 //     prefer the pointer API with a buffer the caller allocated (and touched) once.
 //   * Without OpenMP (GTOINT_OPENMP=OFF) the drivers run serially and ignore nthreads.

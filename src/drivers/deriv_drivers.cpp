@@ -7,14 +7,10 @@
 #include "gtoint/derivatives.hpp"
 
 #include <algorithm>
-#include <atomic>
-#include <climits>
 #include <cmath>
 #include <cstring>
 #include <cstddef>
-#include <exception>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -25,9 +21,6 @@
 #include "integrals/deriv_kernels.hpp"
 #include "math/cart2sph.hpp"
 
-#if GTOINT_HAVE_OPENMP
-#include <omp.h>
-#endif
 
 namespace gtoint {
 namespace {
@@ -55,10 +48,10 @@ struct Shells {
     nbf = b.nbf();
   }
   size_t size() const { return v.size(); }
-  double cost(size_t i) const {
-    const ShellView& s = v[i];
-    return static_cast<double>(s.nprim) * static_cast<double>(dim[i]) * static_cast<double>(2 * s.l + 3);
-  }
+  /// Relative cost weight of a shell; the estimated cost of a shell tuple is the product of its shells'
+  /// weights (drv::shell_cost, fitted to measured kernel times: ~1.7x per unit of angular momentum,
+  /// about linear in the primitives plus a per-contraction overhead).
+  double cost(size_t i) const { return drv::shell_cost(v[i]); }
 };
 
 void require_same_angular(const Shells& a, const Shells& b) {
@@ -97,72 +90,23 @@ std::vector<Pair> make_pairs(const Shells& a) {
   std::vector<Pair> p;
   for (size_t i = 0; i < a.size(); ++i)
     for (size_t j = 0; j <= i; ++j)
-      p.push_back({static_cast<unsigned>(i), static_cast<unsigned>(j), a.cost(i) * a.cost(j) * (a.v[i].l + a.v[j].l + 2)});
+      p.push_back({static_cast<unsigned>(i), static_cast<unsigned>(j), a.cost(i) * a.cost(j)});
   std::stable_sort(p.begin(), p.end(), [](const Pair& x, const Pair& y) { return x.cost > y.cost; });
   return p;
 }
 
-struct ThreadState {
-  Workspace ws, pair_ws;
-  std::vector<double> blk, w;
-};
-
-int team_size(int nthreads) {
-  int nt = nthreads;
-#if GTOINT_HAVE_OPENMP
-  if (nt <= 0) nt = omp_get_max_threads();
-#else
-  nt = 1;
-#endif
-  return nt < 1 ? 1 : nt;
-}
-
-template <class F>
-void parallel_tasks(size_t ntasks, int nthreads, F&& f) {
-  if (ntasks == 0) return;
-  int nt = team_size(nthreads);
-  if (static_cast<size_t>(nt) > ntasks) nt = static_cast<int>(std::min<size_t>(ntasks, INT_MAX));
-  std::atomic<size_t> next{0};
-  std::atomic<bool> failed{false};
-  std::exception_ptr err;
-  std::mutex err_mutex;
-  auto work = [&]() {
-    try {
-      ThreadState st;
-      while (!failed.load(std::memory_order_relaxed)) {
-        const size_t t = next.fetch_add(1, std::memory_order_relaxed);
-        if (t >= ntasks) break;
-        f(t, st);
-      }
-    } catch (...) {
-      std::lock_guard<std::mutex> lk(err_mutex);
-      if (!err) err = std::current_exception();
-      failed.store(true);
-    }
-  };
-#if GTOINT_HAVE_OPENMP
-  if (nt > 1) {
-#pragma omp parallel num_threads(nt)
-    work();
-  } else {
-    work();
-  }
-#else
-  work();
-#endif
-  if (err) std::rethrow_exception(err);
-}
+using drv::parallel_tasks;
+using drv::ThreadState;
 
 // one-centre (auxiliary) data of every shell, built once in parallel (one arena per task chunk)
 struct OneCentre {
-  std::vector<std::unique_ptr<Workspace>> arena;
+  std::vector<drv::PooledArena> arena;
   std::vector<kernel::ShellPairData> d;
   void build(const Shells& S, int nthreads) {
     const size_t n = S.size();
     d.resize(n);
     const size_t nchunk = std::min<size_t>(n, 64);
     arena.resize(nchunk);
-    for (auto& a : arena) a = std::make_unique<Workspace>();
     parallel_tasks(nchunk, nthreads, [&](size_t t, ThreadState&) {
       for (size_t k = t; k < n; k += nchunk) d[k] = kernel::make_one_centre_data(S.v[k], S.ang, *arena[t]);
     });
@@ -178,37 +122,109 @@ void run2_ip1(const Shells& S, int ncomp, double* out, const ExecOptions& opt, F
   require_out(out, 3 * nc * n * n);
   if (n == 0) return;
   require_deriv_l(S);
-  const std::vector<Pair> pairs = make_pairs(S);
-  parallel_tasks(pairs.size(), opt.nthreads, [&](size_t t, ThreadState& st) {
-    const Pair pr = pairs[t];
-    const ShellView& sa = S.v[pr.i];
-    const ShellView& sb = S.v[pr.j];
-    const size_t di = S.dim[pr.i], dj = S.dim[pr.j];
-    const size_t blk = di * dj;
-    st.blk.resize(2 * 3 * nc * blk);
-    fn(pr.i, pr.j, st.ws, st.blk.data());
-    const double* dA = st.blk.data();
-    const double* dB = dA + 3 * nc * blk;
-    const bool diag = pr.i == pr.j;
-    for (size_t xc = 0; xc < 3 * nc; ++xc) {  // (x, comp) planes
-      double* o = out + xc * n * n;
-      const double* a = dA + xc * blk;
-      const double* b = dB + xc * blk;
-      for (size_t x = 0; x < di; ++x)
-        for (size_t y = 0; y < dj; ++y) o[(sa.offset + x) * n + sb.offset + y] = a[x * dj + y];
-      if (!diag)
+  // tasks: row i with a range of partners j <= i, of about equal estimated cost, largest first
+  const std::vector<drv::Task> tasks = drv::plan_tasks(
+      S.size(), opt.nthreads, [&](size_t i) { return std::pair<size_t, size_t>(0, i + 1); },
+      [&](size_t i, size_t j) { return S.cost(i) * S.cost(j); });
+  parallel_tasks(tasks.size(), opt.nthreads, [&](size_t t, ThreadState& st) {
+    const drv::Task tk = tasks[t];
+    for (size_t jj = tk.begin; jj < tk.end; ++jj) {
+      const Pair pr{static_cast<unsigned>(tk.row), static_cast<unsigned>(jj), 0.0};
+      const ShellView& sa = S.v[pr.i];
+      const ShellView& sb = S.v[pr.j];
+      const size_t di = S.dim[pr.i], dj = S.dim[pr.j];
+      const size_t blk = di * dj;
+      st.blk.resize(2 * 3 * nc * blk);
+      fn(pr.i, pr.j, st.ws, st.blk.data());
+      const double* dA = st.blk.data();
+      const double* dB = dA + 3 * nc * blk;
+      const bool diag = pr.i == pr.j;
+      for (size_t xc = 0; xc < 3 * nc; ++xc) {  // (x, comp) planes
+        double* o = out + xc * n * n;
+        const double* a = dA + xc * blk;
+        const double* b = dB + xc * blk;
         for (size_t x = 0; x < di; ++x)
-          for (size_t y = 0; y < dj; ++y) o[(sb.offset + y) * n + sa.offset + x] = b[x * dj + y];
+          for (size_t y = 0; y < dj; ++y) o[(sa.offset + x) * n + sb.offset + y] = a[x * dj + y];
+        if (!diag)
+          for (size_t x = 0; x < di; ++x)
+            for (size_t y = 0; y < dj; ++y) o[(sb.offset + y) * n + sa.offset + x] = b[x * dj + y];
+      }
     }
   });
 }
 
 // ---- three-index ip drivers --------------------------------------------------------------------------------
 
+// Effective screening threshold: 0 = screening off.
+double screen_tau(const ExecOptions& opt) {
+  const Screening& s = opt.screening;
+  return (s.enabled && s.threshold > 0.0 && std::isfinite(s.threshold)) ? s.threshold : 0.0;
+}
+
+// Rigorous Gaussian envelopes of the centre derivative of every function of a shell (any direction):
+//   |d/dA_x f| <= rs (M+ e^{-a+ |r-A|^2} + l M- e^{-a- |r-A|^2})
+// with the cartesian l+1 / l-1 auxiliary shells (d/dA_x cart_c = plus_{c+e_x} - i minus_{c-e_x}, i <= l) and
+// rs = max_m sum_c |C_l[m][c]| (spherical; 1 for cartesian). Bounds of integrals over d/dA f are therefore
+// rs (bound with plus + l bound with minus): every bound used here is linear in the envelope height.
+struct DerivEnv {
+  drv::Envelope plus, minus;
+  double rs = 1.0;
+  double lm = 0.0;  // l (weight of the minus part; 0 for l = 0)
+};
+DerivEnv deriv_envelope(const ShellView& s, Angular ang, Workspace& ws) {
+  Workspace::Scope sc(ws);
+  const kernel::DerivShell ds = kernel::make_deriv_shell(s, ws);
+  DerivEnv e;
+  e.plus = drv::shell_envelope(ds.plus, Angular::Cartesian);
+  if (ds.has_minus) {
+    e.minus = drv::shell_envelope(ds.minus, Angular::Cartesian);
+    e.lm = static_cast<double>(s.l);
+  }
+  e.rs = cart2sph_rowsum(s.l, ang);
+  return e;
+}
+/// rigorous bound of the Coulomb norm sqrt((d/dA a b | d/dA a b)) over all function pairs and directions
+double schwarz_deriv_envelope(const DerivEnv& da, const drv::Envelope& b) {
+  double q = drv::schwarz_envelope(drv::pair_envelope(da.plus, b));
+  if (da.lm > 0.0) q += da.lm * drv::schwarz_envelope(drv::pair_envelope(da.minus, b));
+  return da.rs * q;
+}
+/// rigorous bound of |int (d/dA a) b c|
+double overlap3_deriv_bound(const DerivEnv& da, const drv::Envelope& b, const drv::Envelope& c) {
+  double q = drv::overlap3_bound(drv::pair_envelope(da.plus, b), c);
+  if (da.lm > 0.0) q += da.lm * drv::overlap3_bound(drv::pair_envelope(da.minus, b), c);
+  return da.rs * q;
+}
+/// rigorous bound of |int a b (d/dC c)|
+double overlap3_deriv_bound_c(const drv::PairEnvelope& ab, const DerivEnv& dc) {
+  double q = drv::overlap3_bound(ab, dc.plus);
+  if (dc.lm > 0.0) q += dc.lm * drv::overlap3_bound(ab, dc.minus);
+  return dc.rs * q;
+}
+/// sqrt(max diagonal of (v|v)) of a pair-data view (plain pair or derivative view [x][row]): exact Schwarz factor
+double view_schwarz(const kernel::ShellPairData& v, double omega, Workspace& ws) {
+  if (v.nprim == 0 || v.E == nullptr) return 0.0;
+  Workspace::Scope sc(ws);
+  double* dg = ws.alloc(static_cast<size_t>(v.nrows));
+  kernel::coulomb_4c_diag(v, omega, ws, dg);
+  double m = 0.0;
+  for (int r = 0; r < v.nrows; ++r) m = std::max(m, std::fabs(dg[r]));
+  return std::sqrt(m);
+}
+
 // kind 0: Coulomb, 1: three-centre overlap. which 0: d/d centre of mu (orbital), 1: d/d centre of P.
 // Tasks (drivers/parallel.hpp planner, as the energy drivers): an orbital shell pair (i >= j) and a contiguous
 // range of auxiliary shells of about equal cost; the pair data are built once per task, the blocks of the
 // range are collected in a row buffer [centre][x][mu nu][P range] and written as contiguous runs.
+//
+// Screening (opt.screening, as the energy drivers; Estimate is treated as Rigorous): a block (pair, auxiliary
+// shell) is written as exact zeros when a rigorous bound of every derivative element it holds is below the
+// threshold:
+//   Coulomb, orbital centres:  |d(ab|P)/dA|, |d(ab|P)/dB| <= Qd_ab Q_P,
+//       Qd_ab = max(||dA a b||, ||a dB b||) (Coulomb norms: exact from the derivative pair data
+//       where needed, else the Gaussian-envelope bound)
+//   Coulomb, auxiliary centre: |d(ab|P)/dC| <= Q_ab Qd_P,  Qd_P = rs (Q_P+ + l Q_P-) (cartesian l+-1 shells)
+//   three-centre overlap: Gaussian-envelope bounds of int (dA a) b c, int a (dB b) c, int a b (dC c).
 void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out, const ExecOptions& opt) {
   require_same_angular(O, X);
   const size_t n = O.nbf, m = X.nbf;
@@ -219,6 +235,7 @@ void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out,
   else
     require_deriv_l(X);
   const std::vector<Pair> pairs = make_pairs(O);
+  const size_t np = pairs.size(), nx = X.size();
   // Coulomb: d/dA direct (derivative bra), d/dC by the Hermite shift, d/dB = -(A + C); aux derivative: plain pair
   const unsigned need = kind == 0 ? (which == 0 ? kernel::kPairNeedA : kernel::kPairNeedBase)
                                   : (which == 0 ? (kernel::kPairNeedA | kernel::kPairNeedB) : kernel::kPairNeedBase);
@@ -227,10 +244,83 @@ void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out,
   const unsigned mask = which == 0 ? kAB : kernel::kDerivC;
   const size_t ncen = which == 0 ? 2 : 1;
   const size_t n2m = n * n * m;
-  auto offset_end = [&](size_t k) { return k < X.size() ? X.v[k].offset : m; };
+
+  // ---- screening data
+  const double tau = screen_tau(opt);
+  const bool scr = tau > 0.0;
+  std::vector<drv::Envelope> envO, envX;
+  std::vector<DerivEnv> denvO, denvX;
+  std::vector<double> qP, qpair;  // Coulomb: Q_P or Qd_P per auxiliary shell; Q_ab or Qd_ab per pair
+  if (scr) {
+    envO.resize(O.size());
+    envX.resize(nx);
+    if (which == 0) denvO.resize(O.size());
+    if (which == 1 && kind == 1) denvX.resize(nx);
+    drv::parallel_for(O.size(), opt.nthreads, [&](size_t i, ThreadState& st) {
+      envO[i] = drv::shell_envelope(O.v[i], O.ang);
+      if (which == 0) denvO[i] = deriv_envelope(O.v[i], O.ang, st.ws);
+    });
+    drv::parallel_for(nx, opt.nthreads, [&](size_t k, ThreadState& st) {
+      envX[k] = drv::shell_envelope(X.v[k], X.ang);
+      if (which == 1 && kind == 1) denvX[k] = deriv_envelope(X.v[k], X.ang, st.ws);
+    });
+    if (kind == 0) {
+      qP.resize(nx);
+      drv::parallel_for(nx, opt.nthreads, [&](size_t k, ThreadState& st) {
+        Workspace::Scope sc(st.ws);
+        if (which == 0) {
+          qP[k] = drv::schwarz_aux(aux1.d[k], opt.omega, st.ws);
+          return;
+        }
+        const kernel::DerivShell ds = kernel::make_deriv_shell(X.v[k], st.ws);
+        double q = drv::schwarz_aux(kernel::make_one_centre_data(ds.plus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+        if (ds.has_minus)
+          q += X.v[k].l *
+               drv::schwarz_aux(kernel::make_one_centre_data(ds.minus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+        qP[k] = cart2sph_rowsum(X.v[k].l, X.ang) * q;
+      });
+      const double qpmax = qP.empty() ? 0.0 : *std::max_element(qP.begin(), qP.end());
+      const double qpmin = qP.empty() ? 0.0 : *std::min_element(qP.begin(), qP.end());
+      // pair factor: envelope bound first, exact value only where it can change a decision
+      qpair.resize(np);
+      drv::parallel_for(np, opt.nthreads, [&](size_t r, ThreadState& st) {
+        const size_t i = pairs[r].i, j = pairs[r].j;
+        double q;
+        if (which == 0)
+          q = std::max(schwarz_deriv_envelope(denvO[i], envO[j]), schwarz_deriv_envelope(denvO[j], envO[i]));
+        else
+          q = drv::schwarz_envelope(drv::pair_envelope(envO[i], envO[j]));
+        if (q * qpmax >= tau && q * qpmin < tau) {
+          Workspace::Scope sc(st.ws);
+          if (which == 0) {
+            const kernel::DerivPair dp =
+                kernel::make_deriv_pair(O.v[i], O.v[j], O.ang, kernel::kPairNeedA | kernel::kPairNeedB, st.ws);
+            q = std::min(q, std::max(view_schwarz(dp.da, opt.omega, st.ws), view_schwarz(dp.db, opt.omega, st.ws)));
+          } else {
+            const kernel::ShellPairData pd = kernel::make_shell_pair_data(O.v[i], O.v[j], O.ang, st.ws);
+            q = std::min(q, drv::schwarz_pair(pd, opt.omega, st.ws));
+          }
+        }
+        qpair[r] = q;
+      });
+    }
+  }
+  // block (pair r, auxiliary shell k) is computed?  pe: pair envelope of r (overlap kind)
+  auto keep = [&](size_t r, size_t k, const drv::PairEnvelope& pe) {
+    if (!scr) return true;
+    if (kind == 0) return qpair[r] * qP[k] >= tau;
+    const size_t i = pairs[r].i, j = pairs[r].j;
+    if (which == 1) return overlap3_deriv_bound_c(pe, denvX[k]) >= tau;
+    return std::max(overlap3_deriv_bound(denvO[i], envO[j], envX[k]), overlap3_deriv_bound(denvO[j], envO[i], envX[k])) >=
+           tau;
+  };
+  auto offset_end = [&](size_t k) { return k < nx ? X.v[k].offset : m; };
   const std::vector<drv::Task> tasks = drv::plan_tasks(
-      pairs.size(), opt.nthreads, [&](size_t) { return std::pair<size_t, size_t>(0, X.size()); },
-      [&](size_t r, size_t k) { return pairs[r].cost * X.cost(k); });
+      np, opt.nthreads, [&](size_t) { return std::pair<size_t, size_t>(0, nx); },
+      [&](size_t r, size_t k) {
+        const double c = pairs[r].cost * X.cost(k);
+        return (kind == 0 && scr && qpair[r] * qP[k] < tau) ? 1e-3 * c : c;
+      });
   drv::parallel_tasks(tasks.size(), opt.nthreads, [&](size_t t, drv::ThreadState& st) {
     const drv::Task tk = tasks[t];
     const Pair pr = pairs[tk.row];
@@ -242,21 +332,32 @@ void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out,
     st.buf.resize(ncen * 3 * drow * ncols);
     double* buf = st.buf.data();
     Workspace::Scope scope(st.ws);
+    drv::PairEnvelope pe{};
+    if (scr && kind == 1) pe = drv::pair_envelope(envO[pr.i], envO[pr.j]);
     kernel::DerivPair cp{};
     kernel::DerivOverlapPair op{};
-    if (kind == 0)
-      cp = kernel::make_deriv_pair(sa, sb, O.ang, need, st.ws);
-    else
-      op = kernel::make_deriv_overlap_pair(sa, sb, O.ang, need, st.ws);
+    bool have = false;  // pair data built lazily (not at all if every block of the task is screened)
     for (size_t k = tk.begin; k < tk.end; ++k) {
       const size_t dk = X.dim[k], blk = drow * dk;
+      const size_t c0 = X.v[k].offset - col0;
+      if (!keep(tk.row, k, pe)) {
+        for (size_t cx = 0; cx < ncen * 3; ++cx)
+          for (size_t row = 0; row < drow; ++row) std::memset(buf + (cx * drow + row) * ncols + c0, 0, dk * sizeof(double));
+        continue;
+      }
+      if (!have) {
+        if (kind == 0)
+          cp = kernel::make_deriv_pair(sa, sb, O.ang, need, st.ws);
+        else
+          op = kernel::make_deriv_overlap_pair(sa, sb, O.ang, need, st.ws);
+        have = true;
+      }
       st.blk.resize(ncen * 3 * blk);
       double* b = st.blk.data();
       if (kind == 0)
         kernel::coulomb_3c_deriv(cp, aux1.d[k], opt.omega, mask, st.ws, b);
       else
         kernel::overlap_3c_deriv(op, X.v[k], mask, st.ws, b);
-      const size_t c0 = X.v[k].offset - col0;
       for (size_t cx = 0; cx < ncen * 3; ++cx)
         for (size_t row = 0; row < drow; ++row)
           std::memcpy(buf + (cx * drow + row) * ncols + c0, b + cx * blk + row * dk, dk * sizeof(double));
@@ -283,13 +384,12 @@ void run3_ip(const Shells& O, const Shells& X, int kind, int which, double* out,
 // ---- four-index ip1 driver -------------------------------------------------------------------------------
 
 struct DerivPairTable {
-  std::vector<std::unique_ptr<Workspace>> arena;
+  std::vector<drv::PooledArena> arena;
   std::vector<kernel::DerivPair> d;
   DerivPairTable(const Shells& O, const std::vector<Pair>& pairs, int nthreads) : d(pairs.size()) {
     const size_t np = pairs.size();
     const size_t nchunk = std::min<size_t>(np, 64);
     arena.resize(nchunk);
-    for (auto& a : arena) a = std::make_unique<Workspace>();
     // combined (dA, dB) view for the bra role and the dA view for the ket role: every quartet uses
     // (dAB|cd) and (ab|dC cd), d/dD by translational invariance
     const unsigned need = kernel::kPairNeedA | kernel::kPairNeedB;
@@ -331,13 +431,26 @@ void run4_ip1(const Shells& O, double* out, const ExecOptions& opt) {
   require_deriv_l(O);
   std::vector<Pair> pairs;  // natural order (neighbouring quartets write neighbouring places)
   for (unsigned i = 0; i < O.size(); ++i)
-    for (unsigned j = 0; j <= i; ++j) pairs.push_back({i, j, O.cost(i) * O.cost(j) * (O.v[i].l + O.v[j].l + 2)});
+    for (unsigned j = 0; j <= i; ++j) pairs.push_back({i, j, O.cost(i) * O.cost(j)});
   const size_t np = pairs.size();
   const DerivPairTable tab(O, pairs, opt.nthreads);
   const size_t n4 = n * n * n * n;
+  // Screening (as coulomb_4c): |d(ab|cd)/dA|, |d/dB| <= Qd_ab Q_cd and |d/dC|, |d/dD| <= Q_ab Qd_cd with the exact
+  // Schwarz factors Q (plain pair) and Qd = max(||dA a b||, ||a dB b||) (derivative views of the same pair data);
+  // a quartet is written as exact zeros when all four bounds are below the threshold.
+  const double tau = screen_tau(opt);
+  const bool scr = tau > 0.0;
+  std::vector<double> qs(scr ? np : 0), qds(scr ? np : 0);
+  if (scr)
+    drv::parallel_for(np, opt.nthreads, [&](size_t p, ThreadState& st) {
+      qs[p] = view_schwarz(tab.d[p].base, opt.omega, st.ws);
+      qds[p] = std::max(view_schwarz(tab.d[p].da, opt.omega, st.ws), view_schwarz(tab.d[p].db, opt.omega, st.ws));
+    });
+  auto skip = [&](size_t p, size_t r) { return scr && std::max(qds[p] * qs[r], qs[p] * qds[r]) < tau; };
   const std::vector<drv::Task> tasks = drv::plan_tasks(
       np, opt.nthreads, [&](size_t p) { return std::pair<size_t, size_t>(0, p + 1); },
-      [&](size_t p, size_t q) { return pairs[p].cost * pairs[q].cost; }, /*sort_by_cost=*/false);
+      [&](size_t p, size_t r) { return pairs[p].cost * pairs[r].cost * (skip(p, r) ? 1e-3 : 1.0); },
+      /*sort_by_cost=*/false);
   // places of each centre block: centre c -> output slot order
   static constexpr int perms[8][4] = {{0, 1, 2, 3}, {0, 1, 3, 2}, {1, 0, 2, 3}, {1, 0, 3, 2},
                                       {2, 3, 0, 1}, {2, 3, 1, 0}, {3, 2, 0, 1}, {3, 2, 1, 0}};
@@ -350,7 +463,10 @@ void run4_ip1(const Shells& O, double* out, const ExecOptions& opt) {
       const size_t off[4] = {O.v[bra.i].offset, O.v[bra.j].offset, O.v[ket.i].offset, O.v[ket.j].offset};
       const size_t blk = dim[0] * dim[1] * dim[2] * dim[3];
       st.blk.resize(12 * blk);
-      kernel::coulomb_4c_deriv(tab.d[p], tab.d[q], opt.omega, kABCD, st.ws, st.blk.data());
+      if (skip(p, q))
+        std::fill(st.blk.begin(), st.blk.end(), 0.0);
+      else
+        kernel::coulomb_4c_deriv(tab.d[p], tab.d[q], opt.omega, kABCD, st.ws, st.blk.data());
       size_t sig[8][4];
       for (int pl = 0; pl < 8; ++pl) {
         for (int s = 0; s < 4; ++s) sig[pl][s] = off[perms[pl][s]];

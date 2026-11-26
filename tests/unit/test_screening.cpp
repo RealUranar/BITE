@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/molecules.hpp"
@@ -276,6 +277,87 @@ TEST_CASE("screening: four-centre and two-centre on/off error <= threshold") {
     }
   }
   std::fflush(stdout);
+}
+
+TEST_CASE("screening: derivative drivers (3c orb/aux, 4c) on/off error <= threshold, bit-identical over threads") {
+  const BasisSet svp = load("def2-svp"), jk = load("def2-universal-jkfit");
+  const Basis o = make_basis(water_dimer_far(), svp, Angular::Spherical);
+  const Basis x = make_basis(water_dimer_far(), jk, Angular::Spherical);
+  // number of elements screened to exact zero (non-zero without screening): the screening must be active
+  auto nzero = [](const Vec& on, const Vec& off) {
+    std::size_t c = 0;
+    for (std::size_t i = 0; i < on.size(); ++i) c += (on[i] == 0.0 && off[i] != 0.0) ? 1 : 0;
+    return c;
+  };
+  struct Op {
+    const char* name;
+    double omega;
+    Vec (*f)(const Basis&, const Basis&, const ExecOptions&);
+  };
+  const Op ops[] = {{"coulomb_3c_deriv_orb 1/r", 0.0, &coulomb_3c_deriv_orb},
+                    {"coulomb_3c_deriv_orb erf", 0.3, &coulomb_3c_deriv_orb},
+                    {"coulomb_3c_deriv_orb erfc", -0.3, &coulomb_3c_deriv_orb},
+                    {"coulomb_3c_deriv_aux 1/r", 0.0, &coulomb_3c_deriv_aux},
+                    {"coulomb_3c_deriv_aux erfc", -0.3, &coulomb_3c_deriv_aux},
+                    {"overlap_3c_deriv_orb", 0.0, &overlap_3c_deriv_orb},
+                    {"overlap_3c_deriv_aux", 0.0, &overlap_3c_deriv_aux}};
+  for (const Op& op : ops) {
+    const Vec ref = op.f(o, x, opts_off(op.omega));
+    for (double tau : {1e-14, 1e-10, 1e-8}) {
+      const Vec s = op.f(o, x, opts(op.omega, tau, Screening::Mode::Rigorous, 1));
+      const double d = diff(s, ref);
+      const std::size_t z = nzero(s, ref);
+      std::printf("[screening] deriv %-26s tau=%.0e: max err %.3e (%.2f tau), %zu elements screened\n", op.name, tau, d,
+                  d / tau, z);
+      INFO(op.name << " tau=" << tau);
+      CHECK(d <= tau);
+      if (tau == 1e-8) {
+        CHECK(z > 0);
+        const Vec s4 = op.f(o, x, opts(op.omega, tau, Screening::Mode::Rigorous, 4));
+        CHECK(diff(s4, s) == 0.0);
+      }
+    }
+  }
+  const Basis bz = make_basis(benzene(), load("sto-3g"), Angular::Spherical);
+  for (const Basis* b : {&o, &bz})
+    for (double omega : {0.0, -0.3}) {
+      const Vec ref = coulomb_4c_deriv(*b, opts_off(omega));
+      for (double tau : {1e-14, 1e-10, 1e-8}) {
+        const Vec s = coulomb_4c_deriv(*b, opts(omega, tau, Screening::Mode::Rigorous, 1));
+        const double d = diff(s, ref);
+        const std::size_t z = nzero(s, ref);
+        std::printf("[screening] deriv coulomb_4c_deriv nbf=%zu omega=%+.1f tau=%.0e: max err %.3e (%.2f tau), %zu screened\n",
+                    b->nbf(), omega, tau, d, d / tau, z);
+        CHECK(d <= tau);
+        if (tau == 1e-8) {
+          CHECK(z > 0);
+          CHECK(diff(coulomb_4c_deriv(*b, opts(omega, tau, Screening::Mode::Rigorous, 4)), s) == 0.0);
+        }
+      }
+    }
+  std::fflush(stdout);
+}
+
+TEST_CASE("drivers: concurrent calls from several threads (per-thread workspaces are reused between calls)") {
+  const Basis o = make_basis(water_dimer_far(), load("def2-svp"), Angular::Spherical);
+  const Basis x = make_basis(water_dimer_far(), load("def2-universal-jkfit"), Angular::Spherical);
+  const Vec r3 = coulomb_3c(o, x, opts(0.0, 1e-14, Screening::Mode::Rigorous, 1));
+  const Vec r4 = coulomb_4c(o, opts(0.0, 1e-14, Screening::Mode::Rigorous, 1));
+  const Vec rd = coulomb_3c_deriv_orb(o, x, opts(0.0, 1e-14, Screening::Mode::Rigorous, 1));
+  std::vector<int> ok(4, 0);
+  std::vector<std::thread> th;
+  for (int t = 0; t < 4; ++t)
+    th.emplace_back([&, t] {
+      bool good = true;
+      for (int rep = 0; rep < 2; ++rep) {
+        good = good && coulomb_3c(o, x, opts(0.0, 1e-14, Screening::Mode::Rigorous, 2)) == r3;
+        good = good && coulomb_4c(o, opts(0.0, 1e-14, Screening::Mode::Rigorous, 3)) == r4;
+        good = good && coulomb_3c_deriv_orb(o, x, opts(0.0, 1e-14, Screening::Mode::Rigorous, 2)) == rd;
+      }
+      ok[static_cast<std::size_t>(t)] = good ? 1 : 0;
+    });
+  for (auto& t : th) t.join();
+  for (int t = 0; t < 4; ++t) CHECK(ok[static_cast<std::size_t>(t)] == 1);
 }
 
 TEST_CASE("screening: C ABI (options, packed, significant pairs, pair list)") {

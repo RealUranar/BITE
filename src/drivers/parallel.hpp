@@ -20,10 +20,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <utility>
 #include <vector>
 
+#include "gtoint/basis.hpp"
 #include "gtoint/config.hpp"
 #include "integrals/workspace.hpp"
 
@@ -35,10 +37,124 @@ namespace gtoint::drv {
 
 struct ThreadState {
   int tid = 0;  ///< 0 .. team size - 1, unique within one parallel_tasks call
-  kernel::Workspace ws;
-  std::vector<double> blk, tmp, buf;
+  kernel::Workspace ws, pair_ws;
+  std::vector<double> blk, tmp, buf, w;
   std::vector<std::uint32_t> ibuf;
+
+  /// doubles held (workspaces + vectors)
+  std::size_t held() const noexcept {
+    return ws.capacity() + pair_ws.capacity() + blk.capacity() + tmp.capacity() + buf.capacity() + w.capacity() +
+           ibuf.capacity() / 2;
+  }
 };
+
+namespace detail {
+// One ThreadState per OS thread is kept between parallel_tasks calls (OpenMP keeps its threads), so that
+// workspaces and block buffers are not allocated -- and their fresh pages not faulted in, which serialises
+// in the OS when many threads do it at once -- in every driver call. A state is lent to one parallel_tasks
+// call at a time (a nested call on the same thread gets a fresh one); states holding more than kKeepDoubles
+// after a call are released.
+inline constexpr std::size_t kKeepDoubles = std::size_t{1} << 23;  // 64 MiB per thread
+struct StateSlot {
+  std::unique_ptr<ThreadState> st;
+  bool busy = false;
+};
+inline StateSlot& state_slot() {
+  thread_local StateSlot slot;
+  return slot;
+}
+class StateLease {
+ public:
+  StateLease() {
+    StateSlot& s = state_slot();
+    if (!s.busy) {
+      if (!s.st) s.st = std::make_unique<ThreadState>();
+      s.busy = true;
+      pooled_ = true;
+      p_ = s.st.get();
+    } else {
+      own_ = std::make_unique<ThreadState>();
+      p_ = own_.get();
+    }
+  }
+  ~StateLease() {
+    if (!pooled_) return;
+    StateSlot& s = state_slot();
+    if (p_->held() > kKeepDoubles) s.st.reset();
+    s.busy = false;
+  }
+  StateLease(const StateLease&) = delete;
+  StateLease& operator=(const StateLease&) = delete;
+  ThreadState& get() noexcept { return *p_; }
+
+ private:
+  ThreadState* p_ = nullptr;
+  std::unique_ptr<ThreadState> own_;
+  bool pooled_ = false;
+};
+
+// Arenas of the per-call shell-pair / one-centre tables (their data must live for a whole driver call, across
+// several parallel regions) are recycled between calls through a process-wide pool, for the same reason as
+// the thread states (no fresh pages per call). At most kPoolDoubles are kept.
+inline constexpr std::size_t kPoolDoubles = std::size_t{1} << 25;  // 256 MiB
+class ArenaPool {
+ public:
+  static ArenaPool& get() {
+    static ArenaPool pool;
+    return pool;
+  }
+  std::unique_ptr<kernel::Workspace> acquire() {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      if (!free_.empty()) {
+        std::unique_ptr<kernel::Workspace> w = std::move(free_.back());
+        free_.pop_back();
+        held_ -= w->capacity();
+        return w;
+      }
+    }
+    return std::make_unique<kernel::Workspace>();
+  }
+  void release(std::unique_ptr<kernel::Workspace> w) {
+    if (!w) return;
+    w->release(kernel::Workspace::Mark{});
+    const std::size_t c = w->capacity();
+    std::lock_guard<std::mutex> lk(m_);
+    if (held_ + c > kPoolDoubles) return;  // dropped (freed outside the lock by w's destructor)
+    held_ += c;
+    free_.push_back(std::move(w));
+  }
+
+ private:
+  std::mutex m_;
+  std::vector<std::unique_ptr<kernel::Workspace>> free_;
+  std::size_t held_ = 0;
+};
+}  // namespace detail
+
+/// A Workspace taken from (and returned to) detail::ArenaPool.
+class PooledArena {
+ public:
+  PooledArena() : w_(detail::ArenaPool::get().acquire()) {}
+  ~PooledArena() { detail::ArenaPool::get().release(std::move(w_)); }
+  PooledArena(PooledArena&& o) noexcept = default;
+  PooledArena& operator=(PooledArena&&) = delete;
+  PooledArena(const PooledArena&) = delete;
+  PooledArena& operator=(const PooledArena&) = delete;
+  kernel::Workspace& operator*() noexcept { return *w_; }
+
+ private:
+  std::unique_ptr<kernel::Workspace> w_;
+};
+
+/// Relative cost weight of a shell for task planning: the cost of a shell tuple (pair, triple, quartet) is
+/// estimated as the product of its shells' weights. Fitted to measured times of the Hermite kernels (one
+/// shell pair against a whole auxiliary basis): time ~ 1.7^(sum of l) x (product of primitives + overhead).
+inline double shell_cost(const ShellView& s) {
+  double w = static_cast<double>(s.nprim) + 0.5 * static_cast<double>(s.ncontr);
+  for (int l = 0; l < s.l; ++l) w *= 1.7;
+  return w;
+}
 
 /// Threads of the team for an ExecOptions::nthreads value (>= 1; 1 without OpenMP).
 inline int resolve_threads(int nthreads) {
@@ -64,7 +180,8 @@ void parallel_tasks(std::size_t ntasks, int nthreads, F&& f) {
   std::mutex err_mutex;
   auto work = [&]() {
     try {
-      ThreadState st;
+      detail::StateLease lease;
+      ThreadState& st = lease.get();
       st.tid = next_tid.fetch_add(1, std::memory_order_relaxed);
       while (!failed.load(std::memory_order_relaxed)) {
         const std::size_t t = next.fetch_add(1, std::memory_order_relaxed);

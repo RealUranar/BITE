@@ -46,7 +46,7 @@ using simd::vd;
 constexpr int W = simd::width;
 constexpr int kMaxL = 10;
 constexpr double kPi = 3.14159265358979323846;
-constexpr int kOverlap = 0, kKinetic = 1, kMultipole = 2;
+constexpr int kOverlap = 0, kKinetic = 1, kMultipole = 2, kOverlapDeriv = 3;
 
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
@@ -95,13 +95,15 @@ inline void accumulate(const Ctx& x, std::size_t e, std::size_t nel, vd v) noexc
 template <int LA, int LB, int KIND, int ORD>
 void pass2_fixed(const Ctx& x) noexcept {
   constexpr int KIN = KIND == kKinetic ? 1 : 0;
+  constexpr int DER = KIND == kOverlapDeriv ? 1 : 0;  // d/dA of the overlap: G^x S^y S^z, S^x G^y S^z, S^x S^y G^z
   constexpr int NA = LA + 1, NB = LB + 1;  // table extents
-  constexpr int MA = NA + KIN, MB = NB + KIN;  // powers needed (gradients: one more)
+  constexpr int MA = NA + (KIN | DER), MB = NB + KIN;  // powers needed (gradients: one more)
   constexpr int NE = KIND == kMultipole ? ORD + 1 : 1;
-  constexpr int N = (LA + LB + 2 * KIN + NE - 1) / 2 + 1;
+  constexpr int N = (LA + LB + 2 * KIN + DER + NE - 1) / 2 + 1;
   constexpr int NT = NE * NA * NB;
+  constexpr int NG = (KIN | DER) ? NA * NB : 1;
   constexpr int nca = (LA + 1) * (LA + 2) / 2, ncb = (LB + 1) * (LB + 2) / 2;
-  constexpr int ncomp = KIND == kMultipole ? (ORD + 1) * (ORD + 2) / 2 : 1;
+  constexpr int ncomp = KIND == kMultipole ? (ORD + 1) * (ORD + 2) / 2 : DER ? 3 : 1;
   constexpr std::size_t nel = static_cast<std::size_t>(ncomp * nca * ncb);
   const double* r = gh::nodes(N);
   const double* wq = gh::weights(N);
@@ -111,17 +113,18 @@ void pass2_fixed(const Ctx& x) noexcept {
     const vd scale = simd::load(R + fScale * x.stride);
     const vd sig = simd::load(R + fSig * x.stride);
     vd S[3][NT];
-    vd Tk[3][KIN ? NA * NB : 1];
+    vd Tk[3][NG];
     vd a1 = simd::set1(0.0), b2 = a1;
     if constexpr (KIN) {
       a1 = simd::load(R + fA * x.stride);
       b2 = simd::set1(2.0) * simd::load(R + fB * x.stride);
     }
+    if constexpr (DER) a1 = simd::set1(2.0) * simd::load(R + fA * x.stride);
     for (int d = 0; d < 3; ++d) {
       const vd xpa = simd::load(R + (fPA + d) * x.stride);
       const vd xpb = simd::load(R + (fPB + d) * x.stride);
       vd tt[NT] = {};
-      vd tk[KIN ? NA * NB : 1] = {};
+      vd tk[NG] = {};
       for (int n = 0; n < N; ++n) {
         const vd u = sig * simd::set1(r[n]);
         const vd xa = xpa + u, xb = xpb + u;
@@ -154,9 +157,17 @@ void pass2_fixed(const Ctx& x) noexcept {
           for (int i = 0; i < NA; ++i)
             for (int j = 0; j < NB; ++j) tk[i * NB + j] = tk[i * NB + j] + ga[i] * gb[j];
         }
+        if constexpr (DER) {
+          // d/dA_x of x_A^i e^{-a x_A^2}: g_i = 2a x^(i+1) - i x^(i-1) (weights inside qa)
+          for (int i = 0; i < NA; ++i) {
+            vd g = a1 * qa[i + 1];
+            if (i > 0) g = g - simd::set1(1.0 * i) * qa[i - 1];
+            for (int j = 0; j < NB; ++j) tk[i * NB + j] = tk[i * NB + j] + g * qb[j];
+          }
+        }
       }
       for (int q = 0; q < NT; ++q) S[d][q] = tt[q];
-      if constexpr (KIN)
+      if constexpr (KIN | DER)
         for (int q = 0; q < NA * NB; ++q) Tk[d][q] = tk[q];
     }
     if (!x.seg) lane_weights(x, t0);
@@ -176,6 +187,13 @@ void pass2_fixed(const Ctx& x) noexcept {
           if constexpr (KIND == kKinetic) {
             const vd tx = Tk[0][ia * (LB + 1) + ib], ty = Tk[1][ja * (LB + 1) + jb], tz = Tk[2][ka * (LB + 1) + kb];
             v = tx * sy * sz_ + sx * ty * sz_ + sx * sy * tz;
+          } else if constexpr (DER) {
+            if (c == 0)
+              v = Tk[0][ia * (LB + 1) + ib] * sy * sz_;
+            else if (c == 1)
+              v = sx * Tk[1][ja * (LB + 1) + jb] * sz_;
+            else
+              v = sx * sy * Tk[2][ka * (LB + 1) + kb];
           } else {
             v = sx * sy * sz_;
           }
@@ -186,24 +204,26 @@ void pass2_fixed(const Ctx& x) noexcept {
 }
 
 using Pass2Fn = void (*)(const Ctx&) noexcept;
-// [kind/order slot][la][lb], la, lb <= 3; slots: 0 overlap, 1 kinetic, 2 dipole, 3 second moment
+// [kind/order slot][la][lb], la, lb <= 3; slots: 0 overlap, 1 kinetic, 2 dipole, 3 second moment,
+// 4 overlap derivative
+constexpr int slot_kind(int s) { return s == 0 ? kOverlap : s == 1 ? kKinetic : s == 4 ? kOverlapDeriv : kMultipole; }
 template <int... I>
 constexpr std::array<Pass2Fn, sizeof...(I)> pass2_table(std::integer_sequence<int, I...>) {
-  return {&pass2_fixed<(I / 4) % 4, I % 4, (I / 16 == 0 ? kOverlap : I / 16 == 1 ? kKinetic : kMultipole),
-                       (I / 16 >= 2 ? I / 16 - 1 : 0)>...};
+  return {&pass2_fixed<(I / 4) % 4, I % 4, slot_kind(I / 16), (I / 16 == 2 || I / 16 == 3 ? I / 16 - 1 : 0)>...};
 }
-constexpr std::array<Pass2Fn, 64> kPass2 = pass2_table(std::make_integer_sequence<int, 64>{});
+constexpr std::array<Pass2Fn, 80> kPass2 = pass2_table(std::make_integer_sequence<int, 80>{});
 
 // ---- pass 2, runtime sizes (any l <= 10, multipole order <= 4) ------------------------------------
 void pass2_generic(const Ctx& x, int kind, Workspace& ws) {
   const int la = x.la, lb = x.lb;
   const int KIN = kind == kKinetic ? 1 : 0;
+  const int DER = kind == kOverlapDeriv ? 1 : 0;
   const int NA = la + 1, NB = lb + 1, NE = kind == kMultipole ? x.order + 1 : 1;
-  const int MA = NA + KIN, MB = NB + KIN;
-  const int N = (la + lb + 2 * KIN + NE - 1) / 2 + 1;
+  const int MA = NA + (KIN | DER), MB = NB + KIN;
+  const int N = (la + lb + 2 * KIN + DER + NE - 1) / 2 + 1;
   const int NT = NE * NA * NB, NK = NA * NB;
   const int nca = ncart(la), ncb = ncart(lb);
-  const int ncomp = kind == kMultipole ? multipole_ncomp(x.order) : 1;
+  const int ncomp = kind == kMultipole ? multipole_ncomp(x.order) : DER ? 3 : 1;
   const std::size_t nel = sz(ncomp) * sz(nca) * sz(ncb);
   const double* r = gh::nodes(N);
   const double* wq = gh::weights(N);
@@ -216,7 +236,9 @@ void pass2_generic(const Ctx& x, int kind, Workspace& ws) {
     const double* R = x.R + t0;
     const vd scale = simd::load(R + fScale * x.stride);
     const vd sig = simd::load(R + fSig * x.stride);
-    const vd a1 = KIN ? simd::load(R + fA * x.stride) : simd::set1(0.0);
+    const vd a1 = KIN   ? simd::load(R + fA * x.stride)
+                  : DER ? simd::set1(2.0) * simd::load(R + fA * x.stride)
+                        : simd::set1(0.0);
     const vd b2 = KIN ? simd::set1(2.0) * simd::load(R + fB * x.stride) : simd::set1(0.0);
     for (int d = 0; d < 3; ++d) {
       const vd xpa = simd::load(R + (fPA + d) * x.stride);
@@ -225,7 +247,7 @@ void pass2_generic(const Ctx& x, int kind, Workspace& ws) {
       double* Sd = S + sz(d * NT) * W;
       double* Td = Tk + sz(d * NK) * W;
       std::memset(Sd, 0, sz(NT) * W * sizeof(double));
-      if (KIN) std::memset(Td, 0, sz(NK) * W * sizeof(double));
+      if (KIN || DER) std::memset(Td, 0, sz(NK) * W * sizeof(double));
       double* qa = q;
       double* qb = qa + sz(MA) * W;
       double* qo = qb + sz(MB) * W;
@@ -269,6 +291,16 @@ void pass2_generic(const Ctx& x, int kind, Workspace& ws) {
               simd::store(trow + sz(j) * W, simd::load(trow + sz(j) * W) + gi * simd::load(gb + sz(j) * W));
           }
         }
+        if (DER) {
+          // d/dA_x: g_i = 2a x^(i+1) - i x^(i-1) (weights inside qa)
+          for (int i = 0; i < NA; ++i) {
+            vd g = a1 * simd::load(qa + sz(i + 1) * W);
+            if (i > 0) g = g - simd::set1(1.0 * i) * simd::load(qa + sz(i - 1) * W);
+            double* trow = Td + sz(i * NB) * W;
+            for (int j = 0; j < NB; ++j)
+              simd::store(trow + sz(j) * W, simd::load(trow + sz(j) * W) + g * simd::load(qb + sz(j) * W));
+          }
+        }
       }
     }    if (!x.seg) lane_weights(x, t0);
     std::size_t e = 0;
@@ -289,6 +321,13 @@ void pass2_generic(const Ctx& x, int kind, Workspace& ws) {
             const vd ty = simd::load(Tk + sz(NK + ja * NB + jb) * W);
             const vd tz = simd::load(Tk + sz(2 * NK + ka * NB + kb) * W);
             v = tx * sy * sz_ + sx * ty * sz_ + sx * sy * tz;
+          } else if (DER) {
+            if (c == 0)
+              v = simd::load(Tk + sz(ia * NB + ib) * W) * sy * sz_;
+            else if (c == 1)
+              v = sx * simd::load(Tk + sz(NK + ja * NB + jb) * W) * sz_;
+            else
+              v = sx * sy * simd::load(Tk + sz(2 * NK + ka * NB + kb) * W);
           } else {
             v = sx * sy * sz_;
           }
@@ -310,7 +349,7 @@ void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double*
   const bool seg = Kab == 1;
   const bool sph = ang == Angular::Spherical;
   const int nca = ncart(la), ncb = ncart(lb);
-  const int ncomp = kind == kMultipole ? multipole_ncomp(order) : 1;
+  const int ncomp = kind == kMultipole ? multipole_ncomp(order) : kind == kOverlapDeriv ? 3 : 1;
   // spherical folding of l <= 1 indices (not for multipoles: see header)
   const bool fold_ok = sph && kind != kMultipole;
   const gh::CartPowers* pa = (fold_ok && la == 1) ? &kP1Sph : &gh::cart_powers(la);
@@ -383,7 +422,7 @@ void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double*
   // ---- pass 2 ------------------------------------------------------------------------------------
   const Ctx x{R, sz(stride), stride / W, la, lb, order, pa, pb, &gh::cart_powers(order), accv, seg, Kab, wpair, wv};
   if (la <= 3 && lb <= 3 && order <= 2) {
-    const int slot = kind == kOverlap ? 0 : kind == kKinetic ? 1 : 1 + order;
+    const int slot = kind == kOverlap ? 0 : kind == kKinetic ? 1 : kind == kOverlapDeriv ? 4 : 1 + order;
     kPass2[sz(slot * 16 + la * 4 + lb)](x);
   } else {
     pass2_generic(x, kind, ws);

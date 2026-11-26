@@ -132,6 +132,8 @@ inline gtoint::ExecOptions exec_of(const gtoint_exec_options* o) {
     default: fail(GTOINT_ERR_INVALID_ARGUMENT, "invalid screening mode");
   }
   if (o->screening != GTOINT_SCREEN_OFF) r.screening.threshold = o->threshold;
+  if (o->buffer_bytes < 0) fail(GTOINT_ERR_INVALID_ARGUMENT, "buffer_bytes must be >= 0");
+  r.buffer_bytes = static_cast<std::size_t>(o->buffer_bytes);
   return r;
 }
 

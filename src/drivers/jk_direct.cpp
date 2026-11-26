@@ -100,7 +100,7 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   std::vector<double> pcost(K_);
   for (size_t p = 0; p < K_; ++p) {
     const PairIJ pr = all[kept[p]];
-    pcost[p] = O.cost(pr.i) * O.cost(pr.j) * (O.v[pr.i].l + O.v[pr.j].l + 1);
+    pcost[p] = O.cost(pr.i) * O.cost(pr.j);
   }
   auto weight = [&](const PairIJ& b, const PairIJ& k) {
     double w = 0.0;

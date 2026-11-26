@@ -53,22 +53,28 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   no libcint, tests off), GCC 11 fixes (WSL: unit/properties/golden 30/30 with plain g++),
   ARM64 syntax check, Linux/macOS presets (untested), `src/core/portability.hpp`.
 
-## Running (second test/fix round, part 2; launched from 53267a2)
-- sonnet, build dirs `build\a-*`: C ABI clean-up (single `gtoint_last_error`, one driver form
-  with nullable `gtoint_exec_options*`, length arguments, int64 sizes, `fit_info.note`),
-  `GTOINT_BUILD_SHARED` + ctypes ctest, header comment fixes, `gen_cart2sph.py` main guard, docs.
-- opus, build dirs `build\n-*`: direct erfc evaluation (no 1/r − erf cancellation),
-  Estimate-mode erfc screening check, config-sensitive failures (`stress.smoke` and
-  `ref.test_contracted_fit` with OpenMP off; ASan guard), `build_jk` memory cap, l=10 limits.
-  Owns `src/math`, `src/md`, `src/integrals`, `src/drivers/screening.*`, `jk_direct.cpp`.
+## Second test/fix round, part 2 (commit e5a71f2; default 55/55, `-DGTOINT_OPENMP=OFF` 55/55,
+## `-DGTOINT_BUILD_SHARED=ON` 56/56, all run by the coordinator)
+- C ABI clean-up: single `gtoint_last_error`, one driver form with trailing nullable
+  `const gtoint_exec_options*`, checked lengths + size queries (`out=NULL,nout=0`), int64 sizes,
+  `fit_info.note`; `_ex` variants removed; `src/capi/capi_common.hpp`.
+- `GTOINT_BUILD_SHARED` (C and C++ exported), `examples.python_ctypes` ctest entry.
+- Direct erfc: `src/math/boys_erfc.*` in all R builders (1.8e-14 relative to G_m itself; erfc
+  costs 1.3–1.6× erf); `ExecOptions::buffer_bytes` cap for `build_jk`; l=10 aux shells work;
+  `ref.test_contracted_fit` tolerance = condition × u; stress class `lmax`.
+- Clean benchmark of that state: `bench/results/fix-2-{all,mt,deriv,contracted}.json`.
 
 ## Next
-- Verify both (default + `-DGTOINT_OPENMP=OFF` + shared build), commit.
-- Speed pass 3 (opus, after the two above so timings are clean): J-engine for contracted 3c,
-  dense 4c fill (62 % efficiency at 8 threads), screening in 3c/4c derivative drivers,
-  batched ∫abP list, (dd|f)/(ff|g) K=1 overhead, ipovlp derivative path.
+- Speed pass 3 (opus, one agent at a time so timings are clean):
+  X) J-engine for contracted 3c (Hermite density), batched ∫abP list;
+  Y) dense 4c fill (62 % efficiency at 8 threads), screening in 3c/4c derivative drivers,
+     (dd|f)/(ff|g) K=1 overhead, ipovlp derivative path; add `buffer_bytes` to the C
+     `gtoint_exec_options` (missing).
 - Final clean benchmark run of all suites (`all`, `mt`, `deriv`, `contracted`) on an idle machine,
   refresh `docs/benchmarks.md`; regenerate/check golden data; final report to Daniel.
+- Debatable C++ API items left as is (decide only if Daniel asks): `int natom`/atom indices vs
+  `size_t`, Engine `overlap(a,b,c)` vs driver `overlap_3c`, `fit_density` argument order,
+  `ShellPair` as `uint32_t`, no `[[nodiscard]]`.
 
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps

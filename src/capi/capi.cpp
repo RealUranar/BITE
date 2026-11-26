@@ -96,6 +96,7 @@ int gtoint_exec_options_init(gtoint_exec_options* opts) {
     opts->omega = d.omega;
     opts->screening = GTOINT_SCREEN_RIGOROUS;
     opts->threshold = d.screening.threshold;
+    opts->buffer_bytes = static_cast<int64_t>(d.buffer_bytes);
   });
 }
 

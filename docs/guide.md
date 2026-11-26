@@ -87,8 +87,9 @@ a C++ linker: enable `CXX` next to `C` in `project()` (`examples/c_api/CMakeList
 * **One calling form.** Each whole-tensor driver exists once:
   `gtoint_<name>(handles, parameters, input arrays, double* out, int64_t nout, const gtoint_exec_options* opts)`.
   `opts = NULL` means the defaults (all threads, `omega = 0`, rigorous screening, threshold 1e-14); to change
-  something call `gtoint_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`.
-  The same holds for the derivative, gradient, contracted and fitter functions (`gtoint_fit_options_init`).
+  something call `gtoint_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`,
+  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `gtoint_build_jk`, default
+  4 GiB, must be >= 0). Always initialise with `gtoint_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`gtoint_fit_options_init`).
   Shell-block engine functions have no options and take a plain `omega` where they have one.
 * **Lengths.** Outputs carry their capacity in doubles (`nout`, `nJ`, `nc`, ...): too small gives
   `GTOINT_ERR_BUFFER_TOO_SMALL`, nothing is written, and `out = NULL, nout = 0` is a size query. Inputs whose

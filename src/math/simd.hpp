@@ -19,6 +19,7 @@
 // The only raw intrinsics of the project live in this header (AVX2 gather).
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -334,5 +335,35 @@ GTOINT_SIMD_INLINE void load4_transpose(const double* const* rows, vd* out) noex
     for (int l = 0; l < width; ++l) out[c][l] = rows[l][c];
 #endif
 }
+
+// ---- streaming (non-temporal) stores for large write-once outputs --------------------------------------
+/// dst[0, n) = src[0, n). The whole 64-byte lines of dst are written with non-temporal stores (no read for
+/// ownership, no cache pollution: about 1.5x the store bandwidth of ordinary stores for outputs much larger than
+/// the caches); the partial lines at both ends with ordinary stores. Values are copied bit for bit. A thread
+/// must call stream_fence() after its streaming stores before another thread may rely on them (the drivers do
+/// so at the end of every task). Without GNU vector builtins: plain memcpy.
+GTOINT_SIMD_INLINE void stream_copy(double* dst, const double* src, std::size_t n) noexcept {
+#if (defined(__clang__) || defined(__GNUC__)) && GTOINT_SIMD_HAS_BUILTIN(__builtin_nontemporal_store)
+  typedef double v4 __attribute__((vector_size(32)));
+  std::size_t i = 0;
+  while (i < n && (reinterpret_cast<std::uintptr_t>(dst + i) & 63u) != 0) {
+    dst[i] = src[i];
+    ++i;
+  }
+  for (; i + 8 <= n; i += 8) {
+    v4 a, b;
+    std::memcpy(&a, src + i, sizeof a);
+    std::memcpy(&b, src + i + 4, sizeof b);
+    __builtin_nontemporal_store(a, reinterpret_cast<v4*>(dst + i));
+    __builtin_nontemporal_store(b, reinterpret_cast<v4*>(dst + i + 4));
+  }
+  for (; i < n; ++i) dst[i] = src[i];
+#else
+  std::memcpy(dst, src, n * sizeof(double));
+#endif
+}
+
+/// Orders the calling thread's streaming stores before its later stores / synchronisation.
+inline void stream_fence() noexcept { std::atomic_thread_fence(std::memory_order_seq_cst); }
 
 }  // namespace gtoint::simd

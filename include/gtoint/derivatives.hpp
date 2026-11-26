@@ -73,12 +73,23 @@
 //  * Overlap, kinetic, multipole, three-centre overlap and the function-centre nuclear blocks: the centre
 //    derivative of a cartesian Gaussian is a combination of the shells l+1 (coefficients 2a d) and l-1,
 //    assembled from the validated cartesian kernels over these auxiliary shells.
-// Screening: only coulomb_3c_gradient screens. It skips a (shell pair, auxiliary shell) contribution when
-// 2 (Qd_ab Q_P + Q_ab Qd_P) sum|D| sum|c| < opt.screening.threshold (Schwarz x density x coefficients; off for
-// Screening::off() or threshold <= 0; Estimate is treated as Rigorous), so its error is bounded by the
-// threshold per contribution. Every other function here (the whole-tensor derivative drivers, the engine,
-// and the overlap / kinetic / nuclear / coulomb_2c gradient helpers) computes every block exactly. Their tasks
-// are planned like the energy drivers' (cost-balanced pair x auxiliary-range tasks, contiguous row writes).
+// Screening (opt.screening; off for Screening::off() or threshold <= 0; Estimate is treated as Rigorous):
+//  * coulomb_3c_deriv_orb / _aux, overlap_3c_deriv_orb / _aux, coulomb_4c_deriv: a shell block is written as
+//    exact zeros only if a rigorous upper bound of every derivative element of the block is below the threshold,
+//    so  |screened - unscreened| < threshold  for every element (as the energy drivers, drivers.hpp). Bounds:
+//      d(ab|P)/dA, d/dB   <= Qd_ab Q_P        Qd_ab = max(||dA a b||, ||a dB b||) (Coulomb norms of the
+//                                             derivative pair: exact from the pair data, or a Gaussian-envelope
+//                                             bound where that already decides)
+//      d(ab|P)/dC         <= Q_ab Qd_P        Qd_P = rs (Q(P+) + l Q(P-)), cartesian l+-1 shells of P
+//      d(ab|cd)/dA,B      <= Qd_ab Q_cd,  d/dC,D <= Q_ab Qd_cd   (a quartet is skipped if all four are small)
+//      d int a b P        Gaussian-envelope bounds with the l+-1 envelopes of the differentiated shell
+//    (rs = max row sum of |cart->sph| coefficients, 1 for cartesian shells).
+//  * coulomb_3c_gradient skips a (shell pair, auxiliary shell) contribution when
+//    2 (Qd_ab Q_P + Q_ab Qd_P) sum|D| sum|c| < threshold (Schwarz x density x coefficients), so its error is
+//    bounded by the threshold per contribution.
+//  * Every other function here (one-electron and coulomb_2c derivative drivers, the engine, the overlap /
+//    kinetic / nuclear / coulomb_2c gradient helpers) computes every block exactly.
+// Tasks are planned like the energy drivers' (cost-balanced pair x auxiliary-range tasks, contiguous row writes).
 #pragma once
 
 #include <array>

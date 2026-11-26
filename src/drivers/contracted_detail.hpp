@@ -53,10 +53,10 @@ struct Shells {
     nbf = b.nbf();
   }
   size_t size() const { return v.size(); }
-  double cost(size_t i) const {
-    const ShellView& s = v[i];
-    return static_cast<double>(s.nprim) * static_cast<double>(dim[i]) * static_cast<double>(2 * s.l + 1);
-  }
+  /// Relative cost weight of a shell; the estimated cost of a shell tuple is the product of its shells'
+  /// weights (drv::shell_cost, fitted to measured kernel times: ~1.7x per unit of angular momentum,
+  /// about linear in the primitives plus a per-contraction overhead).
+  double cost(size_t i) const { return drv::shell_cost(v[i]); }
 };
 
 inline void require_same_angular(const Shells& a, const Shells& b) {
@@ -80,13 +80,12 @@ struct PairIJ {
 
 /// kernel::ShellPairData of a list of pairs (+ exact Schwarz factors on request).
 struct PairTable {
-  std::vector<std::unique_ptr<kernel::Workspace>> arena;
+  std::vector<PooledArena> arena;
   std::vector<kernel::ShellPairData> d;
   std::vector<double> q;
   PairTable(const Shells& O, const std::vector<PairIJ>& pairs, int nthreads, bool want_q, double omega)
       : d(pairs.size()), q(want_q ? pairs.size() : 0) {
     arena.resize(static_cast<size_t>(resolve_threads(nthreads)));
-    for (auto& a : arena) a = std::make_unique<kernel::Workspace>();
     parallel_for(pairs.size(), nthreads, [&](size_t p, ThreadState& st) {
       d[p] = kernel::make_shell_pair_data(O.v[pairs[p].i], O.v[pairs[p].j], O.ang, *arena[static_cast<size_t>(st.tid)]);
       if (want_q) q[p] = schwarz_pair(d[p], omega, st.ws);
@@ -96,12 +95,11 @@ struct PairTable {
 
 /// One-centre (auxiliary) data of every shell (+ Schwarz factors on request).
 struct OneCentreTable {
-  std::vector<std::unique_ptr<kernel::Workspace>> arena;
+  std::vector<PooledArena> arena;
   std::vector<kernel::ShellPairData> d;
   std::vector<double> q;
   OneCentreTable(const Shells& s, int nthreads, bool want_q, double omega) : d(s.size()), q(want_q ? s.size() : 0) {
     arena.resize(static_cast<size_t>(resolve_threads(nthreads)));
-    for (auto& a : arena) a = std::make_unique<kernel::Workspace>();
     parallel_for(s.size(), nthreads, [&](size_t k, ThreadState& st) {
       d[k] = kernel::make_one_centre_data(s.v[k], s.ang, *arena[static_cast<size_t>(st.tid)]);
       if (want_q) q[k] = schwarz_aux(d[k], omega, st.ws);

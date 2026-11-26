@@ -124,9 +124,12 @@ typedef struct gtoint_exec_options {
   double omega;     /* range separation of the Coulomb classes (0, > 0 erf, < 0 erfc) */
   int screening;    /* gtoint_screening_mode */
   double threshold; /* absolute screening threshold (<= 0: off) */
+  int64_t buffer_bytes; /* gtoint_build_jk: cap (bytes, >= 0) on the per-chunk accumulation buffers alive at a
+                           time; at least one is always allowed; results do not depend on it */
 } gtoint_exec_options;
 
-/* nthreads = 0, omega = 0, screening = GTOINT_SCREEN_RIGOROUS, threshold = 1e-14 (= what NULL means) */
+/* nthreads = 0, omega = 0, screening = GTOINT_SCREEN_RIGOROUS, threshold = 1e-14,
+ * buffer_bytes = 4 GiB (= what NULL means) */
 GTOINT_API int gtoint_exec_options_init(gtoint_exec_options* opts);
 
 /* ---- basis ------------------------------------------------------------------------------- */

@@ -52,7 +52,8 @@ OverlapPairData make_overlap_pair_data(const ShellView& a, const ShellView& b, A
 
 /// Overlap (kind 0), kinetic energy (kind 1) and multipole (kind 2, order 0..4, origin) shell block
 /// by Gauss-Hermite quadrature (one_body_gh.cpp); contract and layout of kernel::overlap / kinetic /
-/// multipole (kernels.hpp), which forward to it.
+/// multipole (kernels.hpp), which forward to it. Kind 3: d/dA of the overlap, out[3][a][b] (x, y, z;
+/// kernel::overlap_deriv).
 void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double* origin, int order, Angular ang,
                  Workspace& ws, double* out);
 

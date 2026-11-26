@@ -157,7 +157,7 @@ struct Contract3 {
     std::vector<size_t> idx;
     for (size_t p = 0; p < all.size(); ++p)
       if (keep[p]) idx.push_back(p);
-    auto pcost = [&](size_t p) { return O.cost(all[p].i) * O.cost(all[p].j) * (O.v[all[p].i].l + O.v[all[p].j].l + 1); };
+    auto pcost = [&](size_t p) { return O.cost(all[p].i) * O.cost(all[p].j); };
     std::stable_sort(idx.begin(), idx.end(), [&](size_t a, size_t b) { return pcost(a) > pcost(b); });
     pairs.reserve(idx.size());
     for (size_t p : idx) {
@@ -168,7 +168,7 @@ struct Contract3 {
   }
 
   double pair_cost(size_t r) const {
-    return O.cost(pairs[r].i) * O.cost(pairs[r].j) * (O.v[pairs[r].i].l + O.v[pairs[r].j].l + 1);
+    return O.cost(pairs[r].i) * O.cost(pairs[r].j);
   }
 
   /// Is block (pair r, auxiliary shell k) computed?

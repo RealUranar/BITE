@@ -26,7 +26,8 @@ dptr, iptr = C.POINTER(c_double), C.POINTER(c_int)
 
 
 class ExecOptions(C.Structure):  # gtoint_exec_options
-    _fields_ = [("nthreads", c_int), ("omega", c_double), ("screening", c_int), ("threshold", c_double)]
+    _fields_ = [("nthreads", c_int), ("omega", c_double), ("screening", c_int), ("threshold", c_double),
+                ("buffer_bytes", c_int64)]
 
 
 lib.gtoint_last_error.restype = C.c_char_p
