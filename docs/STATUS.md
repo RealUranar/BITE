@@ -77,13 +77,14 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   (ab|cd) 0.43–0.56; 8 threads: (ab|P) dense 82 % efficiency, (ab|cd) dense 70 %, ∫abP 76 %
   (all-core clock is lower than single-core; 8 independent jobs ran at about 78 % each, an
   indication, not a ceiling); 32 threads always faster than 8;
-  contracted 3c 2.0–2.4× faster than dense route, 4–6× faster than a libcint loop;
+  contracted 3c 2–3× faster than dense route, 3.8–6.3× faster than a libcint loop;
   J+K 0.66–0.85 of libcint (1.02 for benzene at 32 threads).
 - Still slower than libcint: micro K=1 (dd|f) 1.37 / (ff|g) 1.03; `int3c2e_ip1` K=1 (dd|f)
   1.72 / (ff|g) 1.97 (derivative pair-data set-up per call; drivers unaffected);
   (P|Q) decane single thread 1.18 in the mt suite (ms-scale).
 
 ## Next (plan steps 0–4 finished; nothing running; wait for Daniel)
+- A new session starts with `HANDOVER.md` (project root); results are collected in `REPORT.md`.
 - Linux build in WSL: offered on 2026-11-26, Daniel answered "Not now". Do not start it unasked.
   It would need a newer CMake, Ninja and clang inside WSL (downloads not yet approved).
 - Open ideas, none started: derivative pair-data set-up for single-block ip1 calls; `build_jk`

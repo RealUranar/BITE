@@ -154,8 +154,8 @@ from 32 threads, exceptions in the OpenMP task loops (rethrown), concurrent cons
   natural scale). The same holds for 1/r blocks with near-linearly-dependent contractions (rounding relative to
   the |coefficient| block) and for tight functions far from the origin (relative error ~ eps |R| sqrt(alpha),
   inherent in absolute input coordinates; both gtoint and the prototype show it).
-- The gradient helpers (coulomb_3c_gradient, ...) apply ExecOptions::screening (rigorous derivative Schwarz
-  bound) although derivatives.hpp says "the derivative drivers do not screen" (documentation inconsistency).
+- The 3c/4c derivative drivers and the gradient helpers (coulomb_3c_gradient, ...) apply
+  ExecOptions::screening with a rigorous derivative Schwarz bound, as documented in derivatives.hpp.
 - build_jk with ExecOptions::buffer_bytes below (threads x buffer size) leaves threads idle (by design).
 - Not exercised by the stress tool: random 4c tuples above l = 7 / 3c above l = 8 against the oracle (cost;
   class `lmax` covers one l = 10 block per class, (10,10|10,10) only by the Schwarz / symmetry unit test,
