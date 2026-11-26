@@ -1344,7 +1344,7 @@ Before the main loop the constructor of `Contract3` drops whole pairs: with $x_{
 
 $$ w = \max\big(D^{\max}_{ab}, D^{\max}_{cd}\ [J];\ D^{\max}_{ac}, D^{\max}_{ad}, D^{\max}_{bc}, D^{\max}_{bd}\ [K]\big), \qquad \text{skip if } Q_{ab}Q_{cd}\min(1, w) < \tau. $$
 
-**Code.** The lambdas `weight` and `skip` in `jk_direct.cpp` (lines 105–116) implement this formula literally. Pairs are pre-filtered: a pair $p$ is kept only if $Q_p \max_q Q_q \min(1, \max D^{\max}) \ge \tau$ (line 97). All $Q$ values here are exact (`PairTable` with `want_q`).
+**Code.** The lambdas `weight` and `skip` in `jk_direct.cpp` (lines 111–122) implement this formula literally. Pairs are pre-filtered: a pair $p$ is kept only if $Q_p \max_q Q_q \min(1, \max D^{\max}) \ge \tau$ (line 97). All $Q$ values here are exact (`PairTable` with `want_q`).
 
 **Error.** `fock.hpp` states that each skipped quartet changes an element of $J$ or $K$ by at most $n_{\mathrm{func}}^2\,\tau\max(1,\max|D|)$, and gives the measured deviation from the unscreened build: $\le 10^{-15}$ relative to $\max|J|$, $\max|K|$ at the default threshold; at 1e-12 / 1e-9 the absolute error is $\le 8\times10^{-13}$ / $8\times10^{-10}$ (`tests/ref/test_contracted_jk.cpp`, water dimer 10 Å apart).
 
@@ -1669,7 +1669,7 @@ $$ M^{+} = V\,\mathrm{diag}\big(1/\lambda_k \ \text{if}\ \lambda_k > \lambda_{\m
 
 **Code.** The constructor first copies $M$ to `L` and calls `la::cholesky`; on success it computes `la::cholesky_condition` and accepts the factor if the solver is `Cholesky` or the estimate is within `max_condition` (lines 124–147). Otherwise:
 
-Source: `src/drivers/density_fit.cpp` lines 148–165
+Source: `src/drivers/density_fit.cpp` lines 183–200
 ```cpp
     if (!done) {
       V = M;
@@ -1695,7 +1695,7 @@ The pseudo-inverse is triggered by a failed Cholesky (non-positive or non-finite
 
 The solve is per vector: two triangular solves `la::trsv_lower` (plain C++ in every build) on the Cholesky path, or two plain C++ `gemv` (`la::fallback::gemv`) on the eigen path. The comment in `apply_inverse` gives the reason: the result of one vector does not depend on how many vectors are solved together, which a blocked multi-right-hand-side solve would not guarantee. The constraint is then added per vector:
 
-Source: `src/drivers/density_fit.cpp` lines 206–214
+Source: `src/drivers/density_fit.cpp` lines 241–249
 ```cpp
     const bool constrain = opt.conserve_charge && charges != nullptr;
     std::vector<double> lam(nvec, 0.0);
@@ -1734,22 +1734,23 @@ Check for a quartet with four different shells ($f = 8$): the true contribution 
 
 **Code.** The update of one quartet:
 
-Source: `src/drivers/jk_direct.cpp` lines 178–203
+Source: `src/drivers/jk_direct.cpp` lines 184–210
 ```cpp
         const double deg = (I != Jn ? 2.0 : 1.0) * (Kn != Ln ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
         if (deg != 1.0)
           for (size_t e = 0; e < nel; ++e) v[e] *= deg;
         // updates go straight into the chunk buffer (rows of length n; the d loop runs along rows)
-        for (size_t d = 0; d < ndens; ++d) {
+        for (size_t d = 0; d < ndk; ++d) {
+          const bool doJ = wantJ && d < ndens;
           const double* Dd = Ds.data() + d * n2;
-          double* Ja = buf + d * n2;
+          double* Ja = buf + d * n2;  // used only if doJ
           double* Ka = buf + lenJ + d * n2;
           for (size_t a = 0; a < di; ++a) {
             const size_t ia = oi + a;
             for (size_t b = 0; b < dj; ++b) {
               const size_t ib = oj + b;
               const double* vab = v + (a * dj + b) * skl;
-              if (wantJ) {
+              if (doJ) {
                 const double dab = Dd[ia * n + ib];
                 double s = 0.0;
                 for (size_t cc = 0; cc < dk; ++cc) {
@@ -1764,13 +1765,13 @@ Source: `src/drivers/jk_direct.cpp` lines 178–203
                 Ja[ia * n + ib] += s;
 ```
 
-Each quartet block comes from `kernel::coulomb_4c` on pair data built once per call (`PairTable`). The innermost loop runs along rows of length $n$ of $D$ and of the accumulator, so loads and stores are contiguous. The $K$ part (lines 205–225) does the same with the four cross terms.
+Each quartet block comes from `kernel::coulomb_4c` on pair data built once per call (`PairTable`). The innermost loop runs along rows of length $n$ of $D$ and of the accumulator, so loads and stores are contiguous. The $K$ part (lines 212–232) does the same with the four cross terms. With `ExecOptions::nonsymmetric_k` the antisymmetric parts $D^a = (D - D^T)/2$ are appended as $n_d$ further densities that only the $K$ part sees (`ndk` $= 2 n_d$), and the result is $K = 	frac18(K^{\mathrm{acc}}[D^s] + K^{\mathrm{acc}}[D^s]^T) + 	frac18(K^{\mathrm{acc}}[D^a] - K^{\mathrm{acc}}[D^a]^T)$: the four mirror images of a quartet contribute $K^{\mathrm{acc}}[D^T]^T$, which is $+K^{\mathrm{acc}}[D^s]^T$ for the symmetric and $-K^{\mathrm{acc}}[D^a]^T$ for the antisymmetric part.
 
 **Quartet loop and chunking.** The kept pairs (section 5.2) are in natural order; quartets are numbered linearly $L = p(p+1)/2 + q$, $q \le p$. The number of chunks is $\mathrm{clamp}(N_Q/64, 1, 512)$; chunk boundaries are placed where the accumulated quartet cost reaches total$/n_{\mathrm{chunk}}$ (cost $w_p w_q$, $\times 0.01$ for screened quartets). The boundaries do not depend on $n_t$. Inside a chunk, quartets are visited in tiles of `kTile` = 32 ket pairs: for each tile all bra rows of the chunk pass over it, so the ket pair data stay in cache. The order depends only on the chunk.
 
 **Ordered fold and the memory cap (defect D8).** Every chunk has a buffer of $n_d n^2$ doubles per requested matrix, folded in chunk order by `OrderedFold` (section 6.3). Before defect D8 was fixed, the number of buffers was unbounded (one per chunk in flight, up to 512). Now a chunk may start only when the chunk `window` places earlier has been folded:
 
-Source: `src/drivers/jk_direct.cpp` lines 154–159
+Source: `src/drivers/jk_direct.cpp` lines 160–165
 ```cpp
   // Memory bound: chunk c may start only once chunk c - window has been folded, so at most `window` chunk
   // buffers exist at a time (window = opt.buffer_bytes / buffer size, >= 1). Chunks are handed out in
@@ -1780,7 +1781,7 @@ Source: `src/drivers/jk_direct.cpp` lines 154–159
   const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
 ```
 
-Source: `src/drivers/jk_direct.cpp` lines 244–249
+Source: `src/drivers/jk_direct.cpp` lines 251–256
 ```cpp
   parallel_tasks(nch, nt, [&](size_t c, ThreadState& st) {
     {

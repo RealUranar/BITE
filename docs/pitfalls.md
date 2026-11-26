@@ -311,8 +311,8 @@ Source: `include/gtoint/fock.hpp` lines 3–9
   $h+J-\tfrac12K$; with $D=C_\mathrm{occ}C_\mathrm{occ}^T$ it is $h+2J-K$. A non-symmetric D (e.g. a transition density) is
   symmetrised: test, K of a non-symmetric D differs from $\sum(\mu\lambda|\nu\sigma)D_{\lambda\sigma}$ by 0.218 and equals
   K of $(D+D^T)/2$ to 2.7e-15. The integrals are in chemists' notation: test, (0 5|1 6) = (5 0|1 6) = (1 6|0 5).
-- **Do this.** Check your factor of 2 once against `coulomb_4c` for a tiny basis. For non-symmetric densities split
-  them yourself; the library cannot give K of a non-symmetric D. **Quick check.** STO-3G water: J and K agree with `einsum("ijkl,kl")` / `einsum("ikjl,kl")` over `coulomb_4c` to
+- **Do this.** Check your factor of 2 once against `coulomb_4c` for a tiny basis. For the K of a non-symmetric density (response or trial
+  densities) set `ExecOptions::nonsymmetric_k = true`; the default symmetrises. **Quick check.** STO-3G water: J and K agree with `einsum("ijkl,kl")` / `einsum("ikjl,kl")` over `coulomb_4c` to
   1.8e-15 / 8.9e-16.
 
 ### S7. Gradient helpers and fit diagnostics

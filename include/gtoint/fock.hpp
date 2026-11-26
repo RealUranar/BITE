@@ -8,6 +8,8 @@
 //
 // NON-SYMMETRIC D: the routines use (D + D^T)/2 (J depends only on it anyway; for K this is a
 // definition). J and K are exactly symmetric (mirror elements bit-identical).
+// With ExecOptions::nonsymmetric_k = true K is built from D as passed instead (response and trial densities):
+// K[D] = K[(D+D^T)/2] + K[(D-D^T)/2], the second part being exactly antisymmetric.
 //
 // ALGORITHM. Unique shell quartets (ab|cd), ab >= cd (8-fold permutational symmetry), each computed once
 // by the four-centre kernel from shell-pair data built once per call; every quartet updates the J/K

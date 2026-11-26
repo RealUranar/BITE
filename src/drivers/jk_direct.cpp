@@ -62,18 +62,24 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   const double tau = screen_threshold(opt);
   const bool scr = tau > 0.0;
 
-  // symmetrised densities and shell-block maxima
-  std::vector<double> Ds(ndens * n2);
+  // symmetrised densities and shell-block maxima. nonsymmetric_k: the antisymmetric parts follow as ndens
+  // further densities that only K sees; the four K updates below then give Kacc[Da], and the mirror images of
+  // the quartet contribute -Kacc[Da]^T instead of +Kacc[Ds]^T (see the final loop).
+  const bool nsk = wantK && opt.nonsymmetric_k;
+  const size_t ndk = nsk ? 2 * ndens : ndens;
+  std::vector<double> Ds(ndk * n2);
   for (size_t d = 0; d < ndens; ++d)
     for (size_t a = 0; a < n; ++a)
-      for (size_t b = 0; b < n; ++b)
+      for (size_t b = 0; b < n; ++b) {
         Ds[d * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] + D[d * n2 + b * n + a]);
+        if (nsk) Ds[(ndens + d) * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] - D[d * n2 + b * n + a]);
+      }
   const size_t ns = O.size();
   std::vector<double> Dmax(ns * ns, 0.0);
   parallel_for(ns, nt, [&](size_t I, ThreadState&) {
     for (size_t Jn = 0; Jn < ns; ++Jn) {
       double w = 0.0;
-      for (size_t d = 0; d < ndens; ++d)
+      for (size_t d = 0; d < ndk; ++d)
         for (size_t a = 0; a < O.dim[I]; ++a) {
           const double* row = Ds.data() + d * n2 + (O.v[I].offset + a) * n + O.v[Jn].offset;
           for (size_t b = 0; b < O.dim[Jn]; ++b) w = std::max(w, std::fabs(row[b]));
@@ -148,7 +154,7 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   }
   const size_t nch = bounds.size() - 1;
 
-  const size_t lenJ = wantJ ? ndens * n2 : 0, lenK = wantK ? ndens * n2 : 0;
+  const size_t lenJ = wantJ ? ndens * n2 : 0, lenK = wantK ? ndk * n2 : 0;
   std::vector<double> acc(lenJ + lenK, 0.0);
   OrderedFold fold(nch, lenJ + lenK, acc.data());
   // Memory bound: chunk c may start only once chunk c - window has been folded, so at most `window` chunk
@@ -179,16 +185,17 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
         if (deg != 1.0)
           for (size_t e = 0; e < nel; ++e) v[e] *= deg;
         // updates go straight into the chunk buffer (rows of length n; the d loop runs along rows)
-        for (size_t d = 0; d < ndens; ++d) {
+        for (size_t d = 0; d < ndk; ++d) {
+          const bool doJ = wantJ && d < ndens;
           const double* Dd = Ds.data() + d * n2;
-          double* Ja = buf + d * n2;
+          double* Ja = buf + d * n2;  // used only if doJ
           double* Ka = buf + lenJ + d * n2;
           for (size_t a = 0; a < di; ++a) {
             const size_t ia = oi + a;
             for (size_t b = 0; b < dj; ++b) {
               const size_t ib = oj + b;
               const double* vab = v + (a * dj + b) * skl;
-              if (wantJ) {
+              if (doJ) {
                 const double dab = Dd[ia * n + ib];
                 double s = 0.0;
                 for (size_t cc = 0; cc < dk; ++cc) {
@@ -275,6 +282,10 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
         if (wantK) {
           const double* A = acc.data() + lenJ + d * n2;
           K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
+          if (nsk) {
+            const double* B = A + ndens * n2;  // antisymmetric part
+            K[d * n2 + a * n + b] += 0.125 * (B[a * n + b] - B[b * n + a]);
+          }
         }
       }
 }

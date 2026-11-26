@@ -106,6 +106,33 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   OpenMP-off builds not run here.
 - Benchmark numbers in this file and in `REPORT.md` are from the first machine; do not compare runs made here with them.
 
+## Requests from the SCF library (D:\Claude_SCF, session "Quantum Chemistry SCF library", 2026-11-26)
+
+Lukas decided that integrals the SCF library needs are implemented here. Agreed order: 1, 3, 2, 5, 4, 6.
+
+1. AO values on grid points: DONE. `include/gtoint/grid.hpp`, `src/core/ao_grid.cpp`,
+   `tests/properties/test_ao_grid.cpp` (grid quadrature reproduces `overlap`/`kinetic` to 1e-11/1e-10, finite
+   differences, subsets, radii). Default 58/58, shared 59/59 on the second machine; OpenMP-off build not run.
+   Scalar code, no SIMD yet.
+2. B tensor for RI-JK: DONE. `DensityFitter::b_tensor_packed` (`[packed_pair_index][Q]`),
+   `b_tensor_pairs` (shell-pair list, layout of `coulomb_3c_pairs`), `inverse_root`, `apply_inverse_root` in
+   `include/gtoint/density_fitting.hpp` / `src/drivers/density_fit.cpp`; test in
+   `tests/properties/test_contracted_identities.cpp`. Dropped columns are zero on the eigen path; the
+   long-range metric (omega > 0) takes that path by nature (water/def2-svp-rifit, omega 0.3: 11 dropped).
+   Transformation is a general gemm with the full X (a trmm would halve it on the Cholesky path).
+3. K of a non-symmetric density in `build_jk`: DONE. `ExecOptions::nonsymmetric_k`
+   (antisymmetric parts carried as extra K densities in `src/drivers/jk_direct.cpp`); test in
+   `tests/properties/test_contracted_identities.cpp`; `docs/implementation.md` and `docs/pitfalls.md` updated.
+   Default 58/58, shared 59/59, OpenMP-off/BLAS-none 58/58 with items 1 and 3. Not in the C ABI.
+4. ECP integrals with first derivatives, and pnucp for X2C: scope confirmed by Lukas on 2026-11-26
+   ("implement the other necessary integrals"). In progress (agents, own worktrees).
+5. Batched point potentials for COSX, contracted on the fly. In progress.
+6. Density-contracted four-centre J/K gradient. In progress.
+
+Lukas, 2026-11-26: every piece of code that is not optimised or not benchmarked is tracked in
+`docs/optimization-backlog.md` (one entry per place, added in the same change as the code; the source carries
+a `shortcut:` comment). Items 1–3 were written without a speed pass and have never been benchmarked.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.

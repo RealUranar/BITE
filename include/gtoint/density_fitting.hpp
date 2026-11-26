@@ -168,6 +168,35 @@ class DensityFitter {
   /// exec.omega, whatever the metric), c = fit(orb, D). J: ndens * nbf^2.
   void coulomb_matrix(const Basis& orb, std::size_t ndens, const double* D, double* J) const;
 
+  // ---- RI-JK building block: the three-index tensor with the metric folded in -----------------------
+  //   B[row][Q] = sum_P (mu nu|P) X[P][Q],   X X^T = M^-1   =>   (mu nu|la si) ~= sum_Q B[mu nu][Q] B[la si][Q]
+  // (Coulomb metric and Coulomb three-index integrals, BOTH with the operator of exec.omega, so omega != 0
+  // gives the range-separated integrals; std::invalid_argument for FitMetric::Overlap). The Q dimension is
+  // always naux. X = L^-T on the Cholesky path. On the eigen path (ill-conditioned metric, see
+  // FitOptions::solver and max_condition) X = V diag(l^-1/2) with the columns of dropped eigenvalues ZERO:
+  // B then has info().ndropped zero columns (naux - info().ndropped carry the tensor) and B B^T uses the
+  // pseudo-inverse. The three-index integrals are screened as coulomb_3c_packed / coulomb_3c_pairs
+  // (exec.screening). Thread count: integrals and transformation are bit-identical for every thread count
+  // given X; X itself comes from the LAPACK factorisation (see the class comment), which may differ in the
+  // last bits between thread counts, and on the eigen path may then be a different basis of the kept space.
+  // B B^T is unaffected to rounding times the condition number. Note that the long-range metric
+  // (omega > 0) is ill-conditioned by nature: expect the eigen path and dropped columns there.
+  // Cost: the integrals plus nrow * naux^2 multiply-adds; memory: the output and naux^2 doubles for X.
+
+  /// X[P][Q], naux x naux row-major (computed on first use, then kept).
+  std::span<const double> inverse_root() const;
+  /// In place T[row][P] -> sum_P T[row][P] X[P][Q] for nrow rows of length naux (any row meaning).
+  void apply_inverse_root(std::size_t nrow, double* T) const;
+  /// Full tensor over function pairs mu >= nu: out[packed_pair_index(mu, nu)][Q] with
+  /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (gtoint/drivers.hpp);
+  /// nbf (nbf + 1) / 2 * naux doubles.
+  void b_tensor_packed(const Basis& orb, double* out) const;
+  std::vector<double> b_tensor_packed(const Basis& orb) const;
+  /// Blocked form for memory-limited use: B for a list of shell pairs in the layout of coulomb_3c_pairs
+  /// (per listed pair (i, j), j <= i, one block [mu in i][nu in j][Q]; blocks in list order;
+  /// pair_blocks_size(orb, aux(), pairs) doubles). Call it for one batch of shell pairs after another.
+  void b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, double* out) const;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

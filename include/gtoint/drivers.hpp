@@ -115,6 +115,10 @@ struct ExecOptions {
   /// requested J / K; at least one is always allowed). Fewer buffers than threads idle some threads; the
   /// results do not depend on it (bit-identical). Default 4 GiB.
   std::size_t buffer_bytes = std::size_t{4} << 30;
+  /// build_jk: false (default) builds K from (D + D^T)/2. true: K[mu][nu] = sum (mu la|nu si) D[la][si] for D
+  /// exactly as passed (K is non-symmetric if D is; the K contraction work doubles, the integrals are still
+  /// computed once). J never depends on it.
+  bool nonsymmetric_k = false;
 };
 
 /// An orbital shell pair (shell indices, i >= j).

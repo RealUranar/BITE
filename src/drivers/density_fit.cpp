@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -108,6 +109,40 @@ struct DensityFitter::Impl {
   std::vector<double> nP;    // int chi_P
   std::vector<double> Mn;    // M+ n (charge constraint)
   double nMn = 0.0;          // n^T M+ n
+  mutable std::once_flag root_once;
+  mutable std::vector<double> X;  // inverse square root, built on first use (root())
+
+  /// X[P][Q] with M+ = X X^T. Cholesky: X = L^-T (upper triangular); eigen path: X[P][k] = V[P][k] / sqrt(l_k),
+  /// zero columns for dropped eigenvalues.
+  const std::vector<double>& root() const {
+    std::call_once(root_once, [&] {
+      X.assign(n * n, 0.0);
+      if (info.method == FitInfo::Method::Cholesky) {
+        // Y = L^-1 row by row (forward substitution on contiguous rows): Y_i = (e_i - sum_{k<i} L_ik Y_k) / L_ii
+        std::vector<double> Y(n * n, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+          double* yi = Y.data() + i * n;
+          yi[i] = 1.0;
+          for (size_t k = 0; k < i; ++k) {
+            const double lik = L[i * n + k];
+            const double* yk = Y.data() + k * n;
+            for (size_t j = 0; j <= k; ++j) yi[j] -= lik * yk[j];
+          }
+          const double inv = 1.0 / L[i * n + i];
+          for (size_t j = 0; j <= i; ++j) yi[j] *= inv;
+        }
+        for (size_t P = 0; P < n; ++P)
+          for (size_t Q = P; Q < n; ++Q) X[P * n + Q] = Y[Q * n + P];
+      } else {
+        for (size_t k = 0; k < n; ++k) {
+          const double f = std::sqrt(winv[k]);
+          if (f != 0.0)
+            for (size_t P = 0; P < n; ++P) X[P * n + k] = V[P * n + k] * f;
+        }
+      }
+    });
+    return X;
+  }
 
   Impl(const Basis& a, const FitOptions& o) : aux(a), opt(o), n(a.nbf()) {
     if (!(opt.max_condition > 1.0)) throw std::invalid_argument("gtoint::DensityFitter: max_condition must be > 1");
@@ -291,6 +326,52 @@ void DensityFitter::coulomb_matrix(const Basis& orb, std::size_t ndens, const do
   std::vector<double> c(ndens * impl_->n);
   fit(orb, ndens, D, c.data());
   contract_3c_coefficients(orb, impl_->aux, FitMetric::Coulomb, ndens, c.data(), J, impl_->opt.exec);
+}
+
+std::span<const double> DensityFitter::inverse_root() const { return impl_->root(); }
+
+void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
+  const Impl& im = *impl_;
+  const size_t n = im.n;
+  if (n == 0 || nrow == 0) return;
+  drv::ctr::require_ptr(T, nrow * n, "tensor");
+  const std::vector<double>& X = im.root();
+  const int ni = static_cast<int>(n);
+  // fixed blocks of rows, one single-threaded product each: the result does not depend on the thread count
+  // shortcut: general product with the full X; a triangular product (trmm) would halve the work on the
+  // Cholesky path, worth it once this shows up next to the three-index integrals.
+  constexpr size_t bs = 64;
+  drv::parallel_for((nrow + bs - 1) / bs, im.opt.exec.nthreads, [&](size_t b, drv::ThreadState& st) {
+    const size_t r0 = b * bs, nr = std::min(bs, nrow - r0);
+    st.tmp.assign(T + r0 * n, T + (r0 + nr) * n);
+    la::gemm(false, false, static_cast<int>(nr), ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, T + r0 * n, ni, 1);
+  });
+}
+
+namespace {
+void require_coulomb(const FitOptions& o) {
+  if (o.metric != FitMetric::Coulomb)
+    throw std::invalid_argument("gtoint::DensityFitter::b_tensor: needs FitMetric::Coulomb");
+}
+}  // namespace
+
+void DensityFitter::b_tensor_packed(const Basis& orb, double* out) const {
+  require_coulomb(impl_->opt);
+  coulomb_3c_packed(orb, impl_->aux, out, impl_->opt.exec);
+  apply_inverse_root(orb.nbf() * (orb.nbf() + 1) / 2, out);
+}
+
+std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
+  std::vector<double> B(orb.nbf() * (orb.nbf() + 1) / 2 * impl_->n);
+  b_tensor_packed(orb, B.data());
+  return B;
+}
+
+void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, double* out) const {
+  require_coulomb(impl_->opt);
+  const size_t len = pair_blocks_size(orb, impl_->aux, pairs);
+  coulomb_3c_pairs(orb, impl_->aux, pairs, out, impl_->opt.exec);
+  if (impl_->n) apply_inverse_root(len / impl_->n, out);
 }
 
 std::vector<double> fit_density(const Basis& orb, const Basis& aux, std::span<const double> D, const FitOptions& opt,

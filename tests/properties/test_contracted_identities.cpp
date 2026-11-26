@@ -164,3 +164,172 @@ TEST_CASE("contracted identities: rotation invariance of the Coulomb / exchange 
   CHECK(trace_product(D2.data(), y.J.data(), n2) == doctest::Approx(ej).epsilon(1e-10));
   CHECK(trace_product(D2.data(), y.K.data(), n2) == doctest::Approx(ek).epsilon(1e-10));
 }
+
+TEST_CASE("build_jk: nonsymmetric_k gives K of D as passed (against the dense tensor)") {
+  std::mt19937_64 rng(4711);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis orb = random_basis(rng, {{0, 2, 2}, {1, 2, 1}, {2, 1, 1}, {1, 1, 2}, {0, 1, 1}}, ang);
+    const std::size_t n = orb.nbf(), n2 = n * n, nd = 2;
+    Vec D(nd * n2);
+    for (double& x : D) x = u(rng);
+    for (double omega : {0.0, 0.4}) {
+      ExecOptions o;
+      o.omega = omega;
+      o.screening = Screening::off();
+      const Vec V = coulomb_4c(orb, o);
+      Vec Jref(nd * n2, 0.0), Kref(nd * n2, 0.0);
+      for (std::size_t d = 0; d < nd; ++d)
+        for (std::size_t a = 0; a < n; ++a)
+          for (std::size_t b = 0; b < n; ++b)
+            for (std::size_t c = 0; c < n; ++c)
+              for (std::size_t e = 0; e < n; ++e) {
+                Jref[d * n2 + a * n + b] += V[((a * n + b) * n + c) * n + e] * D[d * n2 + c * n + e];
+                Kref[d * n2 + a * n + c] += V[((a * n + b) * n + c) * n + e] * D[d * n2 + b * n + e];
+              }
+      const JKResult sym = build_jk(orb, D, true, true, o);
+      o.nonsymmetric_k = true;
+      const JKResult x = build_jk(orb, D, true, true, o);
+      const JKResult konly = build_jk(orb, D, false, true, o);
+      INFO("omega " << omega);
+      CHECK(rel_err(x.K, Kref) <= 1e-12);
+      CHECK(rel_err(sym.K, Kref) > 1e-3);  // the default really is a different quantity for this D
+      CHECK(x.J == sym.J);                 // J is untouched, bit for bit
+      CHECK(rel_err(x.J, Jref) <= 1e-12);
+      CHECK(konly.K == x.K);
+      // a symmetric density gives the same K with and without the option
+      Vec Ds(n2);
+      for (std::size_t a = 0; a < n; ++a)
+        for (std::size_t b = 0; b < n; ++b) Ds[a * n + b] = 0.5 * (D[a * n + b] + D[b * n + a]);
+      const JKResult s1 = build_jk(orb, Ds, false, true, o);
+      o.nonsymmetric_k = false;
+      const JKResult s0 = build_jk(orb, Ds, false, true, o);
+      CHECK(s1.K == s0.K);
+      // default screening and several threads: same K to the screening accuracy, bit-identical across threads
+      ExecOptions t;
+      t.omega = omega;
+      t.nonsymmetric_k = true;
+      t.nthreads = 1;
+      const JKResult t1 = build_jk(orb, D, false, true, t);
+      t.nthreads = 4;
+      const JKResult t4 = build_jk(orb, D, false, true, t);
+      CHECK(t1.K == t4.K);
+      CHECK(rel_err(t1.K, Kref) <= 1e-12);
+    }
+  }
+}
+
+namespace {
+/// max |sum_Q A[p][Q] B[q][Q] - sum_Q C[p][Q] D[q][Q]| over a sample of row pairs, and the size of the terms
+struct GramDiff {
+  double err = 0.0, scale = 0.0;
+};
+GramDiff gram_diff(std::size_t nrow, const Vec& A, const Vec& B, std::size_t ma, const Vec& C, const Vec& D,
+                   std::size_t mc) {
+  GramDiff r;
+  for (std::size_t p = 0; p < nrow; p += 7)
+    for (std::size_t q = 0; q <= p; q += 5) {
+      double x = 0.0, y = 0.0;
+      for (std::size_t P = 0; P < ma; ++P) x += A[p * ma + P] * B[q * ma + P];
+      for (std::size_t P = 0; P < mc; ++P) y += C[p * mc + P] * D[q * mc + P];
+      r.err = std::max(r.err, std::fabs(x - y));
+      r.scale = std::max(r.scale, std::fabs(x));
+    }
+  return r;
+}
+}  // namespace
+
+TEST_CASE("DensityFitter: B tensor reproduces the fitted integrals, RI-J, pair blocks, eigen path") {
+  const auto at = water();
+  const Basis orb = load_basis(at, "def2-svp"), aux = load_basis(at, "def2-svp-rifit");
+  const std::size_t n = orb.nbf(), m = aux.nbf(), np = n * (n + 1) / 2;
+  for (double omega : {0.0, 0.3}) {
+    FitOptions fo;
+    fo.exec.omega = omega;
+    const DensityFitter fit(aux, fo);
+    INFO("omega " << omega << ", condition " << fit.info().condition << ", dropped " << fit.info().ndropped << ", "
+                  << fit.info().note);
+    // 1/r metric: Cholesky. The long-range metric erf(w r)/r is ill-conditioned (tight functions are nearly in
+    // its null space), so Auto takes the eigenvalue cut there: both paths are exercised.
+    const bool chol = fit.info().method == FitInfo::Method::Cholesky;
+    CHECK(chol == (omega == 0.0));
+    const Vec T = coulomb_3c_packed(orb, aux, fo.exec);
+    const Vec B = fit.b_tensor_packed(orb);
+    REQUIRE(B.size() == np * m);
+    // B B^T == T M^-1 T^T, the right-hand side through the fitter's own solve
+    Vec C(T.size());
+    fit.solve(np, T.data(), C.data());
+    const GramDiff g0 = gram_diff(np, B, B, m, T, C, m);
+    CHECK(g0.err <= 1e-11 * g0.scale);
+    // J from B equals the RI-J of the J-engine path
+    const Vec D = random_density(orb, 3);
+    Vec g(m, 0.0), J(n * n, 0.0);
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < n; ++b) {
+        const double* row = &B[packed_pair_index(std::max(a, b), std::min(a, b)) * m];
+        for (std::size_t P = 0; P < m; ++P) g[P] += D[a * n + b] * row[P];
+      }
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < n; ++b) {
+        const double* row = &B[packed_pair_index(std::max(a, b), std::min(a, b)) * m];
+        for (std::size_t P = 0; P < m; ++P) J[a * n + b] += row[P] * g[P];
+      }
+    Vec Jri(n * n);
+    fit.coulomb_matrix(orb, 1, D.data(), Jri.data());
+    CHECK(rel_err(J, Jri) <= 1e-11);
+    // shell-pair blocks hold the same numbers as the packed tensor
+    const std::vector<ShellPair> pairs = {{3, 1}, {0, 0}, {5, 5}, {4, 2}};
+    Vec Bp(pair_blocks_size(orb, aux, pairs));
+    fit.b_tensor_pairs(orb, pairs, Bp.data());
+    std::size_t k = 0;
+    double perr = 0.0;
+    for (const ShellPair& pr : pairs) {
+      const ShellView si = orb.shell(pr.i), sj = orb.shell(pr.j);
+      for (int a = 0; a < si.nfunc; ++a)
+        for (int b = 0; b < sj.nfunc; ++b) {
+          const std::size_t mu = si.offset + static_cast<std::size_t>(a), nu = sj.offset + static_cast<std::size_t>(b);
+          const double* row = &B[packed_pair_index(std::max(mu, nu), std::min(mu, nu)) * m];
+          for (std::size_t P = 0; P < m; ++P, ++k) perr = std::max(perr, std::fabs(Bp[k] - row[P]));
+        }
+    }
+    CHECK(k == Bp.size());
+    CHECK(perr <= 1e-12 * max_abs(B));
+    // thread count: the same fitter gives the same B again; a fitter built with another thread count may get a
+    // factor from LAPACK that differs in the last bits (on the eigen path a different basis of the kept
+    // space), so only B B^T is compared there
+    CHECK(fit.b_tensor_packed(orb) == B);
+    FitOptions f1 = fo;
+    f1.exec.nthreads = 1;
+    const Vec Bt = DensityFitter(aux, f1).b_tensor_packed(orb);
+    const GramDiff gt = gram_diff(np, B, B, m, Bt, Bt, m);
+    CHECK(gt.err <= 1e-9 * gt.scale);
+    // eigen path forced on a well-conditioned metric: same B B^T
+    if (!chol) continue;
+    FitOptions fe = fo;
+    fe.solver = FitOptions::Solver::Eigen;
+    const Vec Be = DensityFitter(aux, fe).b_tensor_packed(orb);
+    const GramDiff ge = gram_diff(np, B, B, m, Be, Be, m);
+    CHECK(ge.err <= 1e-9 * ge.scale);
+  }
+  // linearly dependent auxiliary basis (every shell twice): m columns are dropped (zero) and B B^T is that of
+  // the plain basis
+  std::vector<Shell> twice(aux.input_shells().begin(), aux.input_shells().end());
+  twice.insert(twice.end(), aux.input_shells().begin(), aux.input_shells().end());
+  const Basis aux2(twice, Angular::Spherical);
+  const DensityFitter f2(aux2), f1(aux);
+  CHECK(f2.info().method == FitInfo::Method::EigenPseudoInverse);
+  CHECK(f2.info().ndropped == m);
+  const Vec B2 = f2.b_tensor_packed(orb), B1 = f1.b_tensor_packed(orb);
+  std::size_t zero_cols = 0;
+  for (std::size_t Q = 0; Q < 2 * m; ++Q) {
+    bool z = true;
+    for (std::size_t p = 0; p < np && z; ++p) z = B2[p * 2 * m + Q] == 0.0;
+    zero_cols += z ? 1 : 0;
+  }
+  CHECK(zero_cols == m);
+  const GramDiff gd = gram_diff(np, B1, B1, m, B2, B2, 2 * m);
+  CHECK(gd.err <= 1e-8 * gd.scale);
+  FitOptions ov;
+  ov.metric = FitMetric::Overlap;
+  CHECK_THROWS_AS(DensityFitter(aux, ov).b_tensor_packed(orb), std::invalid_argument);
+}
