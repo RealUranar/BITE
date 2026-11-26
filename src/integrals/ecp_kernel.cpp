@@ -33,9 +33,15 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr int kMaxDeg = 2 * kMaxShellL;  // trigonometric / polynomial degree of the local part, la = lb = 11
 constexpr int kRadLevels = 6;            // radial rules of 32 .. 1024 points
 constexpr int kNw = 64;                  // most Gauss-Legendre points in w (x < D + 25)
-// Two successive radial rules must agree to kRadTol of the largest sum of absolute contributions. Rounding noise
-// of the angular sums (up to ~1500 points per radial node) sits at a few 1e-15 of that scale.
+// Convergence of the radial rules (RELATIVE + ABSOLUTE): two successive rules must agree to
+//     kRadTol * (largest sum of absolute contributions)  +  kAbsTol / max|c_a c_b|
+// where c_a c_b runs over the internal coefficient products of the primitive pair, so that kAbsTol is an absolute
+// error in the final (normalised) matrix element per primitive pair and radial function. The absolute part is what
+// makes negligible integrals converge: their values (and the reference of the relative test) are rounding noise or
+// denormal numbers, e.g. a tight function of one atom with a diffuse one on the ECP atom, exp(E0) ~ 1e-316.
+// Rounding noise of the angular sums sits at a few 1e-15 of the relative scale.
 constexpr double kRadTol = 1e-13;
+constexpr double kAbsTol = 1e-15;
 
 void gauss_legendre(int n, std::vector<double>& x, std::vector<double>& w) {
   x.assign(static_cast<std::size_t>(n), 0.0);
@@ -246,11 +252,15 @@ struct RTerm {
 // values; eval(r, f, fa, acc, absacc) adds f v(r) to acc and fa times a bound of |v(r)| to absacc (fa >= |f|). M
 // bounds the polynomial degree of v. The interval is the union of the intervals where r^(M+npow) exp(-p (r-r0)^2)
 // exceeds exp(-60) of its maximum; Gauss-Legendre rules of 32, 64, ... (at most 32 << (levels-1)) points until two
-// agree to kRadTol of the largest absolute contribution. res (nval) is overwritten. Returns false if not converged
-// (*last: the last relative change).
+// agree to kRadTol of the largest absolute contribution plus atol. Negligible integrals are skipped (zeros) before
+// any evaluation: |v(r)| <= 4 pi (r + dext)^M (see the callers), so
+//     |res| <= B = sum_t |c_t| hi^npow_t exp(E0_t) sqrt(pi/p_t) 4 pi (hi + dext)^M,
+// and B <= atol / 100 gives zeros. res (nval) is overwritten. Returns false if not converged (*last: the last
+// relative change).
 template <class Eval>
-bool radial(const RTerm* terms, std::size_t nt, int M, std::size_t nval, double* res, int levels,
-            std::vector<double>& prev, std::vector<double>& cur, std::vector<double>& absv, double* last, Eval&& eval) {
+bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t nval, double* res, int levels,
+            double atol, std::vector<double>& prev, std::vector<double>& cur, std::vector<double>& absv, double* last,
+            Eval&& eval) {
   std::fill(res, res + nval, 0.0);
   const double Tcut = 60.0;
   double lo = 0.0, hi = 0.0;
@@ -275,6 +285,16 @@ bool radial(const RTerm* terms, std::size_t nt, int M, std::size_t nval, double*
     any = true;
   }
   if (!any) return true;
+  {
+    double B = 0.0;
+    for (std::size_t k = 0; k < nt; ++k) {
+      const RTerm& t = terms[k];
+      if (t.E0 < -1000.0 || t.coef == 0.0) continue;
+      B += std::abs(t.coef) * std::pow(hi, t.npow) * std::exp(t.E0) * std::sqrt(kPi / t.p);
+    }
+    B *= 4.0 * kPi * std::pow(hi + dext, M);
+    if (B <= 0.01 * atol) return true;  // negligible: exact zeros
+  }
   const double mid = 0.5 * (hi + lo), half = 0.5 * (hi - lo);
   const Tables& T = tables();
   prev.assign(nval, 0.0);
@@ -305,7 +325,7 @@ bool radial(const RTerm* terms, std::size_t nt, int M, std::size_t nval, double*
         amax = std::max(amax, absv[e]);
       }
       *last = dmax / amax;
-      if (dmax <= kRadTol * amax) {
+      if (dmax <= kRadTol * amax + atol) {
         std::copy(cur.begin(), cur.end(), res);
         return true;
       }
@@ -318,14 +338,15 @@ bool radial(const RTerm* terms, std::size_t nt, int M, std::size_t nval, double*
 // All terms of one radial function on one grid (up to 256 points); terms whose envelopes differ too much for that
 // fall back to one grid per term (up to 1024 points). res is overwritten; std::runtime_error if that fails too.
 template <class Eval>
-void radial_sum(const std::vector<RTerm>& terms, int M, std::size_t nval, double* res, std::vector<double>& tmp,
-                std::vector<double>* buf, Eval&& eval) {
+void radial_sum(const std::vector<RTerm>& terms, int M, double dext, std::size_t nval, double atol, double* res,
+                std::vector<double>& tmp, std::vector<double>* buf, Eval&& eval) {
   double last = 0.0;
-  if (radial(terms.data(), terms.size(), M, nval, res, 4, buf[0], buf[1], buf[2], &last, eval)) return;
+  if (radial(terms.data(), terms.size(), M, dext, nval, res, 4, atol, buf[0], buf[1], buf[2], &last, eval)) return;
+  const double at = atol / static_cast<double>(terms.size());  // the per-term errors add up
   std::fill(res, res + nval, 0.0);
   tmp.resize(nval);
   for (const RTerm& t : terms) {
-    if (!radial(&t, 1, M, nval, tmp.data(), kRadLevels, buf[0], buf[1], buf[2], &last, eval)) {
+    if (!radial(&t, 1, M, dext, nval, tmp.data(), kRadLevels, at, buf[0], buf[1], buf[2], &last, eval)) {
       char msg[200];
       std::snprintf(msg, sizeof msg,
                     "gtoint::ecp: radial quadrature did not converge with 1024 points (p = %.6g, r0 = %.6g, M = %d, "
@@ -348,7 +369,18 @@ void real_ylm(int L, double x, double y, double z, double* out) {
     cm[m + 1] = x * cm[m] - y * sm[m];
     sm[m + 1] = x * sm[m] + y * cm[m];
   }
-  const double sqrt2 = std::sqrt(2.0);
+  struct Norms {  // sqrt((2l+1)/(4 pi) (l-m)!/(l+m)!), times sqrt(2) for m > 0
+    double v[kMaxDeg + 1][kMaxDeg + 1] = {};
+    Norms() {
+      for (int l = 0; l <= kMaxDeg; ++l)
+        for (int m = 0; m <= l; ++m) {
+          double rr = (2.0 * l + 1.0) / (4.0 * kPi);
+          for (int k = l - m + 1; k <= l + m; ++k) rr /= k;
+          v[l][m] = m == 0 ? std::sqrt(rr) : std::sqrt(2.0) * std::sqrt(rr);
+        }
+    }
+  };
+  static const Norms N;
   double qmm = 1.0;  // (2m-1)!!
   for (int m = 0; m <= L; ++m) {
     if (m > 0) qmm *= 2.0 * m - 1.0;
@@ -360,15 +392,13 @@ void real_ylm(int L, double x, double y, double z, double* out) {
       else q = ((2.0 * l - 1.0) * z * q1 - (l + m - 1.0) * q2) / (l - m);
       q2 = q1;
       q1 = q;
-      double rr = (2.0 * l + 1.0) / (4.0 * kPi);
-      for (int k = l - m + 1; k <= l + m; ++k) rr /= k;
-      const double nrm = std::sqrt(rr);
+      const double nq = N.v[l][m] * q;
       const std::size_t c = static_cast<std::size_t>(l * l + l);
       if (m == 0) {
-        out[c] = nrm * q;
+        out[c] = nq;
       } else {
-        out[c + static_cast<std::size_t>(m)] = sqrt2 * nrm * q * cm[m];
-        out[c - static_cast<std::size_t>(m)] = sqrt2 * nrm * q * sm[m];
+        out[c + static_cast<std::size_t>(m)] = nq * cm[m];
+        out[c - static_cast<std::size_t>(m)] = nq * sm[m];
       }
     }
   }
@@ -404,11 +434,32 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
   R.assign(nab, 0.0);
   SphereRule rule;
   std::vector<RTerm> rt;
+  // A function centred ON the ECP centre has the projection r^l_shell P(1) (the angular integrand is r^l times a
+  // fixed polynomial of u): computed once per channel instead of at every radial node.
+  std::vector<std::vector<double>> one_a(static_cast<std::size_t>(L)), one_b(static_cast<std::size_t>(L));
+  for (int l = 0; l < L; ++l) {
+    if (pot.semilocal[static_cast<std::size_t>(l)].empty()) continue;
+    const std::size_t nm = static_cast<std::size_t>(2 * l + 1);
+    if (dA == 0.0) {
+      one_a[static_cast<std::size_t>(l)].resize(2 * static_cast<std::size_t>(na) * nm);
+      project(la, 0.0, FA, 1.0, 1.0, l, rule, one_a[static_cast<std::size_t>(l)].data());
+    }
+    if (dB == 0.0) {
+      one_b[static_cast<std::size_t>(l)].resize(2 * static_cast<std::size_t>(nb) * nm);
+      project(lb, 0.0, FB, 1.0, 1.0, l, rule, one_b[static_cast<std::size_t>(l)].data());
+    }
+  }
   double mono_a[(kMaxShellL + 1) * (kMaxShellL + 2) / 2], mono_b[(kMaxShellL + 1) * (kMaxShellL + 2) / 2];
 
   for (int pa = 0; pa < a.nprim; ++pa)
     for (int pb = 0; pb < b.nprim; ++pb) {
       const double al = a.exps[pa], be = b.exps[pb];
+      double cmax = 0.0;  // largest coefficient product of this primitive pair: sets the absolute tolerance
+      for (int ka = 0; ka < a.ncontr; ++ka)
+        for (int kb = 0; kb < b.ncontr; ++kb)
+          cmax = std::max(cmax, std::abs(a.coefs[ka * a.nprim + pa] * b.coefs[kb * b.nprim + pb]));
+      if (cmax == 0.0) continue;
+      const double atol = kAbsTol / cmax;
       std::fill(G.begin(), G.end(), 0.0);
 
       // ---- local part: product Gaussian exp(-q |r - Q|^2) exp(-mu |A - B|^2)
@@ -459,7 +510,9 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
           const double p = t.exponent + q;
           rt.push_back({p, q * dQ / p, -t.exponent * q * dQ * dQ / p - mu * ab2, t.coefficient, t.power});
         }
-        radial_sum(rt, la + lb, nab, R.data(), s.v[7], &s.v[8], eval);
+        // |v(r)| <= 4 pi |r u - A|^la |r u - B|^lb, |r u - A| <= r + dQ + |Q - A|
+        const double dext = dQ + std::max(norm3(QA), norm3(QB));
+        radial_sum(rt, la + lb, dext, nab, atol, R.data(), s.v[7], &s.v[8], eval);
         for (std::size_t e = 0; e < nab; ++e) G[e] += R[e];
       }
 
@@ -472,8 +525,20 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
         Pa.assign(2 * nam, 0.0);
         Pb.assign(2 * nbm, 0.0);
         auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
-          project(la, dA, FA, r, al, l, rule, Pa.data());
-          project(lb, dB, FB, r, be, l, rule, Pb.data());
+          if (dA == 0.0) {
+            const double rl = std::pow(r, la);
+            const std::vector<double>& o = one_a[static_cast<std::size_t>(l)];
+            for (std::size_t i = 0; i < 2 * nam; ++i) Pa[i] = rl * o[i];
+          } else {
+            project(la, dA, FA, r, al, l, rule, Pa.data());
+          }
+          if (dB == 0.0) {
+            const double rl = std::pow(r, lb);
+            const std::vector<double>& o = one_b[static_cast<std::size_t>(l)];
+            for (std::size_t i = 0; i < 2 * nbm; ++i) Pb[i] = rl * o[i];
+          } else {
+            project(lb, dB, FB, r, be, l, rule, Pb.data());
+          }
           for (std::size_t ca = 0; ca < static_cast<std::size_t>(na); ++ca)
             for (std::size_t cb = 0; cb < static_cast<std::size_t>(nb); ++cb) {
               double v = 0.0, va = 0.0;
@@ -492,7 +557,8 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
                         -(t.exponent * (al * dA * dA + be * dB * dB) + al * be * (dA - dB) * (dA - dB)) / p,
                         t.coefficient, t.power});
         }
-        radial_sum(rt, la + lb, nab, R.data(), s.v[7], &s.v[8], eval);
+        // |sum_m Pa_m Pb_m| <= 4 pi max|chi_a| max|chi_b| on the sphere, |r u - A| <= r + dA
+        radial_sum(rt, la + lb, std::max(dA, dB), nab, atol, R.data(), s.v[7], &s.v[8], eval);
         for (std::size_t e = 0; e < nab; ++e) G[e] += R[e];
       }
 

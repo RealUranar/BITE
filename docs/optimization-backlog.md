@@ -17,6 +17,12 @@ Numbers in `REPORT.md` are from the first machine and are not comparable with ru
 | 3 | `DensityFitter::b_tensor_packed` | 4 s for sucrose / def2-universal-jkfit, once per run (17 % of an RI-JK HF run there) | 4, 5, 6 |
 | - | ECP matrix | not measured yet | 11, 12 |
 
+Later data point (loaded machine, 24 threads): `b_tensor_pairs` set-up for gly15 (108 atoms) / def2-SVP / def2-universal-jkfit took 53 s, the largest single cost of an RI-JK HF run there after K. The consumer now stores B over significant shell pairs only (22 % of the function pairs).
+
+Wishes from the SCF session for the RI-K path (2026-11-26, low priority, not started):
+- W1 `DensityFitter::b_tensor_pairs(orb, pairs, q0, q1, out)`: a Q range of the output, so that a memory-limited direct RI-K passes over the three-index integrals once. Note: every Q needs all P of a row, so this saves output memory, not integral or transformation work.
+- W2 `DensityFitter::half_transform_pairs(orb, pairs, nvec, C, Z)`: Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q] for both triangles of the listed shell pairs, so that the direct path needs neither a stored B nor a gather step.
+
 Stored integrals through Engine quartets on the consumer side: sucrose needs 18.5 GB and was slower than direct in one probe, so a stored-integral J/K matters for small molecules only.
 
 ## Open

@@ -29,10 +29,18 @@
 // exponents finite and > 0, coefficients and positions finite.
 //
 // METHOD. Spherical coordinates about C, per shell pair, ECP centre and primitive pair:
-//  * radial integrals (one per primitive pair and ECP term): Gauss-Legendre rules on the interval in which the
-//    Gaussian envelope exp(-p (r - r0)^2) r^M exceeds exp(-60) of its maximum, doubled from 32 points until two
-//    successive rules agree to 1e-13 of the largest sum of absolute contributions (std::runtime_error if 1024
-//    points do not converge);
+//  * radial integrals (per primitive pair and radial function, all its terms on one grid, one grid per term if
+//    that does not converge): Gauss-Legendre rules on the interval in which the Gaussian envelopes
+//    exp(-p (r - r0)^2) r^M exceed exp(-60) of their maximum, doubled from 32 points until two successive rules
+//    agree to
+//        1e-13 x (sum of absolute contributions)  +  1e-15 / max|c_a c_b|
+//    (c_a c_b: internal coefficient products of the primitive pair, normalisation included, so the second part is
+//    an ABSOLUTE 1e-15 in the final matrix element). An integral whose rigorous a-priori bound is below 1e-17 in
+//    the final element is skipped (exact zeros); std::runtime_error if 1024 points do not converge.
+//  ACCURACY per matrix element (convergence estimate, not a rigorous bound): |error| <= 1e-13 x (sum over the
+//    primitive pairs of |c_a c_b| x their absolute radial-angular integrals) + n_prim_a n_prim_b (lmax + 1)
+//    x 1e-15 x rs_a rs_b, rs = largest row sum of |cart->sph| (1 for cartesian). Measured against the
+//    quadrature oracle: <= 5e-15 relative to the largest element.
 //  * angular integrals at each radial node (the projections <Y_lm|chi>(r) of the semi-local channels, and
 //    int chi_a chi_b dOmega of the local part with the product Gaussian): a Gaussian centred at P becomes
 //    exp(-a (r - |P-C|)^2) exp(-x w), x = 2 a |P-C| r, w = 1 - cos(angle to P-C). In a frame along P - C the
@@ -45,8 +53,8 @@
 //    No per-case parameters.
 //  * function-centre derivatives from the shells l+1 (coefficients 2a c) and l-1; the ECP-centre derivative
 //    by translational invariance, dC = -(dA + dB).
-// No screening: opt.screening is ignored (every shell pair and centre is computed; contributions whose
-// Gaussian envelope underflows are exact zeros). Accuracy: see tests/properties/test_ecp.cpp.
+// opt.screening is ignored: the only skipping is the fixed a-priori test above (below 1e-17 per element), which
+// does not depend on options or threads. Tests: tests/properties/test_ecp.cpp.
 //
 // REPRODUCIBILITY. One task per shell row; every block is computed by one call whose arguments do not
 // depend on the thread count, centres are summed in list order: results are BIT-IDENTICAL for every

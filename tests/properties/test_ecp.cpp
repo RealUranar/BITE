@@ -452,11 +452,12 @@ TEST_CASE("ecp: gradient against finite differences, translational invariance, t
       return e;
     };
     const double h = 1e-3;
-    DVec fd(12, 0.0);
+    DVec fd(g);  // cartesian: finite differences for atoms 0 and 3 only (the rest shares the code path)
     for (int atom = 0; atom < 4; ++atom)
       for (int x = 0; x < 3; ++x)
-        fd[3 * atom + x] =
-            (8.0 * (energy(atom, x, h) - energy(atom, x, -h)) - (energy(atom, x, 2 * h) - energy(atom, x, -2 * h))) / (12.0 * h);
+        if (ang == Angular::Spherical || atom == 0 || atom == 3)
+          fd[3 * atom + x] =
+              (8.0 * (energy(atom, x, h) - energy(atom, x, -h)) - (energy(atom, x, 2 * h) - energy(atom, x, -2 * h))) / (12.0 * h);
     const double dev = maxdiff(g, fd) / maxabs(fd);
     MESSAGE("gradient vs 4-point FD (sph " << (ang == Angular::Spherical) << "): " << dev << ", max|g| " << maxabs(g));
     CHECK(dev < 1e-9);
@@ -485,4 +486,197 @@ TEST_CASE("ecp: input validation and limits") {
   const Basis noatom({shell(1, kA, {1.0}, {1.0})}, Angular::Spherical);
   const EcpCenter c = mixed_center(kB, -1, 1);
   CHECK_THROWS_AS((void)ecp_gradient(noatom, std::span<const EcpCenter>(&c, 1), DVec(9, 0.0)), std::invalid_argument);
+}
+
+// ------------------------------------------------------------------------------------------------------------
+// Real def2-SVP functions and def2 ECPs (I, Rb from tests/unit/data/def2_svp_ecp_I_Rb.gbs; H, C, Cl from
+// data/basis/def2-svp.gbs) at many distances: regression for "radial quadrature did not converge".
+namespace {
+struct Def2 {
+  BasisSet basis;
+  EcpSet ecps;
+  Def2() {
+    const std::string root = GTOINT_SOURCE_DIR;
+    const BasisSet heavy = load_gaussian94(root + "/tests/unit/data/def2_svp_ecp_I_Rb.gbs");
+    basis = load_gaussian94(root + "/data/basis/def2-svp.gbs");
+    for (int z : heavy.elements()) {
+      const auto s = heavy.shells(z);
+      basis.set_element(z, std::vector<ElementShell>(s.begin(), s.end()));
+    }
+    ecps = load_gaussian94_ecp(root + "/tests/unit/data/def2_svp_ecp_I_Rb.gbs");
+  }
+};
+const Def2& def2() {
+  static const Def2 d;
+  return d;
+}
+std::vector<Atom> diatomic(int z1, int z2, double r) {  // atom 1 along a skewed direction
+  return {{z1, {0.0, 0.0, 0.0}}, {z2, {0.0, 0.3 * r, std::sqrt(0.91) * r}}};
+}
+
+// The same element data with every primitive of exponent > cap(Z) removed (shells left empty are dropped), and only
+// the last (most diffuse) shell of every l kept: the brute-force oracle cannot resolve very tight functions away
+// from the grid centre, and its cost grows with nbf^2.
+BasisSet capped(const BasisSet& in, double cap_heavy, double cap_light) {
+  BasisSet out;
+  for (int z : in.elements()) {
+    const double cap = z > 18 ? cap_heavy : cap_light;
+    std::vector<ElementShell> keep;
+    for (const ElementShell& s : in.shells(z)) {
+      ElementShell t = s;
+      t.exponents.clear();
+      t.coefficients.clear();
+      for (std::size_t p = 0; p < s.exponents.size(); ++p)
+        if (s.exponents[p] <= cap) {
+          t.exponents.push_back(s.exponents[p]);
+          t.coefficients.push_back(s.coefficients[p]);
+        }
+      if (t.exponents.empty()) continue;
+      bool replaced = false;
+      for (ElementShell& k : keep)
+        if (k.l == t.l) {
+          k = t;
+          replaced = true;
+        }
+      if (!replaced) keep.push_back(t);
+    }
+    out.set_element(z, keep);
+  }
+  return out;
+}
+
+// Exponent caps for the oracle: 30 on the ECP atom if the partner is light, 3 elsewhere (an off-centre function
+// needs angular resolution ~ 1/sqrt(2 a d r)).
+BasisSet oracle_basis(const BasisSet& in, int partner) { return capped(in, partner > 18 ? 3.0 : 30.0, 3.0); }
+
+DVec random_density(std::size_t n, unsigned seed) {
+  std::mt19937_64 rng(seed);
+  std::uniform_real_distribution<double> ud(-1.0, 1.0);
+  DVec D(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j <= i; ++j) D[i * n + j] = D[j * n + i] = ud(rng);
+  return D;
+}
+
+double contract(const DVec& D, const DVec& U) {
+  double e = 0.0;
+  for (std::size_t i = 0; i < D.size(); ++i) e += D[i] * U[i];
+  return e;
+}
+
+// Tr(D U) of the diatomic with atom 1 moved by h along the bond, and its derivative from ecp_gradient.
+struct BondScan {
+  int z1, z2;
+  const BasisSet& basis;
+  const EcpSet& ecps;
+  DVec D;
+  double energy(double r) const {
+    const std::vector<Atom> at = diatomic(z1, z2, r);
+    return contract(D, ecp(make_basis(at, basis, Angular::Spherical), make_ecp(at, ecps)));
+  }
+  double slope(double r) const {
+    const std::vector<Atom> at = diatomic(z1, z2, r);
+    const DVec g = ecp_gradient(make_basis(at, basis, Angular::Spherical), make_ecp(at, ecps), D);
+    return g[3 + 1] * 0.3 + g[3 + 2] * std::sqrt(0.91);
+  }
+};
+
+const std::vector<std::pair<int, int>> kPairs = {{53, 1}, {53, 6}, {53, 53}, {37, 17}};
+
+}  // namespace
+
+// Formerly "radial quadrature did not converge with 1024 points" (negligible integrals compared against their own
+// rounding noise / denormal values). Short version for the suite; the long scan below covered more.
+TEST_CASE("ecp: real def2 ECPs at formerly failing and extreme distances") {
+  const Def2& d = def2();
+  ExecOptions o1, o4;
+  o1.nthreads = 1;
+  o4.nthreads = 4;
+  // I-H 7.5 and I-C / I-I / Rb-Cl 3.8 bohr failed before; 0.5 and 30 bohr are the extremes of the long scan.
+  // (I-C and I-I at 3.8 are also computed by the gradient check below.)
+  struct Case {
+    int z1, z2;
+    double r;
+    bool threads;
+  };
+  for (const Case& k : {Case{53, 1, 7.5, false}, Case{53, 6, 3.8, true}, Case{53, 53, 0.5, false},
+                        Case{53, 53, 30.0, false}, Case{37, 17, 3.8, false}}) {
+    INFO("Z " << k.z1 << "-" << k.z2 << " r " << k.r);
+    const std::vector<Atom> at = diatomic(k.z1, k.z2, k.r);
+    const Basis b = make_basis(at, d.basis, Angular::Spherical);
+    const std::vector<EcpCenter> c = make_ecp(at, d.ecps);
+    DVec u, u4;
+    REQUIRE_NOTHROW(u = ecp(b, c, o1));
+    if (k.threads) {
+      REQUIRE_NOTHROW(u4 = ecp(b, c, o4));
+      CHECK(std::memcmp(u.data(), u4.data(), u.size() * sizeof(double)) == 0);
+    }
+  }
+  // oracle at the formerly failing I-C and I-I geometries, centre on atom 0 (basis capped, see oracle_basis())
+  for (const auto& [z1, z2] : {std::pair{53, 6}, std::pair{53, 53}}) {
+    const std::vector<Atom> at = diatomic(z1, z2, 3.8);
+    const Basis b = make_basis(at, oracle_basis(d.basis, z2), Angular::Spherical);
+    check_against_oracle("def2 Z " + std::to_string(z1) + "-" + std::to_string(z2) + " r 3.8", b,
+                         make_ecp(at, d.ecps)[0]);
+  }
+  // gradient: 4-point finite differences along the bond at the two formerly failing geometries (full def2 basis)
+  for (const auto& [z1, z2] : {std::pair{53, 6}, std::pair{53, 53}}) {
+    const std::size_t n = make_basis(diatomic(z1, z2, 3.8), d.basis, Angular::Spherical).nbf();
+    const BondScan s{z1, z2, d.basis, d.ecps, random_density(n, 7)};
+    const double h = 1e-3, r = 3.8;
+    const double fd = (8.0 * (s.energy(r + h) - s.energy(r - h)) - (s.energy(r + 2 * h) - s.energy(r - 2 * h))) / (12.0 * h);
+    const double g = s.slope(r);
+    MESSAGE("def2 Z " << z1 << "-" << z2 << " r 3.8: dE/dr " << g << ", 4-point FD " << fd << ", rel " << std::abs(g - fd) / std::abs(g));
+    CHECK(std::abs(g - fd) < 1e-9 * std::abs(g));
+  }
+}
+
+// Long version (skipped in the suite; run with  -tc="*long scan*" --no-skip): distances 0.5 .. 30 bohr in steps of
+// 0.1 for I-H, I-C, I-I, Rb-Cl: no exception; continuity at every 4th point, i.e. the central difference
+// E(r+d) - E(r-d) (d = 1e-6) equals 2 d dE/dr to 1e-12 of the scale (a jump of the quadrature would show there);
+// the capped-basis oracle every 2.5 bohr; iodobenzene at C-I 2.07 .. 2.14 A and two HI molecules 10 A apart.
+TEST_CASE("ecp: real def2 ECPs, long scan" * doctest::skip()) {
+  const Def2& d = def2();
+  double worst_cont = 0.0;
+  for (const auto& [z1, z2] : kPairs) {
+    const std::size_t n = make_basis(diatomic(z1, z2, 1.0), d.basis, Angular::Spherical).nbf();
+    const BondScan s{z1, z2, d.basis, d.ecps, random_density(n, 11)};
+    double sumD = 0.0;
+    for (double x : s.D) sumD += std::abs(x);
+    for (int k = 0; k <= 295; ++k) {
+      const double r = 0.5 + 0.1 * k;
+      INFO("Z " << z1 << "-" << z2 << " r " << r);
+      double e = 0.0;
+      REQUIRE_NOTHROW(e = s.energy(r));
+      if (k % 4 == 0) {
+        const double dl = 1e-6;
+        const double diff = s.energy(r + dl) - s.energy(r - dl), g = s.slope(r);
+        const double scale = std::max({std::abs(e), sumD, std::abs(g)});
+        worst_cont = std::max(worst_cont, std::abs(diff - 2 * dl * g) / scale);
+        CHECK(std::abs(diff - 2 * dl * g) <= 1e-12 * scale);
+      }
+      if (k % 25 == 0) {
+        const std::vector<Atom> at = diatomic(z1, z2, r);
+        const Basis b = make_basis(at, oracle_basis(d.basis, z2), Angular::Spherical);
+        for (const EcpCenter& c : make_ecp(at, d.ecps))
+          check_against_oracle("long scan Z " + std::to_string(z1) + "-" + std::to_string(z2) + " r " + std::to_string(r), b, c);
+      }
+    }
+  }
+  MESSAGE("worst continuity defect " << worst_cont);
+  const double A = bohr_per_angstrom;
+  for (double dci : {2.07, 2.08, 2.09, 2.10, 2.11, 2.12, 2.13, 2.14}) {
+    std::vector<Atom> at;
+    const double R = 1.39 * A;
+    for (int k = 0; k < 6; ++k) {
+      const double ph = 2.0 * kPi * k / 6.0, c = std::cos(ph), sn = std::sin(ph);
+      at.push_back({6, {R * c, R * sn, 0.0}});
+      if (k == 0) at.push_back({53, {(R + dci * A) * c, 0.0, 0.0}});
+      else at.push_back({1, {(R + 1.08 * A) * c, (R + 1.08 * A) * sn, 0.0}});
+    }
+    INFO("iodobenzene C-I " << dci);
+    CHECK_NOTHROW((void)ecp(make_basis(at, d.basis, Angular::Spherical), make_ecp(at, d.ecps)));
+  }
+  const std::vector<Atom> hi2 = {{1, {0, 0, 0}}, {53, {0, 0, 1.61 * A}}, {1, {10 * A, 0, 0}}, {53, {10 * A, 0, 1.61 * A}}};
+  CHECK_NOTHROW((void)ecp(make_basis(hi2, d.basis, Angular::Spherical), make_ecp(hi2, d.ecps)));
 }

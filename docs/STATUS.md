@@ -161,10 +161,18 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
      libecpint is too; the large deviations of the agent's comparison belong to its synthetic cases (random
      potentials, tight high-l functions) or to its adapter, not to libecpint in real use. The branch stays
      unmerged (a reference limited to 2e-6 by its constants adds little next to the ORCA check).
-   - OPEN DEFECT (reported by the SCF session 2026-11-26, being fixed by the ECP agent): `ecp` throws
-     "radial quadrature did not converge with 1024 points" for many ordinary geometries with real def2
-     parameters (I-H 27 of 121 distances between 2 and 14 bohr, I-C 72 of 121, I-I 81 of 121, two HI 10 A
-     apart, iodobenzene). Suspected: the convergence test compares noise when the integral is negligible. Indicative timing (busy machine, RbH,
+   - DEFECT FIXED (reported by the SCF session 2026-11-26): `ecp` threw "radial quadrature did not converge
+     with 1024 points" for many ordinary geometries with real def2 parameters (I-H, I-C, I-I, two HI 10 A
+     apart, iodobenzene). Cause: integrals of a tight function on another atom with a function on the ECP
+     atom have a Gaussian prefactor around 1e-316, and the relative-only convergence test compared rounding
+     noise with itself. Fix: convergence 1e-13 relative + 1e-15 absolute in the final element per primitive
+     pair and radial function; integrals with a rigorous bound below 1e-17 return exact zeros. Regression
+     tests with real def2-SVP / def2-ECP data for I and Rb (`tests/unit/data/def2_svp_ecp_I_Rb.gbs`, from
+     occ's JSON). Long scan run once by the agent (887 s, skipped in the suite): 0.5-30 bohr in 0.1 steps
+     for I-H, I-C, I-I, Rb-Cl, no exception, worst neighbour jump 3e-16, oracle deviation 2.9e-15 at 60
+     points on a reduced basis. NOT verified: the formerly failing tight-function pairs against the oracle
+     (it cannot resolve them). `properties.test_ecp` now takes about 92 s. Default 65/65, shared 66/66,
+     OpenMP-off/BLAS-none 65/65. Indicative timing (busy machine, RbH,
      30 functions): gtoint 186 ms single thread, libecpint 47 ms.
 7. Stored-integral J/K: DONE. `include/gtoint/stored_jk.hpp` (`StoredJK::bytes_needed`, `create` returning
    `std::optional` with a reason when over budget, `contract` with `build_jk` semantics, `save`, `load`),
