@@ -1,0 +1,63 @@
+! Hand-written test file for gtoint's Gaussian94 basis + ECP readers (tests/unit/test_ecp_io.cpp).
+! Basis sets: made-up exponents and coefficients (not a real basis set).
+! RB-ECP: the real def2 ECP of Rb (ECP28MWB, 28 core electrons), parameters copied from the def2-svp entry of
+!   occ's basis library (occ/share/basis/def2-svp.json, Basis Set Exchange data).
+! I-ECP: MADE-UP parameters of physical shape, with powers 0, 1 and 2 and lmax 4, to exercise the reader.
+
+H     0
+S   2   1.00
+      3.4252509              0.4301284
+      0.6239137              0.6789135
+S   1   1.00
+      0.1688554              1.0000000
+****
+RB     0
+S   2   1.00
+      5.6300000             -0.3200000
+      1.2100000              1.0500000
+SP   1   1.00
+      0.3200000              1.0000000              1.0000000
+D   1   1.00
+      0.4500000              1.0000000
+****
+
+RB     0
+RB-ECP     3     28
+f-ul potential
+  1
+2      3.8431140            -12.3169000
+s-ul potential
+  3
+2      5.0365510             89.5001980
+2      1.9708490              0.4937610
+2      3.8431140             12.3169000
+p-ul potential
+  3
+2      4.2583410             58.5689740
+2      1.4707090              0.4317910
+2      3.8431140             12.3169000
+d-ul potential
+  3
+2      3.0231270             26.2248980
+2      0.6503830              0.9628390
+2      3.8431140             12.3169000
+I     0
+I-ECP     4     46
+g-ul potential
+  2
+1      2.5000000             -3.2500000
+2      0.9000000D+00         -0.4000000
+s-ul potential
+  2
+0      6.2000000             12.5000000
+2      2.1000000             41.0000000
+p-ul potential
+  1
+2      4.8000000             30.0000000
+d-ul potential
+  2
+1      3.3000000              9.7500000
+2      1.4000000              2.2000000
+f-ul potential
+  1
+2      2.4000000             -5.0000000

@@ -1,0 +1,100 @@
+// gtoint - semi-local effective core potential (ECP) integrals and their nuclear gradient.
+//
+// POTENTIAL. One ECP centre C (Stuttgart-Cologne / def2 type, as stored in Gaussian94 files) is
+//     U_C = U_L(r_C) + sum_{l=0}^{L-1} sum_{m=-l}^{l} |Y_lm(C)> [U_l(r_C) - U_L(r_C)] <Y_lm(C)|,
+// r_C = |r - C|, L = EcpPotential::lmax, |Y_lm(C)><Y_lm(C)| the projector onto angular momentum l about C
+// (real orthonormal harmonics; the projector does not depend on their phase convention). Every radial
+// function is a sum of terms
+//     c r^(n-2) exp(-zeta r^2),   n = EcpTerm::power in {0, 1, 2}, zeta = exponent, c = coefficient
+// (def2 ECPs use n = 2 only). EcpPotential::local holds U_L, semilocal[l] the terms of U_l - U_L, exactly as the
+// blocks of a Gaussian94 file ("f-ul potential", "s-ul potential", ...; see parse_gaussian94_ecp in
+// basis_io.hpp). ncore is carried along for the caller (who subtracts it from the nuclear charge); the
+// integrals do not use it.
+//
+//   function                                  result                                           layout
+//   ecp(basis, centers)                       U[mu][nu] = <mu| sum_C U_C |nu>                  nbf * nbf
+//   ecp_gradient(basis, centers, D, natom)    g[atom][x] = sum_{mu nu} D[mu][nu] dU_mu nu/dR   natom * 3
+// Basis functions, order and normalisation are those of overlap() (gtoint/basis.hpp). U is exactly
+// symmetric (mirror elements bit-identical). An empty centre list gives zeros.
+//
+// GRADIENT. Total derivative with respect to atom positions (the conventions of nuclear_gradient,
+// derivatives.hpp: CENTRE derivatives): the function centres through Shell::atom (std::invalid_argument if a
+// shell has atom < 0) and the ECP centre through EcpCenter::atom (-1: that part is dropped, e.g. a fixed
+// external pseudopotential). D need not be symmetric (both triangles are used as given, i.e. the result is that
+// of (D + D^T)/2). The vector overload uses natom = 1 + the largest atom index of shells and centres.
+//
+// LIMITS (std::invalid_argument beyond them): basis functions l <= 10 (energy and gradient; exact checks up to
+// l = 10, the independent quadrature oracle up to l = 6, gradients up to l = 3), lmax <= 5 (projectors l <= 4,
+// all verified), power in {0, 1, 2},
+// exponents finite and > 0, coefficients and positions finite.
+//
+// METHOD. Spherical coordinates about C, per shell pair, ECP centre and primitive pair:
+//  * radial integrals (one per primitive pair and ECP term): Gauss-Legendre rules on the interval in which the
+//    Gaussian envelope exp(-p (r - r0)^2) r^M exceeds exp(-60) of its maximum, doubled from 32 points until two
+//    successive rules agree to 1e-13 of the largest sum of absolute contributions (std::runtime_error if 1024
+//    points do not converge);
+//  * angular integrals at each radial node (the projections <Y_lm|chi>(r) of the semi-local channels, and
+//    int chi_a chi_b dOmega of the local part with the product Gaussian): a Gaussian centred at P becomes
+//    exp(-a (r - |P-C|)^2) exp(-x w), x = 2 a |P-C| r, w = 1 - cos(angle to P-C). In a frame along P - C the
+//    angular integrand is exp(-x w) times a polynomial of degree D (= l_a + l, or l_a + l_b) in w and in
+//    cos/sin(phi): trapezoid rule in phi with D+1 points (exact), Gauss-Laguerre in w with D/2+1 points
+//    (exact up to e^-17) for x >= D + 25, else 64-point Gauss-Legendre in w (relative error <= 4e-14).
+//    Function values are formed from the small displacements in that frame, never by expanding the
+//    function about C (which cancels catastrophically for tight, high-l functions away from C, as the
+//    Bessel-function expansion of McMurchie and Davidson 1981 / Shaw and Hill 2017 does in floating point).
+//    No per-case parameters.
+//  * function-centre derivatives from the shells l+1 (coefficients 2a c) and l-1; the ECP-centre derivative
+//    by translational invariance, dC = -(dA + dB).
+// No screening: opt.screening is ignored (every shell pair and centre is computed; contributions whose
+// Gaussian envelope underflows are exact zeros). Accuracy: see tests/properties/test_ecp.cpp.
+//
+// REPRODUCIBILITY. One task per shell row; every block is computed by one call whose arguments do not
+// depend on the thread count, centres are summed in list order: results are BIT-IDENTICAL for every
+// thread count (opt.nthreads).
+//
+// Not validated against an external ECP code (none was available when this was written).
+#pragma once
+
+#include <array>
+#include <span>
+#include <vector>
+
+#include "gtoint/basis.hpp"
+#include "gtoint/drivers.hpp"
+
+namespace gtoint {
+
+/// One term c r^(power-2) exp(-exponent r^2) of a radial ECP function.
+struct EcpTerm {
+  int power = 2;            ///< n in r^(n-2): 0, 1 or 2
+  double exponent = 1.0;    ///< bohr^-2
+  double coefficient = 0.0;
+};
+
+/// The potential of one element (as read from a file): local part and semi-local channels.
+struct EcpPotential {
+  int ncore = 0;                                ///< core electrons replaced (not used by the integrals)
+  int lmax = 0;                                 ///< L: the local part is the "L-ul" block
+  std::vector<EcpTerm> local;                   ///< U_L
+  std::vector<std::vector<EcpTerm>> semilocal;  ///< [l], l = 0 .. lmax-1: terms of U_l - U_L
+};
+
+/// One ECP centre.
+struct EcpCenter {
+  std::array<double, 3> position{};  ///< bohr
+  int atom = -1;                     ///< atom index for ecp_gradient, -1 = none (its derivative is dropped)
+  EcpPotential potential;
+};
+
+/// out[mu][nu] = <mu| sum_C U_C |nu>, nbf * nbf doubles (overwritten).
+void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt = {});
+std::vector<double> ecp(const Basis& basis, std::span<const EcpCenter> centers, const ExecOptions& opt = {});
+
+/// out[natom][3] = sum_{mu nu} D[mu][nu] d<mu|U|nu>/dR_atom (D: nbf * nbf, row-major). natom must exceed every
+/// atom index of the shells and centres.
+void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
+                  const ExecOptions& opt = {});
+std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, std::span<const double> D,
+                                 const ExecOptions& opt = {});
+
+}  // namespace gtoint

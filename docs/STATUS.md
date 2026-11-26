@@ -127,16 +127,34 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
 4. Scope confirmed by Lukas on 2026-11-26 ("implement the other necessary integrals").
    - pnucp for X2C: DONE. `include/gtoint/relativistic.hpp`, `src/drivers/pnucp.cpp`; `ref.test_pnucp`
      (libcint `int1e_pnucp`, worst 9.7e-12 relative), `properties.test_pnucp`. l <= 9; l = 7..9 untested.
-   - ECP integrals with first derivatives and a Gaussian94 ECP reader: in progress (agent, own worktree
-     `.claude/worktrees/`). No external ECP reference here; the SCF session will compare total energies
-     against occ/libecpint (HI, AgH, RbH, def2-SVP, 1e-7 Eh). Real def2 parameters are readable in
-     `%USERPROFILE%\source\repos\NoSpherA2_TEST\occ\share\basis` (JSON, read-only); no ECP files are bundled.
+   - ECP integrals with nuclear gradient and a Gaussian94 ECP reader: DONE. `include/gtoint/ecp.hpp`
+     (`EcpTerm`, `EcpPotential`, `EcpCenter`, `ecp`, `ecp_gradient`), `src/integrals/ecp_kernel.*`,
+     `src/drivers/ecp.cpp`, reader in `basis_io` (`parse_gaussian94_ecp`, `load_gaussian94_ecp`, `make_ecp`;
+     `parse_gaussian94` now skips ECP sections instead of throwing). Semi-numerical method (adaptive radial
+     Gauss-Legendre, angular integrals in a frame along each Gaussian's direction); the Bessel expansion about
+     the ECP centre was tried first and abandoned (the agent reported O(1) errors for tight high-l functions
+     away from the centre). Basis l <= 10, projectors l <= 4, powers 0/1/2. `properties.test_ecp` (exact
+     local check 8e-14, quadrature oracle 5e-15, gradient vs finite differences 1.3e-11; takes about 76 s),
+     `unit.test_ecp_io` (test file holds the real def2 Rb parameters from occ; its iodine entry is made up).
+     Default 64/64, shared 65/65, OpenMP-off/BLAS-none 64/64 (coordinator run). No screening, not benchmarked.
+     NOT yet validated against an external ECP code. Planned: libecpint as a test-only reference, vendored in
+     `%USERPROFILE%\source\repos\NoSpherA2\occ\src\3rdparty\libecpint` (no external dependencies); the SCF
+     session will also compare total energies against occ (HI, AgH, RbH, def2-SVP, 1e-7 Eh). Real def2
+     parameters: `%USERPROFILE%\source\repos\NoSpherA2_TEST\occ\share\basis` (JSON, read-only); no ECP data
+     files are bundled.
 5. Batched point potentials for COSX: DONE. `include/gtoint/point_potential.hpp`,
    `src/drivers/point_potential.cpp`, `properties.test_point_potential`. Positive sign, omega, rigorous
    envelope screening. Found on the way: `nuclear()` ignores `ExecOptions::omega` (it is never range separated).
 6. Density-contracted four-centre J/K gradient: DONE. `coulomb_4c_gradient` in `include/gtoint/derivatives.hpp`,
    `src/drivers/jk_gradient.cpp`, `properties.test_jk_gradient` (dense tensor 2.5e-13, finite differences
    1.3e-11). Screening is an estimate for the summed gradient. Tested up to l = 3 only.
+
+7. Stored-integral J/K (requested by the SCF session on 2026-11-26, priority after ECP; not started). Object built
+   once from basis + memory budget + ExecOptions (omega fixed at build); contraction for several densities,
+   J-only/K-only, nonsymmetric K; static bytes-needed estimate and a clean "does not fit" signal; save/load to a
+   file whose header rejects a stale file (basis, geometry, threshold, omega); difference-density skipping on by
+   default. The SCF library has its own `StoredJK` on Engine quartets and deletes it when this exists. Model:
+   NoSpherA2 `stored_eri` (see `docs/optimization-backlog.md`, X5).
 
 pnucp, COSX and the J/K gradient together: default 62/62, shared 63/63, OpenMP-off/BLAS-none 62/62, 0 warning
 lines (second machine, coordinator run). None of the three has been benchmarked.

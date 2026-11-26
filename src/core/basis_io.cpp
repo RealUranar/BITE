@@ -1,6 +1,7 @@
 #include "gtoint/basis_io.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -82,6 +83,13 @@ int shell_type(const std::string& tok) {
   return -2;
 }
 
+// "SYM-ECP lmax ncore" (the prefix is not checked here)
+bool ecp_header(const std::vector<std::string>& tok) {
+  if (tok.size() != 3) return false;
+  const std::string u = upper(tok[0]);
+  return u.size() > 4 && u.compare(u.size() - 4, 4, "-ECP") == 0;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -118,6 +126,7 @@ BasisSet parse_gaussian94(std::string_view text) {
   int nprim = 0, got = 0;
   double scale = 1.0;
   ElementShell s1, s2;                     // s1 main (or s of SP), s2 p of SP
+  int ecp_blocks = 0, ecp_stage = 0, ecp_terms = 0;  // ECP section being skipped
 
   auto commit = [&]() {
     for (int z : current) result.set_element(z, shells);
@@ -136,6 +145,30 @@ BasisSet parse_gaussian94(std::string_view text) {
     if (const auto c = line.find('!'); c != std::string_view::npos) line = line.substr(0, c);
     const auto tok = tokenize(line);
     if (tok.empty()) continue;
+
+    if (ecp_blocks > 0) {  // inside an ECP section: skipped (parse_gaussian94_ecp reads it)
+      if (ecp_stage == 0) {
+        ecp_stage = 1;  // block title
+      } else if (ecp_stage == 1) {
+        if (tok.size() != 1 || !parse_int(tok[0], ecp_terms) || ecp_terms < 0)
+          fail(lineno, "ECP block: expected the number of terms");
+        ecp_stage = 2;
+        if (ecp_terms == 0) { --ecp_blocks; ecp_stage = 0; }
+      } else if (--ecp_terms == 0) {
+        --ecp_blocks;
+        ecp_stage = 0;
+      }
+      continue;
+    }
+    if (!open_shell && ecp_header(tok)) {
+      int lmax = 0;
+      if (!parse_int(tok[1], lmax) || lmax < 0) fail(lineno, "invalid ECP lmax '" + tok[1] + "'");
+      if (!shells.empty()) commit();
+      current.clear();  // the element line before an ECP section opens no basis block
+      ecp_blocks = lmax + 1;
+      ecp_stage = 0;
+      continue;
+    }
 
     if (open_shell) {  // primitive row
       const bool sp = (type == -1);
@@ -219,6 +252,7 @@ BasisSet parse_gaussian94(std::string_view text) {
     s2 = ElementShell{};
   }
   if (open_shell) fail(shell_line, "shell has fewer primitive lines than declared");
+  if (ecp_blocks > 0) fail(lineno, "incomplete ECP section at the end of the input");
   if (!current.empty()) commit();
   return result;
 }
@@ -255,6 +289,110 @@ Basis make_basis(std::span<const Atom> atoms, const BasisSet& set, Angular angul
     }
   }
   return Basis(std::move(out), angular, norm);
+}
+
+// ---------------------------------------------------------------------------------------------
+bool EcpSet::has_element(int Z) const { return data_.count(Z) != 0; }
+
+const EcpPotential& EcpSet::potential(int Z) const {
+  const auto it = data_.find(Z);
+  if (it == data_.end())
+    throw std::out_of_range("EcpSet" + (name_.empty() ? std::string() : " '" + name_ + "'") +
+                            ": no ECP for element Z=" + std::to_string(Z));
+  return it->second;
+}
+
+void EcpSet::set_element(int Z, EcpPotential p) { data_[Z] = std::move(p); }
+
+std::vector<int> EcpSet::elements() const {
+  std::vector<int> r;
+  for (const auto& kv : data_) r.push_back(kv.first);
+  return r;
+}
+
+EcpSet parse_gaussian94_ecp(std::string_view text) {
+  struct Line {
+    int no;
+    std::vector<std::string> tok;
+  };
+  std::vector<Line> lines;
+  int lineno = 0;
+  for (std::size_t pos = 0; pos <= text.size();) {
+    std::size_t eol = text.find('\n', pos);
+    if (eol == std::string_view::npos) eol = text.size();
+    std::string_view line = text.substr(pos, eol - pos);
+    pos = eol + 1;
+    ++lineno;
+    if (const auto c = line.find('!'); c != std::string_view::npos) line = line.substr(0, c);
+    auto tok = tokenize(line);
+    if (!tok.empty()) lines.push_back({lineno, std::move(tok)});
+  }
+  std::size_t i = 0;
+  auto next = [&](const std::string& what) -> const Line& {
+    if (i >= lines.size()) fail(lineno, "unexpected end of input in an ECP section, expected " + what);
+    return lines[i++];
+  };
+  constexpr std::string_view letters = "spdfghiklmn";
+  EcpSet result;
+  while (i < lines.size()) {
+    const Line& h = lines[i++];
+    if (!ecp_header(h.tok)) continue;
+    const std::string sym = h.tok[0].substr(0, h.tok[0].size() - 4);
+    const int z = symbol_to_z(sym);
+    if (z == 0) fail(h.no, "unknown element symbol '" + sym + "' in ECP header");
+    EcpPotential p;
+    if (!parse_int(h.tok[1], p.lmax) || p.lmax < 0 || p.lmax > 10) fail(h.no, "invalid ECP lmax '" + h.tok[1] + "'");
+    if (!parse_int(h.tok[2], p.ncore) || p.ncore < 0) fail(h.no, "invalid ECP core electron count '" + h.tok[2] + "'");
+    p.semilocal.resize(static_cast<std::size_t>(p.lmax));
+    for (int blk = 0; blk <= p.lmax; ++blk) {
+      const int l = blk == 0 ? p.lmax : blk - 1;
+      const char want = letters[static_cast<std::size_t>(l)];
+      const Line& t = next(std::string("the '") + want + "' block title");
+      if (std::tolower(static_cast<unsigned char>(t.tok[0][0])) != want)
+        fail(t.no, std::string("expected the '") + want + "' block title of the ECP, got '" + t.tok[0] + "'");
+      const Line& c = next("the number of terms");
+      int nt = 0;
+      if (c.tok.size() != 1 || !parse_int(c.tok[0], nt) || nt < 0)
+        fail(c.no, "expected the number of terms of an ECP block");
+      std::vector<EcpTerm>& dst = blk == 0 ? p.local : p.semilocal[static_cast<std::size_t>(l)];
+      for (int k = 0; k < nt; ++k) {
+        const Line& tl = next("an ECP term line 'power exponent coefficient'");
+        if (tl.tok.size() != 3) fail(tl.no, "ECP term line must be 'power exponent coefficient'");
+        EcpTerm e;
+        if (!parse_int(tl.tok[0], e.power) || e.power < 0 || e.power > 2)
+          fail(tl.no, "ECP power must be 0, 1 or 2, got '" + tl.tok[0] + "'");
+        if (!parse_double(tl.tok[1], e.exponent) || !std::isfinite(e.exponent) || e.exponent <= 0.0)
+          fail(tl.no, "invalid ECP exponent '" + tl.tok[1] + "'");
+        if (!parse_double(tl.tok[2], e.coefficient) || !std::isfinite(e.coefficient))
+          fail(tl.no, "invalid ECP coefficient '" + tl.tok[2] + "'");
+        dst.push_back(e);
+      }
+    }
+    result.set_element(z, std::move(p));
+  }
+  return result;
+}
+
+EcpSet load_gaussian94_ecp(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open ECP file: " + file.string());
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  EcpSet e;
+  try {
+    e = parse_gaussian94_ecp(ss.str());
+  } catch (const std::runtime_error& err) {
+    throw std::runtime_error(file.string() + ": " + err.what());
+  }
+  e.set_name(file.stem().string());
+  return e;
+}
+
+std::vector<EcpCenter> make_ecp(std::span<const Atom> atoms, const EcpSet& set) {
+  std::vector<EcpCenter> out;
+  for (std::size_t i = 0; i < atoms.size(); ++i)
+    if (set.has_element(atoms[i].Z)) out.push_back({atoms[i].position, static_cast<int>(i), set.potential(atoms[i].Z)});
+  return out;
 }
 
 int atomic_number(std::string_view symbol) {
