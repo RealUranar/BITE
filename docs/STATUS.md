@@ -94,6 +94,18 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   `size_t`, Engine `overlap(a,b,c)` vs driver `overlap_3c`, `fit_density` argument order,
   `ShellPair` as `uint32_t`, no `[[nodiscard]]`.
 
+## Second machine (Lukas, 2026-11-26)
+
+- Work continues on a second Windows machine; `HANDOVER.md` section 3 describes the first one.
+- Toolchain recreated with `cmake -P cmake/Bootstrap.cmake`: clang-cl 22.1.8, MKL 2026.2.1, intel-openmp 2026.2.0.
+- Differences: Visual Studio 18 Community (`tools\build.ps1` finds it with vswhere); CMake 4.3.3; libcint
+  reference from `%USERPROFILE%\source\repos\NoSpherA2\libcint` (fallback in `cmake/Options.cmake`, commit bffd551;
+  not checked to be the same libcint revision as on the first machine); no `D:\NoSpherA2_work`;
+  Python is `py -3.12` (no `mistune`, so the report page generator does not run yet), not `py -3.11`.
+- Verified here (commit 624ff75): default build 57/57, 0 warning lines (`build\v-default`). Shared and
+  OpenMP-off builds not run here.
+- Benchmark numbers in this file and in `REPORT.md` are from the first machine; do not compare runs made here with them.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.
