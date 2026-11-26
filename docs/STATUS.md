@@ -149,7 +149,17 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
    `src/drivers/jk_gradient.cpp`, `properties.test_jk_gradient` (dense tensor 2.5e-13, finite differences
    1.3e-11). Screening is an estimate for the summed gradient. Tested up to l = 3 only.
 
-7. Stored-integral J/K (requested by the SCF session on 2026-11-26, priority after ECP; not started). Object built
+   - libecpint comparison (agent branch `worktree-agent-a26a3232bd72d66c4`, commit 0709961; NOT merged):
+     `cmake/LibecpintRef.cmake`, `reference/libecpint_adapter.*`, `tests/ref/test_ecp_libecpint.cpp`.
+     Agent's result: agreement 7e-14 for one-centre and local-only cases; 2e-6 to 3e-6 relative for
+     off-centre s, p functions (attributed to 6-digit constants in the vendored generated code); 1e-3 up to
+     several hartree for off-centre d, f, g functions, where gtoint matches the exact local identity and an
+     independent quadrature to 2e-13. The adapter calls libecpint as occ does (checked by the coordinator by
+     reading both). UNRESOLVED whether libecpint as vendored is wrong or the adapter is: the SCF session was
+     asked for total energies of I2, ICl, RbCl (def2-SVP) from molscf+gtoint, occ and ORCA
+     (`C:\ORCA_6.1.1\orca.exe`). Merge the branch only after that. Indicative timing (busy machine, RbH,
+     30 functions): gtoint 186 ms single thread, libecpint 47 ms.
+7. Stored-integral J/K (requested by the SCF session on 2026-11-26, priority after ECP; in progress, agent). Object built
    once from basis + memory budget + ExecOptions (omega fixed at build); contraction for several densities,
    J-only/K-only, nonsymmetric K; static bytes-needed estimate and a clean "does not fit" signal; save/load to a
    file whose header rejects a stale file (basis, geometry, threshold, omega); difference-density skipping on by
