@@ -337,12 +337,16 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
   drv::ctr::require_ptr(T, nrow * n, "tensor");
   const std::vector<double>& X = im.root();
   const int ni = static_cast<int>(n);
-  // fixed blocks of rows, one single-threaded product each: the result does not depend on the thread count
-  // shortcut: general product with the full X; a triangular product (trmm) would halve the work on the
-  // Cholesky path, worth it once this shows up next to the three-index integrals.
+  // fixed blocks of rows, one single-threaded product each: the result does not depend on the thread count.
+  // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
+  const bool tri = im.info.method == FitInfo::Method::Cholesky;
   constexpr size_t bs = 64;
   drv::parallel_for((nrow + bs - 1) / bs, im.opt.exec.nthreads, [&](size_t b, drv::ThreadState& st) {
     const size_t r0 = b * bs, nr = std::min(bs, nrow - r0);
+    if (tri) {
+      la::trmm_right_upper(static_cast<int>(nr), ni, X.data(), T + r0 * n, 1);
+      return;
+    }
     st.tmp.assign(T + r0 * n, T + (r0 + nr) * n);
     la::gemm(false, false, static_cast<int>(nr), ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, T + r0 * n, ni, 1);
   });

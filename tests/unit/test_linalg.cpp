@@ -216,3 +216,27 @@ TEST_CASE("linalg: fallback and front end agree") {
   REQUIRE(la::eigh(n, V2.data(), w2.data(), 1) == 0);
   for (int k = 0; k < n; ++k) CHECK(std::fabs(w1[static_cast<std::size_t>(k)] - w2[static_cast<std::size_t>(k)]) <= 1e-13);
 }
+
+TEST_CASE("linalg: trmm_right_upper equals the general product with the upper triangle") {
+  for (int n : {1, 7, 64, 131}) {
+    const int m = 37;
+    const std::size_t un = static_cast<std::size_t>(n);
+    Vec U = random_matrix(n, n, 21u + static_cast<unsigned>(n)), Uz = U;
+    for (std::size_t i = 0; i < un; ++i)
+      for (std::size_t j = 0; j < i; ++j) Uz[i * un + j] = 0.0;  // U keeps junk below the diagonal: must not be read
+    const Vec B = random_matrix(m, n, 5u);
+    Vec ref(B.size());
+    la::fallback::gemm(false, false, m, n, n, 1.0, B.data(), n, Uz.data(), n, 0.0, ref.data(), n);
+    Vec b1 = B, b2 = B;
+    la::fallback::trmm_right_upper(m, n, U.data(), b1.data());
+    la::trmm_right_upper(m, n, U.data(), b2.data(), 1);
+    double d1 = 0.0, d2 = 0.0;
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+      d1 = std::max(d1, std::fabs(b1[i] - ref[i]));
+      d2 = std::max(d2, std::fabs(b2[i] - ref[i]));
+    }
+    CAPTURE(n);
+    CHECK(d1 <= 1e-13 * n);
+    CHECK(d2 <= 1e-13 * n);
+  }
+}

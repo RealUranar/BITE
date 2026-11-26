@@ -46,6 +46,10 @@ void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const dou
 void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y,
           int nthreads = 0);
 
+/// B <- B U in place: B is m x n row-major, U n x n row-major upper triangular (only the upper triangle is
+/// read). Half the work of the general product.
+void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads = 0);
+
 /// Eigen-decomposition of a symmetric n x n matrix (row-major, both triangles valid on input).
 /// On return w[0..n) holds the eigenvalues in ascending order and A the orthonormal eigenvectors as
 /// COLUMNS: A[i*n + k] = component i of eigenvector k. Returns 0, or > 0 if the iteration failed.
@@ -65,6 +69,7 @@ void cholesky_solve(int n, int nrhs, const double* L, double* B);
 void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
           int ldb, double beta, double* C, int ldc);
 void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y);
+void trmm_right_upper(int m, int n, const double* U, double* B);
 /// Householder tridiagonalisation + implicit QL with Wilkinson shifts (EISPACK tred2/tql2 lineage).
 int eigh(int n, double* A, double* w);
 double cholesky_condition(int n, const double* L, double anorm1);

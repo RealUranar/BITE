@@ -8,6 +8,17 @@ In the source the same places carry a comment starting with `shortcut:`.
 Benchmark rules are in `HANDOVER.md` section 9: idle machine, same-sitting A/B, tests never compare wall time.
 Numbers in `REPORT.md` are from the first machine and are not comparable with runs on the second one.
 
+## Where the consumer spends gtoint time (SCF library profile, 2026-11-26, INDICATIVE: loaded machine, 8 threads, def2-SVP, n = 3)
+
+| Rank | Function | Share reported by the SCF session | Backlog entries |
+|---|---|---|---|
+| 1 | `build_jk` | 97–100 % of an integral-direct HF: alanine (13 atoms, 119 functions) 0.13 s per Fock build, sucrose (45 atoms) 8.9 s per build | K3; a stored-integral J/K for small molecules (STATUS request 7, X5 below); J through the J-engine and a LinK-type K screening are untried ideas for large molecules |
+| 2 | `ao_values` | about 40 % of the XC time (alanine about 1.2 s per XC pass before the vectorised version) | 1 |
+| 3 | `DensityFitter::b_tensor_packed` | 4 s for sucrose / def2-universal-jkfit, once per run (17 % of an RI-JK HF run there) | 4, 5, 6 |
+| - | ECP matrix | not measured yet | 11, 12 |
+
+Stored integrals through Engine quartets on the consumer side: sucrose needs 18.5 GB and was slower than direct in one probe, so a stored-integral J/K matters for small molecules only.
+
 ## Open
 
 | # | Code | What is unoptimised | Benchmarked | Likely next step | Added |
@@ -15,7 +26,7 @@ Numbers in `REPORT.md` are from the first machine and are not comparable with ru
 | 1 | `src/core/ao_grid.cpp` `ao_values` | First pass done 2026-11-26: point batches of `simd::width` with the vector `exp_neg`, same operations per element otherwise (max deviation from the scalar code 8.4e-16 relative). Remaining: cart->sph is still the generic sparse loop (40–44 % of the scalar code at derivative order 2; the new code was not profiled); no skip of negligible shells inside the routine (the caller passes shell lists from `ao_shell_radii`). Tried and reverted as neutral: skipping primitives whose exponential underflows in every lane; 4x4 register-transposed stores | INDICATIVE ONLY (busy machine, same binary, best of 3, `gtoint_bench --suite scf`): new/old 0.25 for values, 0.41 with gradients, 0.49 with second derivatives (±0.05 over four runs). Idle-machine A/B still to be run: `tools\run_bench.ps1 -BuildDir build\t-bench -Label scf-idle -Suite scf -Compare ''` | Dedicated cart->sph for low l or solid harmonics evaluated directly; profile the new code first | 2026-11-26 |
 | 2 | `src/core/ao_grid.cpp` `ao_shell_radii` | Bound is on the value only; derivative cutoffs need a tighter threshold chosen by the caller | Not needed (set-up cost) | Optional bound for first and second derivatives | 2026-11-26 |
 | 3 | `src/drivers/jk_direct.cpp` `nonsymmetric_k` | Antisymmetric parts are carried as `ndens` extra K densities: K contraction work and K buffers double, also when a density happens to be symmetric | No | Skip the antisymmetric pass per density when it is zero; measure the overhead against the default path in the `contracted` suite | 2026-11-26 |
-| 4 | `src/drivers/density_fit.cpp` `apply_inverse_root` | General `gemm` with the full `X` in fixed 64-row blocks; on the Cholesky path `X` is triangular, so a `trmm`/`trsm` would halve the work; the fallback `gemm` (no MKL) is a plain loop | Indicative only (busy machine, `scf` suite, benzene def2-SVP + jkfit): `b_tensor_packed` takes 3.5–3.9 times the bare `coulomb_3c_packed`, i.e. the transformation dominates | Triangular product on the Cholesky path; benchmark `b_tensor_packed` against the bare `coulomb_3c_packed` | 2026-11-26 |
+| 4 | `src/drivers/density_fit.cpp` `apply_inverse_root` | First pass done 2026-11-26: on the Cholesky path the transformation is a triangular product in place (`la::trmm_right_upper`, MKL `dtrmm` or an axpy fallback), half the multiply-adds and no block copy. NOT yet measured (same-sitting A/B of the commit before and after still to be run on an idle machine). The eigen path still uses the general `gemm` with the full `X` in fixed 64-row blocks; the fallback `gemm` (no MKL) is a plain loop. Before the change: | Indicative only (busy machine, `scf` suite, benzene def2-SVP + jkfit): `b_tensor_packed` takes 3.5–3.9 times the bare `coulomb_3c_packed`, i.e. the transformation dominates | Triangular product on the Cholesky path; benchmark `b_tensor_packed` against the bare `coulomb_3c_packed` | 2026-11-26 |
 | 5 | `src/drivers/density_fit.cpp` `Impl::root` | `L^-1` by scalar forward substitution, O(naux^3 / 3), single thread, extra naux^2 temporary | No | LAPACK `dtrtri` when MKL is available | 2026-11-26 |
 | 6 | `DensityFitter::b_tensor_packed` / `b_tensor_pairs` | Integrals are computed for the whole request, then transformed in a second pass over the output | No | Transform block-wise while the integral blocks are still in cache | 2026-11-26 |
 | 7 | `src/drivers/point_potential.cpp` `run` (`point_potential`, `contract_point_potential`) | Shell-pair data are rebuilt on every call (a COSX build calls it once per SCF iteration with the same basis) | No | Reusable pair-data object, or a cache keyed on the basis | 2026-11-26 |

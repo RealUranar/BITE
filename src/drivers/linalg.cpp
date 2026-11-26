@@ -327,6 +327,23 @@ double cholesky_condition(int n, const double* L, double anorm1) {
   return anorm1 * inverse_norm1_estimate(n, [&](double* x) { cholesky_solve(n, 1, L, x); });
 }
 
+void trmm_right_upper(int m, int n, const double* U, double* B) {
+  require_size(m);
+  require_size(n);
+  // row by row: out[Q] = sum_{P <= Q} b[P] U[P][Q], as axpys along the rows of U (contiguous)
+  std::vector<double> tmp(static_cast<size_t>(n));
+  for (int i = 0; i < m; ++i) {
+    double* b = B + at(i, 0, n);
+    std::copy(b, b + n, tmp.begin());
+    std::fill(b, b + n, 0.0);
+    for (int p = 0; p < n; ++p) {
+      const double a = tmp[static_cast<size_t>(p)];
+      const double* u = U + at(p, 0, n);
+      for (int q = p; q < n; ++q) b[q] += a * u[q];
+    }
+  }
+}
+
 }  // namespace fallback
 
 // =================================================================================================
@@ -399,6 +416,14 @@ void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const dou
               lda, B, ldb, beta, C, ldc);
 }
 
+void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads) {
+  require_size(m);
+  require_size(n);
+  if (m == 0 || n == 0) return;
+  MklThreads g(nthreads);
+  cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, m, n, 1.0, U, n, B, n);
+}
+
 void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y,
           int nthreads) {
   require_size(m);
@@ -437,6 +462,7 @@ void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, cons
           int) {
   fallback::gemv(trans, m, n, alpha, A, lda, x, beta, y);
 }
+void trmm_right_upper(int m, int n, const double* U, double* B, int) { fallback::trmm_right_upper(m, n, U, B); }
 int eigh(int n, double* A, double* w, int) { return fallback::eigh(n, A, w); }
 double cholesky_condition(int n, const double* L, double anorm1, int) {
   return fallback::cholesky_condition(n, L, anorm1);
