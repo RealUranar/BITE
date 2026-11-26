@@ -31,9 +31,9 @@
 // Coulomb <= 3e-15, overlap <= 2.2e-14 (decane); at threshold 1e-12 / 1e-9 the absolute error is
 // <= 5e-12 / 6e-9. Screening::off() is exact (every block computed).
 //
-// IMPLEMENTATION. Unique orbital shell pairs; per pair the surviving auxiliary shells are computed by
-// the batched (ab|P) list kernel (same kernel as coulomb_3c) and contracted immediately. No J-engine
-// (Hermite-density) contraction yet: the cost equals that of building the tensor, without its memory.
+// IMPLEMENTATION. Unique orbital shell pairs. Coulomb metric: J-engine, i.e. the density (or the
+// coefficients) is folded into the Hermite expansion of the pair and contracted with the Hermite integrals;
+// (ab|P) blocks are never formed. Overlap metric: batched <abP> blocks, contracted immediately.
 //
 // REPRODUCIBILITY. Work is split into chunks whose boundaries and summation order do not depend on the
 // number of threads; partial results are folded in chunk order: results are BIT-IDENTICAL for every

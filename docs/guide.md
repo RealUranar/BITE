@@ -327,7 +327,7 @@ upper bound of the absolute value of every element of the block is below the thr
 (`|(ab|cd)| <= Q_ab Q_cd`, `|(ab|P)| <= Q_ab Q_P`, `|(P|Q)| <= Q_P Q_Q`, valid for `1/r`, erf and erfc), and a
 Gaussian-envelope bound for the three-centre overlap. Hence `|screened - unscreened| < threshold` for every
 element (up to rounding of the bound), and blocks that *are* computed are bit-identical to the
-unscreened ones. One-electron drivers and the derivative drivers never screen (the one exception, `coulomb_3c_gradient`, is in section 8).
+unscreened ones. One-electron drivers never screen. The 3c/4c derivative drivers and `coulomb_3c_gradient` screen as well (section 8).
 
 **Density-contracted drivers** additionally skip blocks whose bound times the density block maximum
 (`gamma`, `build_jk`) or the coefficient maximum (`J`) is below the threshold: each skipped block changes an
@@ -409,9 +409,10 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   function-centre *and* charge-position parts (charge `k` goes to atom `qatom[k]`; empty `qatom`: atom `k`;
   `-1`: dropped, for fixed external charges).
 * Screening: `coulomb_3c_gradient` skips (pair, auxiliary shell) contributions whose Schwarz bound times the density and
-  coefficient maxima is below `opt.screening.threshold` (default 1e-14; `Screening::off()` for exact); the whole-tensor
-  derivative drivers, the engine and the other gradient helpers compute every block. Results are bit-identical for every
-  thread count.
+  coefficient maxima is below `opt.screening.threshold` (default 1e-14; `Screening::off()` for exact). The whole-tensor
+  drivers `coulomb_3c_deriv_*`, `overlap_3c_deriv_*` and `coulomb_4c_deriv` write a block as zeros if a rigorous bound of
+  every derivative element is below the threshold. The one-electron and `coulomb_2c` derivative drivers, the engine and
+  the other gradient helpers compute every block. Results are bit-identical for every thread count.
 
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
@@ -491,8 +492,8 @@ Doubles written (multiply by 8 for bytes); `n` orbital functions, `naux` auxilia
 
 Use `build_jk` instead of `coulomb_4c` beyond very small systems, and `contract_3c_*` / `DensityFitter` /
 `coulomb_matrix_ri` instead of dense `coulomb_3c`. The driver's own workspace (per thread) is small
-compared to these outputs. Size limits: C ABI counts are `int64_t` (`nbf`, `nout`) but shell counts, `ndens`
-and `nvec` are `int`; `Basis` itself uses `std::size_t`; max `l` 10 (derivatives 9). `(10,10|10,10)` four-centre blocks
+compared to these outputs. Size limits: C ABI counts, sizes and indices are `int64_t` (`nbf`, `nout`, shell counts,
+`ndens`, `nvec`); `Basis` itself uses `std::size_t`; max `l` 10 (derivatives 9). `(10,10|10,10)` four-centre blocks
 (L = 40, a 150 MB block) are not tested.
 
 ### 11.1 Memory held between calls

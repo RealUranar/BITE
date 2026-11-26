@@ -101,6 +101,15 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   shell contraction slowest, angular fastest. (ab|P) is [mu][nu][P].
 - Nuclear = −Σ q_C/|r−R_C|; omega: 0 → 1/r, >0 → erf, <0 → erfc (libcint sign).
 
+## Documentation added after `speed-4`
+- `REPORT.md` (findings), `HANDOVER.md` (start here), `docs/implementation.md` (every speed-up, screening and
+  special technique with formulas and verbatim code; check with `py -3.11 tools\report\check_excerpts.py <doc>`),
+  `docs/pitfalls.md` (usage mistakes; numeric claims confirmed by runs against a shared build).
+- Found while writing them, not fixed (design decisions): a zero-initialised `gtoint_exec_options` is accepted and
+  means screening off (`GTOINT_SCREEN_OFF = 0`), any positive threshold is accepted unchecked;
+  `GTOINT_BLAS=OPENBLAS|ACCELERATE` link the library but `src/drivers/linalg.cpp` uses only MKL or the built-in code.
+- Stale comments fixed (derivative screening in `gtoint.h`/`guide.md`, J-engine in `density_fitting.hpp`, others).
+
 ## Technical follow-ups (for the fix round)
 - One l=10 block per class agrees with the oracle (4e-13); the full (10,10|10,10) 4c block
   (L=40, 150 MB) was not run (oracle too slow).

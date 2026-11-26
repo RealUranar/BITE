@@ -14,8 +14,8 @@
 //      the smeared charge); quartets with est_kl < threshold * max est are skipped. An O(nX + nY)
 //      pre-test (extreme bounds and exponents) skips the per-quartet test when nothing can be removed.
 //   2. surviving (k, l) are batched (several outer primitives per batch when Y has few primitives):
-//      R_{tuv}(alpha_kl, P_Y - P_X) for all of them with md::hermite_r_batch (SIMD over the batch,
-//      bit-identical to the scalar recursion), then scaled per lane by the prefactor. Evaluating R at
+//      R_{tuv}(alpha_kl, P_Y - P_X) for all of them with md::hermite_r_batch[_scaled] (SIMD over the batch;
+//      scalar recursion for <= 3 lanes), then scaled per lane by the prefactor. Evaluating R at
 //      P_Y - P_X gives (-1)^{|h+h'|} R(P_X - P_Y), so the ket sign reduces to (-1)^{|h|} on the outer
 //      index h for either orientation (applied to the rows of W).
 //   3. per outer primitive k (early contraction of the inner pair in the Hermite basis):

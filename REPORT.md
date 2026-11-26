@@ -405,7 +405,7 @@ Source: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md), [docs/
 | Linux CMake presets (`linux-gcc-release`, `linux-clang-release`) | untested (WSL has CMake 3.22 and no clang); a WSL build was offered on 2026-11-26 and the project owner answered "Not now"; it would need newer CMake, Ninja and clang (downloads not yet approved) |
 | macOS (AppleClang, Accelerate, libomp) | untested |
 | ARM64 (and the NEON width-2 SIMD path) | every library source compiles with `clang-cl --target=aarch64-pc-windows-msvc -fsyntax-only`; nothing linked or run |
-| BLAS | `OPENBLAS` and `ACCELERATE` untested; `NONE` and `MKL` tested |
+| BLAS | `NONE` and `MKL` tested. `OPENBLAS` and `ACCELERATE` are untested and not yet used: the option links the library, but the linear algebra (`src/drivers/linalg.cpp`) calls only MKL or the built-in routines |
 | SIMD | widths 4, 2, 1 tested on x86 only |
 | Shared library | built and tested on Windows only (58 of 58 entries) |
 

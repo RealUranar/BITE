@@ -38,8 +38,8 @@
 //                                 routines, which therefore reproduce md::hermite_r exactly).
 //  * Large-T branch, T >= T_sw(mmax): F_0 = sqrt(pi/(4T)), upward recursion
 //    F_{m+1} = ((2m+1) F_m - e^-T)/(2T) with a double-double reciprocal (as the scalar code);
-//    e^-T from a vectorised exp (Cody-Waite + degree-13 polynomial, ~1 ulp, subnormal results
-//    included -- they decide the rounding of exact ties in the recursion).
+//    e^-T from a vectorised exp (Cody-Waite + degree-13 polynomial, ~1 ulp; for T > 700 the stand-in
+//    DBL_MIN or 0 as in the scalar code -- only its being non-zero decides exact ties in the recursion).
 //  * Lanes are processed 4 vectors at a time (independent dependency chains interleaved);
 //    a group whose lanes are all in one branch evaluates only that branch, a mixed group
 //    evaluates both and blends per lane.

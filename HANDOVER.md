@@ -86,6 +86,10 @@ What worked well in practice:
   thread count; keep it that way.
 - WSL Ubuntu 22.04 exists with g++ 11.4 and cmake 3.22 (too old for the presets), no Ninja, no
   clang.
+- `vctip.exe` (Visual Studio telemetry, started by the MSVC tools) can outlive a build by minutes.
+  `tools\build.ps1` therefore waits only for the cmake/ctest process itself, not for its
+  descendants (it used to hang; fixed 2026-11-26). If another script waits on a whole process
+  tree and hangs after a build, a leftover `vctip.exe` is the likely cause.
 - PowerShell tool quirk: `git commit` sometimes reports exit code 255 although the commit
   succeeded. Confirm with `git log --oneline -1`.
 
@@ -149,7 +153,8 @@ be deleted; ask Daniel first if disk space is not a problem he raised.
 | `bench/` | `gtoint_bench` and tracked results |
 | `examples/` | C++, C, density fitting, gradient, Python ctypes; Fortran sketch (never compiled) |
 | `data/basis` | Gaussian94 basis files from Basis Set Exchange |
-| `docs/` | `STATUS.md` (resume file, keep current), `guide.md`, `conventions.md`, `migrating_from_libcint.md`, `literature.md`, `verification.md`, `benchmarks.md`, `libcint_accuracy_notes.md` |
+| `docs/` | `STATUS.md` (resume file, keep current), `guide.md`, `conventions.md`, `migrating_from_libcint.md`, `literature.md`, `verification.md`, `benchmarks.md`, `libcint_accuracy_notes.md`, `implementation.md` (how every speed-up and screening works, with formulas and verbatim code), `pitfalls.md` (usage mistakes that give wrong numbers) |
+| `tools/report/` | `check_excerpts.py` (verifies that the code excerpts in `implementation.md` and `pitfalls.md` are still verbatim source; run it after changing code those documents quote, and update line numbers), page generator for the report artifact |
 
 Build options: `GTOINT_OPENMP` (OFF, SYSTEM, LLVM, IOMP), `GTOINT_BLAS` (NONE, MKL, ACCELERATE,
 OPENBLAS), `GTOINT_ARCH` (portable, x86-64-v3, native), `GTOINT_BUILD_SHARED`,
@@ -203,21 +208,27 @@ None of these has been requested. Do not start them without a request from Danie
    `cmake/LibcintRef.cmake`, which has never run). So far only a direct g++ 11 build of
    unit, properties and golden tests ran in WSL (30/30).
 2. **macOS, OpenBLAS, Accelerate, ARM64.** Never run. ARM64 passed a syntax-only compile; the
-   SIMD code was only executed on x86 at widths 4, 2 and 1.
-3. **Speed.** Derivative pair-data set-up for single-block `ip1` calls; `build_jk` 8-thread
+   SIMD code was only executed on x86 at widths 4, 2 and 1. `GTOINT_BLAS=OPENBLAS` and
+   `ACCELERATE` only link the library: `src/drivers/linalg.cpp` calls MKL or the built-in
+   routines, so the cblas/LAPACK calls still have to be wired for them.
+3. **C options struct.** A zero-initialised `gtoint_exec_options` is accepted and means screening
+   off (`GTOINT_SCREEN_OFF` is 0); any positive threshold is accepted unchecked. Documented in
+   `docs/pitfalls.md` (A1). A size or version field would catch it but changes the ABI; Daniel
+   has not been asked.
+4. **Speed.** Derivative pair-data set-up for single-block `ip1` calls; `build_jk` 8-thread
    efficiency (64–74 %, the loss is inside the chunk work, no simple fix was found); a batched
    three-centre overlap list entry like the one (ab|P) has.
-4. **Numerics.** The full (10,10|10,10) block was not compared (the oracle is too slow; one l = 10
+5. **Numerics.** The full (10,10|10,10) block was not compared (the oracle is too slow; one l = 10
    block per class agrees to 4e-13). erfc with ω² far above the exponents at high angular momentum
    loses digits in the McMurchie–Davidson contraction itself; documented in
    `docs/verification.md`, no fix attempted.
-5. **C++ API details left as they are:** `int natom` and atom indices versus `size_t`; Engine
+6. **C++ API details left as they are:** `int natom` and atom indices versus `size_t`; Engine
    `overlap(a,b,c)` versus driver `overlap_3c`; argument order of `fit_density`; `ShellPair` as
    `uint32_t`; no `[[nodiscard]]`. Change only if Daniel asks; each one breaks source
    compatibility.
-6. **Name.** `gtoint`, namespace `gtoint`, C prefix `gtoint_` are placeholders Daniel has not
+7. **Name.** `gtoint`, namespace `gtoint`, C prefix `gtoint_` are placeholders Daniel has not
    confirmed.
-7. **Fortran example** in `examples/fortran_overlap` was never compiled (no Fortran compiler on
+8. **Fortran example** in `examples/fortran_overlap` was never compiled (no Fortran compiler on
    the machine).
 
 For Daniel's information, no action in gtoint: libcint's `int3c1e_sph`, which NoSpherA2 uses,

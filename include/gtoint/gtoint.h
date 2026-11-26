@@ -260,8 +260,8 @@ GTOINT_API int gtoint_engine_coulomb_4c(gtoint_engine* e, const gtoint_basis* ba
  *   coulomb_3c_deriv_aux, overlap_3c_deriv_aux   [3][mu][nu][P]   d/d centre of P
  *   coulomb_4c_deriv                   [3][mu][nu][lam][sig]  3 n^4 (small systems only)
  * Same calling pattern as the energy drivers (trailing opts; omega in opts for the Coulomb classes).
- * Screening: only gtoint_coulomb_3c_gradient screens (Schwarz x density x coefficients, threshold of
- * opts); every other derivative driver and gradient helper computes every block exactly.
+ * Screening (threshold of opts): the 3c/4c derivative drivers skip blocks by a rigorous derivative bound;
+ * gtoint_coulomb_3c_gradient by bound x density x coefficients; all others compute every block.
  * Gradient helpers write [natom][3] (nout >= 3*natom): dE/dR_atom of
  *   overlap: sum W_mn S_mn; kinetic: sum D_mn T_mn; nuclear: sum D_mn V_mn (function centres AND charge
  *   positions; charge k belongs to atom charge_atom[k], -1 = dropped; charge_atom NULL: charge k -> atom k);

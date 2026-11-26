@@ -23,8 +23,8 @@
 // Screening::off() computes every unique quartet.
 //
 // REPRODUCIBILITY. Quartets are split into chunks independent of the thread count; every chunk
-// accumulates into its own buffer and the buffers are folded in chunk order (at most a few buffers per
-// thread are alive at a time): J and K are BIT-IDENTICAL for every thread count.
+// accumulates into its own buffer and the buffers are folded in chunk order (the number of buffers alive
+// at a time is capped by ExecOptions::buffer_bytes): J and K are BIT-IDENTICAL for every thread count.
 #pragma once
 
 #include <cstddef>

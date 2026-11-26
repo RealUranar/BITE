@@ -7,7 +7,7 @@
 // but organised across auxiliary shells instead of per shell:
 //   * auxiliary shells are grouped by angular momentum; a group is processed in chunks of nI shells.
 //   * lanes = (bra primitive pair k, auxiliary primitive s), lane = k*S + s (S = primitives of the
-//     chunk). R_{tuv}(alpha_lane, P_k - C_s) for all lanes with md::hermite_r_batch (SIMD across
+//     chunk). R_{tuv}(alpha_lane, P_k - C_s) for all lanes with md::hermite_r_batch[_scaled] (SIMD across
 //     lanes, Boys included), then scaled per lane by the prefactor (contraction weight folded in).
 //   * contracted auxiliary shells: lanes of one shell are summed (R is linear in the prefactor).
 //   * ket step, vectorised across the shells of the chunk:

@@ -99,6 +99,9 @@ single-use first-derivative (ff|g) K=1 (1.97). Details, history and caveats: [do
   `-DGTOINT_BUILD_SHARED=ON` build).
 - Accuracy notes vs libcint: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md); timings: [docs/benchmarks.md](docs/benchmarks.md);
   design literature: [docs/literature.md](docs/literature.md).
+- Before the first use: [docs/pitfalls.md](docs/pitfalls.md) (normalisation, ordering, signs, screening and other
+  mistakes that give wrong numbers without an error). How the library works inside, with formulas and code:
+  [docs/implementation.md](docs/implementation.md).
 
 ## Status and limitations
 - Developed and tested on Windows 11 only (see the platform table below for anything else); Linux/macOS presets are untested placeholders.
@@ -129,4 +132,4 @@ actually run; "untested" means no machine was available, not that it is known to
 | Linux, libcint reference tests | untested (not built outside Windows) |
 | macOS (AppleClang, `macos-clang-release`, Accelerate / optional libomp) | untested |
 | ARM64 (Windows `aarch64-pc-windows-msvc`, also the NEON width-2 path) | every library source compiles with `clang-cl --target=aarch64-pc-windows-msvc -fsyntax-only`; nothing linked or run |
-| `GTOINT_BLAS=OPENBLAS`, `GTOINT_BLAS=ACCELERATE` | untested |
+| `GTOINT_BLAS=OPENBLAS`, `GTOINT_BLAS=ACCELERATE` | untested; the library is linked, but the linear algebra (`src/drivers/linalg.cpp`) calls only MKL or the built-in routines |

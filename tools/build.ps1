@@ -47,14 +47,22 @@ $ctest = Join-Path (Split-Path $cmake) 'ctest.exe'
 
 function Invoke-Step([string]$Name, [string]$Exe, [string]$ArgString, [string]$Log) {
   $err = "$Log.err"
-  $p = Start-Process -FilePath $Exe -ArgumentList $ArgString -WorkingDirectory $Root -NoNewWindow -Wait -PassThru `
+  # Wait for the process itself only. Start-Process -Wait also waits for every descendant, and vctip.exe
+  # (Visual Studio telemetry, started by the MSVC tools) can outlive a build or test run by minutes.
+  $p = Start-Process -FilePath $Exe -ArgumentList $ArgString -WorkingDirectory $Root -NoNewWindow -PassThru `
         -RedirectStandardOutput $Log -RedirectStandardError $err
-  if (Test-Path $err) { Get-Content $err | Add-Content $Log; Remove-Item $err }
+  $null = $p.Handle   # keeps ExitCode available after the process has exited
+  $p.WaitForExit()
+  # A surviving vctip.exe may still hold the log files open: merging stderr into the log is best effort.
+  try {
+    if (Test-Path $err) { Get-Content $err | Add-Content $Log -ErrorAction Stop; Remove-Item $err -ErrorAction Stop }
+  } catch { }
   return $p.ExitCode
 }
 function Show-Errors([string]$Name, [string]$Log) {
   Write-Output "FAILED: $Name (see $Log)"
-  Select-String -Path $Log -Pattern '\berror\b|FAILED' | Select-Object -First 20 | ForEach-Object { Write-Output $_.Line.Trim() }
+  $files = @($Log, "$Log.err") | Where-Object { Test-Path $_ }
+  Select-String -Path $files -Pattern '\berror\b|FAILED' | Select-Object -First 20 | ForEach-Object { Write-Output $_.Line.Trim() }
 }
 
 # ---- configure ---------------------------------------------------------------
