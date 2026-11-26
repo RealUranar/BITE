@@ -25,15 +25,15 @@
 #include <utility>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/config.hpp"
+#include "bite/basis.hpp"
+#include "bite/config.hpp"
 #include "integrals/workspace.hpp"
 
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #include <omp.h>
 #endif
 
-namespace gtoint::drv {
+namespace bite::drv {
 
 struct ThreadState {
   int tid = 0;  ///< 0 .. team size - 1, unique within one parallel_tasks call
@@ -54,7 +54,7 @@ namespace detail {
 // in the OS when many threads do it at once -- in every driver call. A state is lent to one parallel_tasks
 // call at a time (a nested call on the same thread gets a fresh one); states holding more than kKeepDoubles
 // after a call are released. Every slot is registered process-wide so that release_thread_states() (from
-// gtoint::release_memory, any thread) can free the states of all threads; the busy flag is taken atomically
+// bite::release_memory, any thread) can free the states of all threads; the busy flag is taken atomically
 // by both sides, so a state is never freed while a driver uses it (a lease that finds its slot taken by a
 // concurrent release just uses a fresh state).
 inline constexpr std::size_t kKeepDoubles = std::size_t{1} << 23;  // 64 MiB per thread
@@ -230,7 +230,7 @@ inline double shell_cost(const ShellView& s) {
 
 /// Threads of the team for an ExecOptions::nthreads value (>= 1; 1 without OpenMP).
 inline int resolve_threads(int nthreads) {
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
   int nt = nthreads > 0 ? nthreads : omp_get_max_threads();
 #else
   (void)nthreads;
@@ -266,7 +266,7 @@ void parallel_tasks(std::size_t ntasks, int nthreads, F&& f) {
       failed.store(true);
     }
   };
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
   if (nt > 1) {
 #pragma omp parallel num_threads(nt)
     work();
@@ -356,4 +356,4 @@ std::vector<Task> plan_tasks(std::size_t nrows, int nthreads, Range&& range, Cos
   return tasks;
 }
 
-}  // namespace gtoint::drv
+}  // namespace bite::drv

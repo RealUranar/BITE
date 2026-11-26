@@ -1,7 +1,7 @@
-// Timing / checksum / sampling harness shared by the gtoint_bench suites.
+// Timing / checksum / sampling harness shared by the bite_bench suites.
 //
 // A "case" is a list of shell tuples plus two callables:
-//     gt(const Tup&, double* out)                          -> void   (gtoint kernel, spherical)
+//     gt(const Tup&, double* out)                          -> void   (bite kernel, spherical)
 //     lc(const Tup&, double* out, double* cache)           -> long   (libcint *_sph with optimizer;
 //                                                                     0 = block screened out;
 //                                                                     out == nullptr: cache size query)
@@ -19,14 +19,14 @@
 #include <unordered_set>
 #include <vector>
 
-namespace gtoint::bench {
+namespace bite::bench {
 
 inline double now_s() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 struct Tup {
-  int s[4];            ///< global shell indices (same numbering for gtoint views and libcint bas)
+  int s[4];            ///< global shell indices (same numbering for bite views and libcint bas)
   int n;               ///< number of integrals of the block (spherical)
   std::uint64_t key;   ///< shell-type key (l, nprim, ncontr per slot) for cache-size memoisation
 };
@@ -190,7 +190,7 @@ bool run_case(const Options& o, const std::string& suite, const std::string& nam
                     dsq <= o.tol * std::max(a.sq, b.sq) && std::fabs(a.abs - b.abs) <= o.tol * std::max(a.abs, b.abs);
     if (!ok) {
       std::fprintf(stdout,
-                   "CHECKSUM MISMATCH in case %s/%s: gtoint sum=%.12e abs=%.12e sq=%.12e | libcint sum=%.12e "
+                   "CHECKSUM MISMATCH in case %s/%s: bite sum=%.12e abs=%.12e sq=%.12e | libcint sum=%.12e "
                    "abs=%.12e sq=%.12e (tol %.1e) -> case aborted\n",
                    suite.c_str(), name.c_str(), a.sum, a.abs, a.sq, b.sum, b.abs, b.sq, o.tol);
       return false;
@@ -246,4 +246,4 @@ bool run_case(const Options& o, const std::string& suite, const std::string& nam
   return true;
 }
 
-}  // namespace gtoint::bench
+}  // namespace bite::bench

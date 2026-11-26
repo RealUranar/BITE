@@ -1,12 +1,12 @@
-# gtoint – findings and results
+# BITE – findings and results
 
-Final report on `gtoint` (working name). State: all plan steps finished; git tag `speed-4` plus documentation commits; local repository only. Work period: 2026-11-25 to 2026-11-26. Every fact and number comes from the project documents named at the end of each section.
+Final report on BITE (Basis-function Integral Engine; in code `bite`, called `gtoint` when this report was written). State: all plan steps finished; git tag `speed-4` plus documentation commits; local repository only. Work period: 2026-11-25 to 2026-11-26. Every fact and number comes from the project documents named at the end of each section.
 
 ## 1. Summary
 
-`gtoint` is a C++20 library for molecular integrals over generally contracted Cartesian or real-spherical Gaussians up to l = 10. It covers overlap, kinetic, nuclear attraction for arbitrary point charges, multipoles (order 0–4), two-, three- and four-centre Coulomb integrals, three-centre overlap, erf/erfc range separation, first derivatives of all classes, and density-fitting and J/K drivers. It has a C++ API and a C ABI (application binary interface). It was built and tested on Windows x64 only (clang-cl 22, AVX2).
+`bite` is a C++20 library for molecular integrals over generally contracted Cartesian or real-spherical Gaussians up to l = 10. It covers overlap, kinetic, nuclear attraction for arbitrary point charges, multipoles (order 0–4), two-, three- and four-centre Coulomb integrals, three-centre overlap, erf/erfc range separation, first derivatives of all classes, and density-fitting and J/K drivers. It has a C++ API and a C ABI (application binary interface). It was built and tested on Windows x64 only (clang-cl 22, AVX2).
 
-Against libcint 6.1.3 (with its optimiser `CINTOpt`, spherical, one thread, i9-13900) gtoint takes 0.13–0.89 of the libcint time for one-electron integrals, 0.83–0.87 for (P|Q), 0.43–0.62 for (ab|P), 0.62 for the three-centre overlap, and 0.43–0.56 for (ab|cd). The first prototype was 4–6 times slower than libcint, and 47 times slower for contracted water/cc-pVTZ four-centre integrals. In the thread-scaling suite gtoint is faster than a libcint OpenMP loop in every case except (P|Q) for decane at one thread (1.18; 0.71 at 8 threads). The density-contracted three-index drivers take 0.16–0.26 of the time of a libcint loop. gtoint is still slower for three-centre micro blocks with one primitive per shell, (dd|f) at 1.37 and (ff|g) at 1.03, and for their single-use first derivatives, 1.72 and 1.97.
+Against libcint 6.1.3 (with its optimiser `CINTOpt`, spherical, one thread, i9-13900) bite takes 0.13–0.89 of the libcint time for one-electron integrals, 0.83–0.87 for (P|Q), 0.43–0.62 for (ab|P), 0.62 for the three-centre overlap, and 0.43–0.56 for (ab|cd). The first prototype was 4–6 times slower than libcint, and 47 times slower for contracted water/cc-pVTZ four-centre integrals. In the thread-scaling suite bite is faster than a libcint OpenMP loop in every case except (P|Q) for decane at one thread (1.18; 0.71 at 8 threads). The density-contracted three-index drivers take 0.16–0.26 of the time of a libcint loop. bite is still slower for three-centre micro blocks with one primitive per shell, (dd|f) at 1.37 and (ff|g) at 1.03, and for their single-use first derivatives, 1.72 and 1.97.
 
 Accuracy was checked against libcint, against the prototype kernels as an oracle, against a 50-digit reference, and with property tests. In the final stress run the worst error against the best oracle was at most 6e-11 relative to a defined scale in every class and L band. libcint itself is less accurate in places: small elements of its Coulomb blocks are off by up to 47 % (its primitive cut-offs), and its `int3c1e` reaches 5e-4 relative error on some random (6,1,7) blocks. Eight defects were found and fixed. Not tested: any platform other than Windows x64, ARM64 (NEON) execution, OpenBLAS and Accelerate, and the full (10,10|10,10) four-centre block against an oracle. The library does not provide relativistic, ECP, F12/Yukawa or second-derivative integrals.
 
@@ -27,20 +27,20 @@ Source: [docs/STATUS.md](docs/STATUS.md), [docs/benchmarks.md](docs/benchmarks.m
 | Drivers | whole-tensor OpenMP drivers with Schwarz screening (default 1e-14, `Screening::off()` exact, optional Estimate mode); dense, packed and shell-pair-list 3c outputs; bit-identical for any thread count |
 | Density fitting, J/K | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter` (Coulomb or overlap metric, charge constraint, pseudo-inverse fallback), `coulomb_matrix_ri`, `build_jk` (integral-direct J+K), contracted RI-J gradient |
 | Shell-block API | `Engine`, `DerivEngine` |
-| Interfaces | C++ API (`gtoint/gtoint.hpp`); C ABI (`gtoint/gtoint.h`: one `gtoint_last_error`, checked lengths, size queries, int64 sizes, trailing nullable options struct) |
-| Packaging | static library by default, `GTOINT_BUILD_SHARED`, install and `find_package(gtoint)`, Fortran and ctypes sketches |
+| Interfaces | C++ API (`bite/bite.hpp`); C ABI (`bite/bite.h`: one `bite_last_error`, checked lengths, size queries, int64 sizes, trailing nullable options struct) |
+| Packaging | static library by default, `BITE_BUILD_SHARED`, install and `find_package(bite)`, Fortran and ctypes sketches |
 | Not provided | relativistic, spinor, spin-orbit, magnetic-field integrals; F12/Yukawa; ECPs; grid integrals; complex integrals; derivatives above first order |
 
 ### 2.2 Build options (`cmake/Options.cmake`)
 
 | Option | Values |
 |---|---|
-| `GTOINT_OPENMP` | OFF, SYSTEM (the compiler's own), LLVM, IOMP (Intel runtime) |
-| `GTOINT_BLAS` | NONE, MKL (static), ACCELERATE, OPENBLAS (density fitter only) |
-| `GTOINT_ARCH` | portable, x86-64-v3 (AVX2 + FMA, default on x86-64), native |
-| `GTOINT_BUILD_SHARED` | default OFF |
-| `GTOINT_BUILD_TESTS` / `GTOINT_BUILD_BENCH` | tests default ON, benchmark default OFF |
-| `GTOINT_WITH_LIBCINT_REF` | libcint is built for tests and benchmarks only; the library never calls it |
+| `BITE_OPENMP` | OFF, SYSTEM (the compiler's own), LLVM, IOMP (Intel runtime) |
+| `BITE_BLAS` | NONE, MKL (static), ACCELERATE, OPENBLAS (density fitter only) |
+| `BITE_ARCH` | portable, x86-64-v3 (AVX2 + FMA, default on x86-64), native |
+| `BITE_BUILD_SHARED` | default OFF |
+| `BITE_BUILD_TESTS` / `BITE_BUILD_BENCH` | tests default ON, benchmark default OFF |
+| `BITE_WITH_LIBCINT_REF` | libcint is built for tests and benchmarks only; the library never calls it |
 
 No `-ffast-math`; `-ffp-contract=off` everywhere.
 
@@ -51,8 +51,8 @@ No `-ffast-math`; `-ffp-contract=off` everywhere.
 | Test suite | 57 ctest entries (default build; also 57 with OpenMP off and BLAS none; 58 with the shared library). Kinds: unit, properties, ref (vs libcint), golden, install, stress |
 | Golden data | 38 sets (libcint values plus self-consistency); run without libcint |
 | Property tests | libcint-independent: invariance, symmetry, cross-class identities, bounds, edge cases |
-| `gtoint_stress` | seeded differential tester (section 4) |
-| `gtoint_bench` | benchmark harness vs libcint, run by `tools\run_bench.ps1` |
+| `bite_stress` | seeded differential tester (section 4) |
+| `bite_bench` | benchmark harness vs libcint, run by `tools\run_bench.ps1` |
 | `tools\build.ps1` | configure, build, test wrapper |
 | Examples | `cpp_overlap`, `c_api`, `df_fit`, `gradient`, `c_df` (run against the installed tree by `install.consumer`), `python_ctypes`, `fortran_overlap` (not compiled here) |
 | Documents | README, guide, conventions, libcint migration guide, literature, verification, benchmarks, libcint accuracy notes |
@@ -74,7 +74,7 @@ Source: [README.md](README.md), [docs/STATUS.md](docs/STATUS.md), [docs/guide.md
 
 The review has 64 references, each checked against a publisher, Crossref, arXiv or repository record in November 2026; unchecked ones were left out. Conclusions and what the project did:
 
-| Topic | Literature finding | Decision in gtoint | Reason given in the docs |
+| Topic | Literature finding | Decision in bite | Reason given in the docs |
 |---|---|---|---|
 | Base algorithm | The best scheme depends on contraction degree K and angular momentum L (PRISM). Contraction-level transfer wins for low L, high K; high L, low K is limited by per-integral cost and memory traffic. | McMurchie–Davidson (MD) for every class, contraction moved to shell-pair level | MD shares pair data, Boys seed, erf/erfc policy and derivative mechanism across classes; bra and ket meet only in the Hermite integrals R, so either side can be contracted first; code size stays manageable at l = 6 and 8 |
 | 4c integrals | A CPU study on AVX2 and NEON reaches up to 50 % of FP64 peak with batched MD. Rys needs 11–14 roots at the target L, and libcint warns of instability above 10 roots. | Batched SIMD MD with Hermite contraction on both pairs; Rys not the primary engine | as left; HGP (Head-Gordon–Pople) low-L kernels listed as optional, benchmark-gated |
@@ -104,8 +104,8 @@ Source: [docs/literature.md](docs/literature.md), [docs/STATUS.md](docs/STATUS.m
 | libcint reference tests (`ref.*`) | every class vs libcint 6.1.3 (NoSpherA2 fork) |
 | Property tests | symmetry, invariance, cross-class identities, Schwarz bounds, edge cases; no libcint |
 | Golden data | 38 stored sets, run without libcint |
-| `gtoint_stress` | seeded random, deliberately nasty shell tuples; each case computed by every route of the library and compared with the other routes and oracles; `stress.smoke` takes about 10 s |
-| Oracle 1 | generic MD kernels of `prototype-v0`, compiled as `gtoint::oracle` |
+| `bite_stress` | seeded random, deliberately nasty shell tuples; each case computed by every route of the library and compared with the other routes and oracles; `stress.smoke` takes about 10 s |
+| Oracle 1 | generic MD kernels of `prototype-v0`, compiled as `bite::oracle` |
 | Oracle 2 | independent three-centre overlap (`ovl3_ref.hpp`: centre differences, polynomial moments), since the prototype's cancels |
 | Oracle 3 | derivatives by the auxiliary-shell formula; four-point finite differences |
 | High-precision references | `hp_ref.py`: 50-digit Decimal MD reference (all energy classes, omega, derivatives); `erfc_boys_ref.py`: erfc Boys function, at least 40 digits, 1618 points, m <= 40, T in [0, 1e9] |
@@ -144,7 +144,7 @@ Further results:
 - One l = 10 block per class (`lmax`): 4e-13.
 - Direct erfc Boys function: at most 1.8e-14 relative to G_m over the 40-digit scan. The old 1/r minus erf was unbounded in relative terms (1e-266 computed for an exact 1e-300).
 - Driver routes (dense, packed, pair list, C ABI, threads) are bit-identical to each other and agree with `Engine` blocks to rounding. Screening errors stayed below the documented bounds.
-- Against libcint (l <= 3): one-electron integrals agree to 2e-11. libcint Coulomb blocks deviate by up to 47 % for small elements (its primitive cut-offs); `hp_ref.py` confirms gtoint (at most 1e-12).
+- Against libcint (l <= 3): one-electron integrals agree to 2e-11. libcint Coulomb blocks deviate by up to 47 % for small elements (its primitive cut-offs); `hp_ref.py` confirms bite (at most 1e-12).
 - Result of the final run: no unexplained failure. Flagged cases: libcint-4c (15 cases, libcint is off), two erfc cases in the delta-like regime (library and oracle equally off), one screened-gradient check whose tolerance ignored the screening threshold (check fixed).
 
 ### 4.3 Defects found and fixed
@@ -175,14 +175,14 @@ Source: [docs/verification.md](docs/verification.md), [README.md](README.md), [d
 
 ### 5.1 Machine and method
 - i9-13900 (8 P-cores with hyper-threading, 16 E-cores), idle; clang-cl 22.1.8, `win-clang-release` (RelWithDebInfo, `x86-64-v3`, `-ffp-contract=off`); libcint 6.1.3 with `CINTOpt`; Intel OpenMP. 8 threads run on P-cores, 32 on all cores.
-- Same shell tuples and order on both sides, both spherical. gtoint calls `gtoint::kernel::*` with one warm workspace; libcint calls `*_sph` with optimiser and preallocated cache. Each case is checked before timing (sums agree to 1e-8; 1e-5 for micro classes with an i shell). Times are minima over at least 5 interleaved repeats and at least 0.3 s per side.
+- Same shell tuples and order on both sides, both spherical. bite calls `bite::kernel::*` with one warm workspace; libcint calls `*_sph` with optimiser and preallocated cache. Each case is checked before timing (sums agree to 1e-8; 1e-5 for micro classes with an i shell). Times are minima over at least 5 interleaved repeats and at least 0.3 s per side.
 - Multi-thread drivers use screening 1e-14 and are compared with a PySCF-style libcint OpenMP loop (dynamic schedule, per-thread cache, `CINTOpt`, same symmetry and layout).
-- **Ratio = gtoint time / libcint time; below 1 means gtoint is faster.**
+- **Ratio = bite time / libcint time; below 1 means bite is faster.**
 - Each speed-4 file is one run. Single-thread suites are pinned to a P-core; multi-thread suites are unpinned.
 
 ### 5.2 Development history, single thread, per class
 
-| case | gtoint ms | libcint ms | prototype | speed-2 | speed-3 | speed-4 |
+| case | bite ms | libcint ms | prototype | speed-2 | speed-3 | speed-4 |
 |---|---:|---:|---:|---:|---:|---:|
 | 1e: benzene/def2-TZVP overlap | 0.643 | 0.943 | 2.47 | 0.68 | 0.69 | 0.68 |
 | 1e: kinetic | 0.797 | 1.87 | 1.93 | 0.43 | 0.43 | 0.43 |
@@ -199,11 +199,11 @@ Source: [docs/verification.md](docs/verification.md), [README.md](README.md), [d
 | 4c: water/cc-pVTZ (ab\|cd) | 26.0 | 60.1 | 47.35 | 0.63 | 0.44 | 0.43 |
 | 4c: benzene/def2-SVP (ab\|cd) | 373 | 669 | 6.41 | 0.75 | 0.55 | 0.56 |
 
-(gtoint ms and libcint ms are the speed-4 times; `-` = case not in that file.) Drivers of the changes: prototype to speed-2 was shell-pair data with primitive screening (removed the 47x penalty), solid-harmonic Hermite kets, early contraction, SIMD Boys/R, and Gauss–Hermite for 1e and ⟨abc⟩. Speed-2 to speed-3 was kernel pass 2 (batched (ab|P) list entry, low-L paths), taking (ab|P) from 0.76–0.94 to 0.45–0.68 and (ab|cd) from 0.63–0.75 to 0.44–0.55. Speed-3 to speed-4 changed the drivers (cost model, workspaces, J-engine); single-thread kernel ratios are essentially unchanged.
+(bite ms and libcint ms are the speed-4 times; `-` = case not in that file.) Drivers of the changes: prototype to speed-2 was shell-pair data with primitive screening (removed the 47x penalty), solid-harmonic Hermite kets, early contraction, SIMD Boys/R, and Gauss–Hermite for 1e and ⟨abc⟩. Speed-2 to speed-3 was kernel pass 2 (batched (ab|P) list entry, low-L paths), taking (ab|P) from 0.76–0.94 to 0.45–0.68 and (ab|cd) from 0.63–0.75 to 0.44–0.55. Speed-3 to speed-4 changed the drivers (cost model, workspaces, J-engine); single-thread kernel ratios are essentially unchanged.
 
 ### 5.3 Micro benchmarks (time per shell tuple; K = primitives per shell)
 
-| class | K | gtoint us | libcint us | prototype | speed-2 | speed-3 | speed-4 |
+| class | K | bite us | libcint us | prototype | speed-2 | speed-3 | speed-4 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | (ss\|ss) | 1 | 0.0212 | 0.0583 | 3.97 | 0.36 | 0.36 | 0.36 |
 | (pp\|pp) | 1 | 0.302 | 0.351 | 4.58 | 1.37 | 0.87 | 0.86 |
@@ -233,7 +233,7 @@ Differences of 0.01–0.03 between speed-3 and speed-4 here are within the noise
 ### 5.4 Thread scaling (suite `mt`)
 Wall time of the public tensor drivers; eff = t(1) / (N t(N)). Systems: benzene/def2-TZVP+jkfit dense (27.5 M integrals), decane/def2-SVP+jkfit packed, benzene/def2-SVP (ab|cd) dense, decane/jkfit (P|Q).
 
-| case | threads | gtoint s | libcint s | ratio | eff gtoint | eff libcint |
+| case | threads | bite s | libcint s | ratio | eff bite | eff libcint |
 |---|---:|---:|---:|---:|---:|---:|
 | (ab\|P) benzene TZVP dense | 1 | 0.0972 | 0.245 | 0.40 | 100% | 100% |
 | | 8 | 0.0148 | 0.0329 | 0.45 | 82% | 93% |
@@ -251,14 +251,14 @@ Wall time of the public tensor drivers; eff = t(1) / (N t(N)). Systems: benzene/
 | | 8 | 0.0432 | 0.0773 | 0.56 | 76% | 78% |
 | | 32 | 0.0223 | 0.0365 | 0.61 | 37% | 41% |
 
-- gtoint is faster at every thread count except (P|Q) at one thread (11.7 ms against 9.9 ms).
-- 8-thread efficiency: 60–82 % for gtoint, 39–93 % for libcint. Dense (ab|cd) is limited by the scatter into a large tensor (65–70 % for both). 32 threads give 1.5–2.5x the speed of 8 for gtoint. (P|Q) takes 0.9–12 ms, too short for stable scaling figures.
-- On this hybrid CPU the all-core clock is lower than the single-core clock. One measurement with 8 independent single-thread jobs gave about 78 % of single-thread speed per job. That is one indication, not a ceiling: dense (ab|P) was repeatedly measured at 82–84 % (gtoint) and 87–93 % (libcint loop).
+- bite is faster at every thread count except (P|Q) at one thread (11.7 ms against 9.9 ms).
+- 8-thread efficiency: 60–82 % for bite, 39–93 % for libcint. Dense (ab|cd) is limited by the scatter into a large tensor (65–70 % for both). 32 threads give 1.5–2.5x the speed of 8 for bite. (P|Q) takes 0.9–12 ms, too short for stable scaling figures.
+- On this hybrid CPU the all-core clock is lower than the single-core clock. One measurement with 8 independent single-thread jobs gave about 78 % of single-thread speed per job. That is one indication, not a ceiling: dense (ab|P) was repeatedly measured at 82–84 % (bite) and 87–93 % (libcint loop).
 
 ### 5.5 First derivatives (suite `deriv`)
-libcint ip = -d/dA; gtoint negates inside the timed loop. d/E = derivative time / energy time of the same library.
+libcint ip = -d/dA; bite negates inside the timed loop. d/E = derivative time / energy time of the same library.
 
-| case | gtoint ms | libcint ms | ratio | gtoint d/E | libcint d/E |
+| case | bite ms | libcint ms | ratio | bite d/E | libcint d/E |
 |---|---:|---:|---:|---:|---:|
 | benzene/def2-SVP int1e_ipovlp | 0.338 | 0.561 | 0.60 | 1.7 | 1.7 |
 | int1e_ipkin | 0.883 | 1.37 | 0.64 | 3.8 | 1.9 |
@@ -287,7 +287,7 @@ Micro classes (ratios; ip1/ip2 = derivative on orbital/auxiliary side; 3c ip1 us
 
 Derivative drivers, 8 threads (RI-J gradient compared with the energy `coulomb_3c` driver):
 
-| driver | gtoint ms | libcint ms | ratio | gtoint d/E | libcint d/E |
+| driver | bite ms | libcint ms | ratio | bite d/E | libcint d/E |
 |---|---:|---:|---:|---:|---:|
 | overlap_deriv | 0.0887 | 0.256 | 0.35 | 1.5 | 4.5 |
 | kinetic_deriv | 0.161 | 0.390 | 0.41 | 3.4 | 3.3 |
@@ -301,7 +301,7 @@ Derivative drivers, 8 threads (RI-J gradient compared with the energy `coulomb_3
 ### 5.6 Density-contracted drivers (suite `contracted`)
 `gamma` = `contract_3c_density`, `J(c)` = `contract_3c_coefficients`, RI fit = `DensityFitter::fit`, plus `build_jk`. "dense" = tensor driver then MKL contraction; "libcint" = OpenMP loop over `int3c2e_sph`/`int2e_sph` blocks contracted on the fly. Sizes: decane/def2-SVP nbf 250, naux 1146; benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
 
-| case | thr | gtoint s | dense s | libcint s | gt/dense | gt/libcint |
+| case | thr | bite s | dense s | libcint s | gt/dense | gt/libcint |
 |---|---:|---:|---:|---:|---:|---:|
 | gamma decane SVP+jkfit | 1 | 0.0995 | 0.204 | 0.641 | 0.49 | 0.16 |
 | | 8 | 0.0154 | 0.0375 | 0.0959 | 0.41 | 0.16 |
@@ -330,7 +330,7 @@ Derivative drivers, 8 threads (RI-J gradient compared with the energy `coulomb_3
 - J+K is faster than libcint at 1 and 8 threads (0.66–0.82) and on par at 32 (benzene 1.02, decane 0.85).
 - Not run: RI fit for benzene/def2-TZVP; J+K decane against dense (31 GB tensor).
 
-### 5.7 Where gtoint is still slower than libcint
+### 5.7 Where bite is still slower than libcint
 Every case with ratio above 1.0 in the speed-4 files:
 
 | case | ratio | note |
@@ -343,7 +343,7 @@ Every case with ratio above 1.0 in the speed-4 files:
 
 - The micro ip1 slowness is the single-use `ShellView` entry (pair-data set-up per call). ip2 is 0.69–0.74 and the drivers, which reuse pair data, are below 1. (ff|g) K=3 ip1 is 0.97.
 - Near 1 but not above: `int2c2e_ip1` 0.96; (pp|pp) K=1 derivatives 0.93 and 0.95.
-- gtoint's d/E is higher than libcint's for `ipkin` (3.8 vs 1.9), `ipnuc` (3.9 vs 2.2), `coulomb_3c_deriv_orb` (5.9 vs 4.0) and `coulomb_3c_deriv_aux` (5.0 vs 2.4); absolute times are still lower.
+- bite's d/E is higher than libcint's for `ipkin` (3.8 vs 1.9), `ipnuc` (3.9 vs 2.2), `coulomb_3c_deriv_orb` (5.9 vs 4.0) and `coulomb_3c_deriv_aux` (5.0 vs 2.4); absolute times are still lower.
 
 ### 5.8 Measurement caveats
 - Multi-thread suites are unpinned; single runs vary by 10–30 %. Ratios within about 0.1 of each other at 8 and 32 threads are not distinguishable.
@@ -355,11 +355,11 @@ Source: [docs/benchmarks.md](docs/benchmarks.md), [docs/STATUS.md](docs/STATUS.m
 
 ## 6. Finding about libcint
 
-gtoint's own tests suggested that libcint 6.1.3 (NoSpherA2 fork, `PYPZPX=ON`, `WITH_RANGE_COULOMB=ON`) is inaccurate for `int3c1e` and for high-l one-electron integrals. An independent check (2026-11-25) used a stand-alone C driver, with no gtoint code on the libcint side, against exact references (Fractions, 60-digit Decimal). Low L agrees to 2e-15, so the conventions are right. Four-centre integrals were not checked.
+bite's own tests suggested that libcint 6.1.3 (NoSpherA2 fork, `PYPZPX=ON`, `WITH_RANGE_COULOMB=ON`) is inaccurate for `int3c1e` and for high-l one-electron integrals. An independent check (2026-11-25) used a stand-alone C driver, with no bite code on the libcint side, against exact references (Fractions, 60-digit Decimal). Low L agrees to 2e-15, so the conventions are right. Four-centre integrals were not checked.
 
 **`int3c1e` accuracy degrades smoothly with L = la+lb+lc** (worst of four geometries, relative to the block maximum):
 
-| (la,lb,lc) | L | libcint | gtoint |
+| (la,lb,lc) | L | libcint | bite |
 |---|---:|---:|---:|
 | (2,2,2) | 6 | 2.3e-15 | 1.1e-15 |
 | (3,2,2) | 7 | 2.8e-14 | 6.8e-16 |
@@ -372,7 +372,7 @@ gtoint's own tests suggested that libcint 6.1.3 (NoSpherA2 fork, `PYPZPX=ON`, `W
 | (6,6,6) | 18 | 5.9e-09 | 3.3e-15 |
 
 - There is no cliff at L = 7. The error grows about 10x per unit L at generic geometry, and with exponent and distance spread. Non-negligible blocks lose 1e-12 (L = 8–10) to 1e-9 (L = 14–18) typically.
-- Random scan (exponents 0.08–60, centres in [-2,2]^3), worst relative errors: (4,4,4) 2.1e-9; (5,5,5) 3.8e-9; (6,6,6) 5.9e-8; (4,0,8) 5.2e-5; (0,0,12) 1.1e-5; (6,1,7) 5.1e-4 (250 samples: 5.3e-4; absolute 6e-7). gtoint on the same scan is at most 1e-13 relative, except (7,7,0) 2.6e-10 and (6,6,6) 7.9e-13 (not investigated).
+- Random scan (exponents 0.08–60, centres in [-2,2]^3), worst relative errors: (4,4,4) 2.1e-9; (5,5,5) 3.8e-9; (6,6,6) 5.9e-8; (4,0,8) 5.2e-5; (0,0,12) 1.1e-5; (6,1,7) 5.1e-4 (250 samples: 5.3e-4; absolute 6e-7). bite on the same scan is at most 1e-13 relative, except (7,7,0) 2.6e-10 and (6,6,6) 7.9e-13 (not investigated).
 - The O(1) relative errors claimed earlier are a different effect: all 58 such blocks have an exponent factor above 60 and a block maximum below 1e-25; libcint drops the primitive and returns 0. This is harmless in absolute terms but flagged by a test relative to the block maximum.
 - `env[PTR_EXPCUTOFF]` has no effect on `int3c1e` (identical results for 0 and 100).
 
@@ -390,7 +390,7 @@ gtoint's own tests suggested that libcint 6.1.3 (NoSpherA2 fork, `PYPZPX=ON`, `W
 
 **The adapter is not to blame:** a hand-written driver with default settings gives the same numbers, and two independent library builds are bit-identical.
 
-**Relevance for NoSpherA2.** NoSpherA2 uses libcint `int3c1e_sph`. The error of that call grows with angular momentum and reaches about 5e-4 relative on some (6,1,7) blocks in the random scan. The sources do not say how large the effect is for NoSpherA2's actual basis sets and structures, or whether any NoSpherA2 quantity is sensitive to it. In the ladder test the libcint error is 2.8e-14 or less up to L = 7. Whether a check on real inputs is needed is the project owner's decision. gtoint itself needs no change.
+**Relevance for NoSpherA2.** NoSpherA2 uses libcint `int3c1e_sph`. The error of that call grows with angular momentum and reaches about 5e-4 relative on some (6,1,7) blocks in the random scan. The sources do not say how large the effect is for NoSpherA2's actual basis sets and structures, or whether any NoSpherA2 quantity is sensitive to it. In the ladder test the libcint error is 2.8e-14 or less up to L = 7. Whether a check on real inputs is needed is the project owner's decision. bite itself needs no change.
 
 Source: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md), [docs/STATUS.md](docs/STATUS.md), [docs/verification.md](docs/verification.md).
 
@@ -419,7 +419,7 @@ Source: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md), [docs/
 - Limits: l <= 10 (derivatives l <= 9); first derivatives only; no relativistic, spinor, spin-orbit, magnetic-field, F12, Yukawa, ECP, grid or complex integrals.
 
 ### 7.3 API items left as they are
-Decide only if asked: `int natom` and atom indices vs `size_t`; Engine `overlap(a,b,c)` vs driver `overlap_3c`; `fit_density` argument order; `ShellPair` as `uint32_t`; no `[[nodiscard]]`. The licence is undecided (the owner's choice). Bundled basis sets are not installed. The name `gtoint` is a placeholder.
+Decide only if asked: `int natom` and atom indices vs `size_t`; Engine `overlap(a,b,c)` vs driver `overlap_3c`; `fit_density` argument order; `ShellPair` as `uint32_t`; no `[[nodiscard]]`. The licence is undecided (the owner's choice). Bundled basis sets are not installed. The name `bite` is a placeholder.
 
 ### 7.4 Open speed ideas (none started)
 - Derivative pair-data set-up for single-block ip1 calls (relevant to micro (dd|f) 1.72 and (ff|g) 1.97).
@@ -435,13 +435,13 @@ Source: [README.md](README.md), [docs/STATUS.md](docs/STATUS.md), [docs/verifica
 cmake -P cmake/Bootstrap.cmake                       # once: clang, MKL, Intel OpenMP, ninja in .mambaenv
 powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
 tools\build.ps1 -Preset win-clang-release -BuildDir build\t-x -Test -Filter <regex>    # subset of the tests
-tools\build.ps1 -Preset win-clang-release -CMakeArgs '-DGTOINT_OPENMP=OFF' -Test       # another configuration
+tools\build.ps1 -Preset win-clang-release -CMakeArgs '-DBITE_OPENMP=OFF' -Test       # another configuration
 tools\run_bench.ps1 -Label <name> -Suite all         # also -Suite mt|deriv|contracted, -Pin <cpu>, -Quick
 py -3.11 tools\compare_bench.py new.json old.json    # compare stored runs in bench\results\
-build\win-clang-release\gtoint_stress.exe --class coulomb_4c --seed 7 --count 5000 --maxl 6   # stress tool
-cmake --install build\win-clang-release --prefix D:\gtoint
+build\win-clang-release\bite_stress.exe --class coulomb_4c --seed 7 --count 5000 --maxl 6   # stress tool
+cmake --install build\win-clang-release --prefix D:\bite
 ```
 
-libcint is needed only for the reference tests and benchmarks (`GTOINT_WITH_LIBCINT_REF`, source tree `D:/NoSpherA2_work/libcint`). The libcint accuracy check is reproduced from `tools\libcint_check\` (see `docs/libcint_accuracy_notes.md`).
+libcint is needed only for the reference tests and benchmarks (`BITE_WITH_LIBCINT_REF`, source tree `D:/NoSpherA2_work/libcint`). The libcint accuracy check is reproduced from `tools\libcint_check\` (see `docs/libcint_accuracy_notes.md`).
 
 Source: [README.md](README.md), [docs/STATUS.md](docs/STATUS.md), [docs/benchmarks.md](docs/benchmarks.md), [docs/verification.md](docs/verification.md), [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md).

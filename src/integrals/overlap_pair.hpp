@@ -22,11 +22,11 @@
 
 #include <cstddef>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "integrals/workspace.hpp"
 #include "md/gauss_hermite.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 struct OverlapPairData {
   int la = 0, lb = 0;
@@ -65,7 +65,7 @@ inline const double* weights(int n) noexcept { return md::gh_weights + md::gh_of
 /// Nodes needed for an exact integral of a polynomial of degree `deg`.
 constexpr int nodes_for_degree(int deg) noexcept { return deg / 2 + 1; }
 
-/// Cartesian component powers of shell l (lexicographic order, gtoint/basis.hpp), l <= 10.
+/// Cartesian component powers of shell l (lexicographic order, bite/basis.hpp), l <= 10.
 struct CartPowers {
   int n;
   unsigned char i[66], j[66], k[66];
@@ -74,4 +74,4 @@ const CartPowers& cart_powers(int l) noexcept;
 
 }  // namespace gh
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

@@ -1,5 +1,5 @@
 // SIMD Boys function (math/boys_simd.hpp) against the 30-digit reference data and against the
-// scalar boys(). Also run in the width-1 / width-2 builds (GTOINT_SIMD_WIDTH).
+// scalar boys(). Also run in the width-1 / width-2 builds (BITE_SIMD_WIDTH).
 #include "doctest.h"
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 #include "math/boys.hpp"
 #include "math/boys_simd.hpp"
 
-using namespace gtoint::math;
+using namespace bite::math;
 
 namespace {
 
@@ -30,7 +30,7 @@ struct RefRow {
 };
 
 std::vector<RefRow> load_reference() {
-  const std::string path = std::string(GTOINT_SOURCE_DIR) + "/tests/unit/data/boys_ref.txt";
+  const std::string path = std::string(BITE_SOURCE_DIR) + "/tests/unit/data/boys_ref.txt";
   std::ifstream in(path);
   REQUIRE_MESSAGE(in.good(), "cannot open " << path);
   std::vector<RefRow> rows;

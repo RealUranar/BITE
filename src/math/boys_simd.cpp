@@ -4,7 +4,7 @@
 #include "math/boys.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint::math {
+namespace bite::math {
 
 namespace {
 
@@ -16,9 +16,9 @@ using simd::set1;
 // The branch kernels are kept out of line: one copy each instead of one per call site (smaller
 // code measured faster and more stable than forced inlining).
 #if defined(__clang__) || defined(__GNUC__)
-#define GTOINT_BOYS_NOINLINE __attribute__((noinline))
+#define BITE_BOYS_NOINLINE __attribute__((noinline))
 #else
-#define GTOINT_BOYS_NOINLINE
+#define BITE_BOYS_NOINLINE
 #endif
 
 constexpr int W = simd::width;
@@ -73,7 +73,7 @@ constexpr InvOdd kInvOdd{};
 // the rounding of exact ties in fma(2m+1, F_m, -e) (returning 0 would make ~1/16 of the steps
 // differ from the scalar boys()). So: DBL_MIN while std::exp(-x) > 0 (x <= 1075 ln2), else 0.
 // This keeps every operand normal (subnormal arithmetic costs ~100-cycle microcode assists).
-GTOINT_SIMD_INLINE vd exp_neg(vd x) noexcept {
+BITE_SIMD_INLINE vd exp_neg(vd x) noexcept {
   const vmask big = simd::gt(x, set1(700.0));
   const vmask zero = simd::gt(x, set1(745.13321910194110842));  // e^{-x} < 2^-1075 -> 0
   const vd xc = simd::min(x, set1(700.0));
@@ -104,7 +104,7 @@ GTOINT_SIMD_INLINE vd exp_neg(vd x) noexcept {
 struct GridPoint {
   vd p[kTerms];  // p[0] unused (= 1)
   const double* row[W];
-#ifdef GTOINT_BOYS_GATHER  // measurement option: AVX2 gather instead of load + transpose
+#ifdef BITE_BOYS_GATHER  // measurement option: AVX2 gather instead of load + transpose
   vi off;
   const double* base;
 #endif
@@ -112,7 +112,7 @@ struct GridPoint {
 
 // (Exactly the scalar operation sequence; an independent-powers variant with a shorter
 // dependency chain measured no faster once several vectors are interleaved.)
-GTOINT_SIMD_INLINE void grid_point(const Tab& tab, vd T, GridPoint& g) noexcept {
+BITE_SIMD_INLINE void grid_point(const Tab& tab, vd T, GridPoint& g) noexcept {
   const vd fi = simd::floor(T * set1(8.0) + set1(0.5));  // == (int)(T*8 + 0.5) of the scalar code
   const vd md = fi * set1(0.125) - T;                    // -d, exact
   g.p[1] = md;
@@ -125,7 +125,7 @@ GTOINT_SIMD_INLINE void grid_point(const Tab& tab, vd T, GridPoint& g) noexcept 
   g.p[8] = g.p[7] * md * set1(0.125);
   g.p[9] = g.p[8] * md * set1(1.0 / 9.0);
   const vi off = simd::to_int(fi * set1(static_cast<double>(tab.cols)));
-#ifdef GTOINT_BOYS_GATHER
+#ifdef BITE_BOYS_GATHER
   g.off = off;
   g.base = tab.d;
 #endif
@@ -134,8 +134,8 @@ GTOINT_SIMD_INLINE void grid_point(const Tab& tab, vd T, GridPoint& g) noexcept 
 
 // col[j] (lane l) = row_l[j] for j = s, s+1 (s + 1 < cols): two 16-byte loads per lane pair
 // + in-register transpose (measured faster than both the AVX2 gather and 4-column blocks).
-GTOINT_SIMD_INLINE void load_cols(const GridPoint& g, int s, vd* col) noexcept {
-#ifdef GTOINT_BOYS_GATHER
+BITE_SIMD_INLINE void load_cols(const GridPoint& g, int s, vd* col) noexcept {
+#ifdef BITE_BOYS_GATHER
   for (int c = 0; c < 2; ++c) col[s + c] = simd::gather(g.base + s + c, g.off);
 #else
   const double* ptr[W];
@@ -145,7 +145,7 @@ GTOINT_SIMD_INLINE void load_cols(const GridPoint& g, int s, vd* col) noexcept {
 }
 
 template <bool Fast>
-GTOINT_SIMD_INLINE vd taylor(const GridPoint& g, const vd* c) noexcept {
+BITE_SIMD_INLINE vd taylor(const GridPoint& g, const vd* c) noexcept {
   if constexpr (Fast) {  // two independent partial sums (shorter dependency chain)
     vd a = g.p[9] * c[9];
     a = simd::fmadd(g.p[8], c[8], a);
@@ -176,7 +176,7 @@ GTOINT_SIMD_INLINE vd taylor(const GridPoint& g, const vd* c) noexcept {
 // Taylor at every order in the scalar operation sequence (exact mode; fast mode for mmax < 6).
 // Blend: keep the value already stored in the lanes where keep[j] is set.
 template <int NV, bool Blend>
-GTOINT_BOYS_NOINLINE void grid_taylor(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
+BITE_BOYS_NOINLINE void grid_taylor(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
                                       const vmask* keep) noexcept {
   auto put = [&](int m, int j, vd v) noexcept {
     double* p = F + static_cast<std::size_t>(m) * ldf + j * W;
@@ -196,7 +196,7 @@ GTOINT_BOYS_NOINLINE void grid_taylor(const Tab& tab, int mmax, const vd* T, dou
 // Fast mode, mmax >= kFastMinM: Taylor at the anchors mmax and the multiples of kAnchorStep
 // below it, downward recursion in between.
 template <int NV, bool Blend>
-GTOINT_BOYS_NOINLINE void grid_anchors(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
+BITE_BOYS_NOINLINE void grid_anchors(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
                                        const vmask* keep) noexcept {
   auto put = [&](int m, int j, vd v) noexcept {
     double* p = F + static_cast<std::size_t>(m) * ldf + j * W;
@@ -232,7 +232,7 @@ GTOINT_BOYS_NOINLINE void grid_anchors(const Tab& tab, int mmax, const vd* T, do
 }
 
 template <bool Fast, int NV, bool Blend = false>
-GTOINT_SIMD_INLINE void grid_vec(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
+BITE_SIMD_INLINE void grid_vec(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
                                  const vmask* keep = nullptr) noexcept {
   if (Fast && mmax >= kFastMinM)
     grid_anchors<NV, Blend>(tab, mmax, T, F, ldf, keep);
@@ -245,7 +245,7 @@ GTOINT_SIMD_INLINE void grid_vec(const Tab& tab, int mmax, const vd* T, double* 
 // divider is the bottleneck of this branch for small mmax); rhi is unchanged (0.5*(1/T) is
 // exactly 0.5/T), F_0 and the tiny correction rlo may differ by an ulp.
 template <bool Fast, bool Blend, int NV>
-GTOINT_BOYS_NOINLINE void asym_vec(int mmax, const vd* T, double* F, std::size_t ldf, const vmask* keep) noexcept {
+BITE_BOYS_NOINLINE void asym_vec(int mmax, const vd* T, double* F, std::size_t ldf, const vmask* keep) noexcept {
   auto put = [&](int m, int j, vd v) noexcept {
     double* p = F + static_cast<std::size_t>(m) * ldf + j * W;
     if constexpr (Blend) v = simd::select(keep[j], simd::load(p), v);
@@ -283,7 +283,7 @@ GTOINT_BOYS_NOINLINE void asym_vec(int mmax, const vd* T, double* F, std::size_t
 }
 
 template <bool Fast, int NV>
-GTOINT_SIMD_INLINE void boys_group(const Tab& tab, int mmax, double tsw, const vd* T, double* F,
+BITE_SIMD_INLINE void boys_group(const Tab& tab, int mmax, double tsw, const vd* T, double* F,
                                    std::size_t ldf) noexcept {
   vmask g[NV];
   bool all_grid = true, any_grid = false;
@@ -354,4 +354,4 @@ void boys_batch_simd_exact(int mmax, const double* T, std::size_t n, double* F, 
   run<false>(mmax, T, n, F, ldf);
 }
 
-}  // namespace gtoint::math
+}  // namespace bite::math

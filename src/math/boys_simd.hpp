@@ -56,7 +56,7 @@
 
 #include <cstddef>
 
-namespace gtoint::math {
+namespace bite::math {
 
 /// Row stride of the 4-argument form: n rounded up to a multiple of 8.
 constexpr std::size_t boys_simd_padded(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}; }
@@ -74,4 +74,4 @@ void boys_batch_simd(int mmax, const double* T, std::size_t n, double* F, std::s
 /// a rounding in the upward recursion (not observed in the tests; the effect is <= 1 ulp).
 void boys_batch_simd_exact(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept;
 
-}  // namespace gtoint::math
+}  // namespace bite::math

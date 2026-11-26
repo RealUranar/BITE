@@ -13,7 +13,7 @@
 #pragma once
 #include <cstddef>
 
-namespace gtoint::math {
+namespace bite::math {
 
 inline constexpr int cart2sph_max_l = 10;
 
@@ -46,4 +46,4 @@ constexpr std::size_t cart2sph_block_scratch_size(int la, int lb) noexcept {
 }
 void cart2sph_block(int la, int lb, const double* in, double* out, double* scratch) noexcept;
 
-}  // namespace gtoint::math
+}  // namespace bite::math

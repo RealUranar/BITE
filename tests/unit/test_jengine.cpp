@@ -20,8 +20,8 @@
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

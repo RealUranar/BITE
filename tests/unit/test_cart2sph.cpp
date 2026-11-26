@@ -8,7 +8,7 @@
 #include <tuple>
 #include <vector>
 
-using namespace gtoint::math;
+using namespace bite::math;
 
 namespace {
 

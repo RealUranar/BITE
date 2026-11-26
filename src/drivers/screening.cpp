@@ -7,7 +7,7 @@
 
 #include "integrals/kernels.hpp"
 
-namespace gtoint::drv {
+namespace bite::drv {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
@@ -128,4 +128,4 @@ double estimate_3c(const PairEnvelope& ab, double qab, const Envelope& p, double
   return std::min(schwarz, est);
 }
 
-}  // namespace gtoint::drv
+}  // namespace bite::drv

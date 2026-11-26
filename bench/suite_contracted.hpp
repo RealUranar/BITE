@@ -1,13 +1,13 @@
 // suite "contracted" (included by bench/main.cpp inside its anonymous namespace, after suite "mt"):
-// the density-contracted drivers (gtoint/density_fitting.hpp, gtoint/fock.hpp) vs
-//   (i)  "dense": the gtoint tensor driver (packed 3c / dense 4c, default screening) followed by BLAS
+// the density-contracted drivers (bite/density_fitting.hpp, bite/fock.hpp) vs
+//   (i)  "dense": the bite tensor driver (packed 3c / dense 4c, default screening) followed by BLAS
 //        contraction (la::gemv / loops, MKL threads = nt);
 //   (ii) "libcint": an OpenMP loop over libcint int3c2e_sph / int2e_sph blocks (CINTOpt, per-thread cache),
 //        contracting every block on the fly (3c: no tensor; 4c: unique quartets, 8-fold symmetry, the same
 //        Schwarz + density-weighted screening as build_jk, per-thread J/K accumulators).
 // Wall time, best of 3, at 1 / 8 / 32 threads; every alternative is cross-checked element-wise against the
-// gtoint result before timing (|a - g| <= tol_abs + 1e-8 |g|).
-// (Headers: <functional> and the gtoint / test headers are included at the top of main.cpp.)
+// bite result before timing (|a - g| <= tol_abs + 1e-8 |g|).
+// (Headers: <functional> and the bite / test headers are included at the top of main.cpp.)
 
 struct CtrAlt {
   std::string name;
@@ -70,7 +70,7 @@ void ctr_case(Ctx& c, std::vector<CtrRow>& rows, const std::string& name, std::s
       res.ratio = tg / tl;
       c.results.push_back(std::move(res));
     }
-    std::printf("[ctr  ] %-40s %2d thr  gtoint %9.4f s", name.c_str(), nt, tg);
+    std::printf("[ctr  ] %-40s %2d thr  bite %9.4f s", name.c_str(), nt, tg);
     for (const auto& [an, t] : row.alt) std::printf("  %s %9.4f s", an.c_str(), t);
     std::printf("\n");
     std::fflush(stdout);
@@ -107,11 +107,11 @@ void lc_contract_3c(LcCtx& lc, const Basis& orb, const Basis& aux, const double*
     for (int j = 0; j <= i; ++j) pr.push_back({i, j});
   if (D) std::fill(out, out + m, 0.0);
   std::vector<std::vector<double>> part(static_cast<std::size_t>(std::max(nt, 1)));
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
     const int tid = omp_get_thread_num();
 #else
     const int tid = 0;
@@ -119,7 +119,7 @@ void lc_contract_3c(LcCtx& lc, const Basis& orb, const Basis& aux, const double*
     std::vector<double>& g = part[static_cast<std::size_t>(tid)];
     if (D) g.assign(m, 0.0);
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(maxblk), acc;
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < npair; ++ij) {
@@ -184,11 +184,11 @@ void lc_direct_jk(LcCtx& lc, const Basis& orb, const std::vector<double>& D, con
     }
   const double tau = 1e-14;
   std::vector<std::vector<double>> part(static_cast<std::size_t>(std::max(nt, 1)));
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
     const int tid = omp_get_thread_num();
 #else
     const int tid = 0;
@@ -198,7 +198,7 @@ void lc_direct_jk(LcCtx& lc, const Basis& orb, const std::vector<double>& D, con
     double* Ja = acc.data();
     double* Ka = acc.data() + n2;
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(mf * mf * mf * mf);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < npair; ++ij) {
@@ -294,10 +294,10 @@ void suite_contracted(Ctx& c) {
     std::vector<double> T;  // packed tensor of the dense alternative (allocated once, touched outside timing)
     auto dense_tensor = [&](int nt) {
       if (T.empty()) T.assign(np * m, 0.0);
-      gtoint::coulomb_3c_packed(o, x, T.data(), opt_nt(nt));
+      bite::coulomb_3c_packed(o, x, T.data(), opt_nt(nt));
     };
     ctr_case(c, rows, std::string("gamma ") + s.label, m,
-             [&](int nt, double* out) { gtoint::contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), out, opt_nt(nt)); },
+             [&](int nt, double* out) { bite::contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), out, opt_nt(nt)); },
              {{"dense", [&](int nt, double* out) {
                  dense_tensor(nt);
                  la::gemv(true, static_cast<int>(np), static_cast<int>(m), 1.0, T.data(), static_cast<int>(m), Dp.data(), 0.0,
@@ -307,7 +307,7 @@ void suite_contracted(Ctx& c) {
     // coefficients: the Coulomb fit of D (realistic magnitude)
     const std::vector<double> cfit = DensityFitter(x).fit(o, D);
     ctr_case(c, rows, std::string("J(c) ") + s.label, n * n,
-             [&](int nt, double* out) { gtoint::contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, cfit.data(), out, opt_nt(nt)); },
+             [&](int nt, double* out) { bite::contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, cfit.data(), out, opt_nt(nt)); },
              {{"dense", [&](int nt, double* out) {
                  dense_tensor(nt);
                  std::vector<double> jp(np);
@@ -333,7 +333,7 @@ void suite_contracted(Ctx& c) {
                },
                {{"dense", [&](int nt, double* out) {
                    std::vector<double> M(m * m);
-                   gtoint::coulomb_2c(x, M.data(), opt_nt(nt));
+                   bite::coulomb_2c(x, M.data(), opt_nt(nt));
                    dense_tensor(nt);
                    la::gemv(true, static_cast<int>(np), static_cast<int>(m), 1.0, T.data(), static_cast<int>(m), Dp.data(), 0.0,
                             out, nt);
@@ -365,11 +365,11 @@ void suite_contracted(Ctx& c) {
     if (gb < 4.0)
       alts.push_back({"dense", [&](int nt, double* out) {
                         if (eri.empty()) eri.assign(n2 * n2, 0.0);
-                        gtoint::coulomb_4c(o, eri.data(), opt_nt(nt));
+                        bite::coulomb_4c(o, eri.data(), opt_nt(nt));
                         la::gemv(false, static_cast<int>(n2), static_cast<int>(n2), 1.0, eri.data(), static_cast<int>(n2),
                                  D.data(), 0.0, out, nt);  // J
                         double* K = out + n2;
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel for schedule(dynamic) num_threads(nt)
 #endif
                         for (long a = 0; a < static_cast<long>(n); ++a) {  // K[a][b] = sum_cd (ac|bd) D_cd
@@ -383,9 +383,9 @@ void suite_contracted(Ctx& c) {
                       }, 1e-10});
     alts.push_back({"libcint", [&](int nt, double* out) { lc_direct_jk(lc, o, D, Q, out, nt); }, 1e-10});
     ctr_case(c, rows, std::string("J+K ") + s.label, 2 * n2,
-             [&](int nt, double* out) { gtoint::build_jk(o, 1, D.data(), out, out + n2, opt_nt(nt)); }, alts);
+             [&](int nt, double* out) { bite::build_jk(o, 1, D.data(), out, out + n2, opt_nt(nt)); }, alts);
   }
-  std::printf("\n[ctr  ] %-40s %4s %10s %s\n", "case", "thr", "gtoint s", "alternatives (s, ratio gtoint/alt)");
+  std::printf("\n[ctr  ] %-40s %4s %10s %s\n", "case", "thr", "bite s", "alternatives (s, ratio bite/alt)");
   for (const CtrRow& r : rows) {
     std::printf("[ctr  ] %-40s %4d %10.4f", r.name.c_str(), r.nt, r.gt);
     for (const auto& [an, t] : r.alt) std::printf("  %s %.4f (%.2f)", an.c_str(), t, r.gt / t);

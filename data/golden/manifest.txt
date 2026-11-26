@@ -1,13 +1,13 @@
-# gtoint golden-data manifest (written by gtoint_refgen; do not edit by hand)
+# bite golden-data manifest (written by bite_refgen; do not edit by hand)
 # Arrays are NumPy .npy v1 files next to this file (float64 values, int64 indices).
 # storage : full = complete tensor; sampled = elements `index` (flat, row-major) of the tensor of `shape`;
 #           blocks = random-shell blocks; index = (block, flat element inside the block) pairs, at most samples_per_block per block.
-# source  : libcint (independent reference, strict tolerance) | gtoint-self (regression values of the
+# source  : libcint (independent reference, strict tolerance) | bite-self (regression values of the
 #           validated prototype: self-consistency, NOT independent; checked against libcint only loosely at
 #           generation time).
 # tol     : elementwise  |d| <= tol_abs + tol_rel*|ref|;  blockmax  |d| <= tol_abs + tol_rel*scale,
 #           scale = max|block| of the shell block holding the element (file `scale`).
-# units   : bohr (atoms, origin), exponents bohr^-2.  Operators: see include/gtoint/engine.hpp;
+# units   : bohr (atoms, origin), exponents bohr^-2.  Operators: see include/bite/engine.hpp;
 #           dipole = <a|(r-O)|b> [x y z], second_moment = <a|(r-O)(r-O)|b> [xx xy xz yy yz zz],
 #           nuclear = -sum_C Z_C <a|1/|r-R_C||b>, omega>0 erf, omega<0 erfc range separation.
 format = 1
@@ -583,7 +583,7 @@ origin = 0 0 0
 charges = -
 shape = 322 322
 storage = sampled
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -606,7 +606,7 @@ origin = 0 0 0
 charges = -
 shape = 322 322
 storage = sampled
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -629,7 +629,7 @@ origin = 0 0 0
 charges = nuclei
 shape = 322 322
 storage = sampled
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -652,7 +652,7 @@ origin = 0 0 0
 charges = -
 shape = 322 322 563
 storage = sampled
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -675,7 +675,7 @@ origin = 0 0 0
 charges = -
 shape = 322 322 322 322
 storage = sampled
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -699,7 +699,7 @@ origin = 0 0 0
 charges = -
 shape = 
 storage = blocks
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -725,7 +725,7 @@ origin = 0 0 0
 charges = -
 shape = 
 storage = blocks
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -751,7 +751,7 @@ origin = 0 0 0
 charges = -
 shape = 
 storage = blocks
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -777,7 +777,7 @@ origin = 0 0 0
 charges = -
 shape = 
 storage = blocks
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -803,7 +803,7 @@ origin = 0 0 0
 charges = -
 shape = 
 storage = blocks
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12
@@ -829,7 +829,7 @@ origin = 0 0 0
 charges = -
 shape = 
 storage = blocks
-source = gtoint-self
+source = bite-self
 tol_mode = blockmax
 tol_abs = 1e-13
 tol_rel = 9.9999999999999994e-12

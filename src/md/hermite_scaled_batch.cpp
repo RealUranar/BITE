@@ -9,7 +9,7 @@
 #include "math/boys_simd.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 
 namespace {
 
@@ -27,7 +27,7 @@ inline std::size_t sz(int v) noexcept { return static_cast<std::size_t>(v); }
 // One level N >= 1 of a recursion stage (see md/hermite_batch.cpp): out(h, j, value) for all
 // entries of level N; src holds the previous stage (levels <= N-1) as [h][CH lanes], CH = NV*W.
 template <int NV, class Out>
-GTOINT_SIMD_INLINE void level(int N, const double* src, const vd* X, const vd* Y, const vd* Z, Out& out) noexcept {
+BITE_SIMD_INLINE void level(int N, const double* src, const vd* X, const vd* Y, const vd* Z, Out& out) noexcept {
   constexpr int CH = NV * W;
   const double* A = src + sz(nherm(N - 2)) * CH;  // level N-1
   const double* B = src + sz(nherm(N - 3)) * CH;  // level N-2 (used only for N >= 2)
@@ -64,13 +64,13 @@ GTOINT_SIMD_INLINE void level(int N, const double* src, const vd* X, const vd* Y
 
 // Compile-time variant of level() (all loop bounds constant: fully unrolled straight-line code).
 template <int NV, int N, class Out>
-GTOINT_SIMD_INLINE void level_t(const double* src, const vd* X, const vd* Y, const vd* Z, Out& out) noexcept {
+BITE_SIMD_INLINE void level_t(const double* src, const vd* X, const vd* Y, const vd* Z, Out& out) noexcept {
   level<NV>(N, src, X, Y, Z, out);
 }
 
 // Full stage recursion of one block for a compile-time L.
 template <int NV, int L, class Sink>
-GTOINT_SIMD_INLINE void propagate_t(const double* seeds, const vd* X, const vd* Y, const vd* Z, double* buf0,
+BITE_SIMD_INLINE void propagate_t(const double* seeds, const vd* X, const vd* Y, const vd* Z, double* buf0,
                                     double* buf1, Sink& sink) noexcept {
   static constexpr int CH = NV * W;
   [&]<int... M>(std::integer_sequence<int, M...>) {
@@ -187,4 +187,4 @@ void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const dou
   run_blocks<-1>(L, nw, a);
 }
 
-}  // namespace gtoint::md
+}  // namespace bite::md

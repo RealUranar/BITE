@@ -7,7 +7,7 @@
 #include "math/boys.hpp"
 #include "math/boys_erfc.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 namespace {
 
 static_assert(box_max_L <= math::boys_max_m);
@@ -207,4 +207,4 @@ void hermite_seeds_scaled_erfc_batch(int L, std::size_t n, const double* alpha, 
   }
 }
 
-}  // namespace gtoint::md
+}  // namespace bite::md

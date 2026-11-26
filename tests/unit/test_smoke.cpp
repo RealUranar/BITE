@@ -1,12 +1,12 @@
 #include "doctest.h"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.hpp"
 
 #include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
 
-#if GTOINT_HAVE_MKL
+#if BITE_HAVE_MKL
 #include <mkl_cblas.h>
 #endif
 
@@ -18,15 +18,15 @@
 #endif
 
 TEST_CASE("version string is non-empty") {
-  CHECK(std::strlen(gtoint::version_string()) > 0);
-  const auto v = gtoint::version();
+  CHECK(std::strlen(bite::version_string()) > 0);
+  const auto v = bite::version();
   CHECK(v.major >= 0);
-  CHECK(std::string(gtoint::version_string()) ==
+  CHECK(std::string(bite::version_string()) ==
         std::to_string(v.major) + "." + std::to_string(v.minor) + "." + std::to_string(v.patch));
-  MESSAGE("build: " << std::string(gtoint::build_info()));
+  MESSAGE("build: " << std::string(bite::build_info()));
 }
 
-#if GTOINT_HAVE_MKL
+#if BITE_HAVE_MKL
 TEST_CASE("MKL cblas_ddot") {
   const double x[4] = {1, 2, 3, 4};
   const double y[4] = {5, 6, 7, 8};
@@ -34,7 +34,7 @@ TEST_CASE("MKL cblas_ddot") {
 }
 #endif
 
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 TEST_CASE("OpenMP parallel region sees more than one thread") {
   if (std::thread::hardware_concurrency() < 2) {
     MESSAGE("single hardware thread, skipping");
@@ -72,9 +72,9 @@ TEST_CASE("exactly one OpenMP runtime module is loaded") {
   for (auto& f : found) list += f + " ";
   INFO("OpenMP runtime modules: " << list);
   CHECK(found.size() <= 1);
-  if (GTOINT_HAVE_OPENMP) CHECK(found.size() == 1);
-#if GTOINT_HAVE_OPENMP
-  if (std::string(GTOINT_OPENMP_KIND) == "IOMP") {
+  if (BITE_HAVE_OPENMP) CHECK(found.size() == 1);
+#if BITE_HAVE_OPENMP
+  if (std::string(BITE_OPENMP_KIND) == "IOMP") {
     REQUIRE(found.size() == 1);
     CHECK(found[0] == "libiomp5md.dll");
   }

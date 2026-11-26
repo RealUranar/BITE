@@ -1,5 +1,5 @@
 // ORACLE (tests/stress only): verbatim copy of prototype-v0:src/integrals/overlap_3c.cpp (git tag prototype-v0),
-// namespace gtoint::kernel renamed to gtoint::oracle. Independent generic McMurchie-Davidson reference.
+// namespace bite::kernel renamed to bite::oracle. Independent generic McMurchie-Davidson reference.
 // Three-centre overlap  int a(r) b(r) c(r) dr  (McMurchie-Davidson formulation).
 //
 // Derivation (1-D; the 3-D integral is the product of x, y, z factors):
@@ -25,7 +25,7 @@
 #include "oracle/kernels.hpp"
 #include "md/hermite.hpp"
 
-namespace gtoint::oracle {
+namespace bite::oracle {
 
 namespace {
 
@@ -36,7 +36,7 @@ inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
   if (s.l < 0 || s.l > kMaxL)
-    throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+    throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 struct CartPowers {
@@ -144,4 +144,4 @@ void overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c, Angu
   finish_block(1, sh, ang, contr, out, ws);
 }
 
-}  // namespace gtoint::oracle
+}  // namespace bite::oracle

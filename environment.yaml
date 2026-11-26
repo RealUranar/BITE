@@ -1,4 +1,4 @@
-name: gtoint-env
+name: bite-env
 channels:
    - https://software.repos.intel.com/python/conda
    - conda-forge

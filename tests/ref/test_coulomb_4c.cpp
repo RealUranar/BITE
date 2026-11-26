@@ -20,13 +20,13 @@
 #include "common/compare.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/basis_io.hpp"
+#include "bite/basis_io.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
 #include "ref/libcint_api.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
@@ -160,7 +160,7 @@ void check_strict(const std::string& label, int Ltot, const Vec& ours, const Vec
 }
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 // Whole tensor [mu][nu][lam][sig] from our shell blocks.

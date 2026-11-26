@@ -1,4 +1,4 @@
-"""Exact 1-D reference tables for adversarial three-centre overlaps int a b c (gtoint convention:
+"""Exact 1-D reference tables for adversarial three-centre overlaps int a b c (bite convention:
 unnormalised RAW cartesian primitives x_A^i ... exp(-a r_A^2), coefficient 1, no fac_sp).
 
 usage: py -3.11 adversarial.py > cases.inc
@@ -72,7 +72,7 @@ def table_1d(ls, es, cs):
 
 # (label, (la, lb, lc), (a, b, c), (A, B, C))
 CASES = [
-    # worst triples of the independent random scan (scan.py seed 7, gtoint before the fix)
+    # worst triples of the independent random scan (scan.py seed 7, bite before the fix)
     ("scan (7,7,0)", (7, 7, 0), (0.0961914604799989, 0.27927353523477794, 7.150676804653439),
      ((-0.21062005486013735, -1.6591736928547012, 0.6419286006412355),
       (-0.5119604899025791, 0.32307272980147195, -0.3344924342631934),

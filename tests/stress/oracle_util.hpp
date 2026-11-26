@@ -1,4 +1,4 @@
-// gtoint_stress: oracle helpers.
+// bite_stress: oracle helpers.
 #pragma once
 
 #include <initializer_list>
@@ -31,13 +31,13 @@ double oracle_block(F f, std::initializer_list<ShellView> sv, int ncomp, Angular
   }
   std::vector<double> cart(nc);
   f(Angular::Cartesian, cart.data());
-  gtoint::oracle::Workspace ws;
-  gtoint::oracle::cart_to_sph(ncomp, l, k, cart.data(), out, ws);
+  bite::oracle::Workspace ws;
+  bite::oracle::cart_to_sph(ncomp, l, k, cart.data(), out, ws);
   // the transformation amplifies the cartesian rounding by up to the product of its max row sums
   double amp = 1.0;
   for (int li : l) {
     if (li < 2) continue;
-    const double* m = gtoint::math::cart2sph_matrix(li);
+    const double* m = bite::math::cart2sph_matrix(li);
     double best = 0;
     for (int i = 0; i < nsph(li); ++i) {
       double s = 0;
@@ -54,7 +54,7 @@ double oracle_block(F f, std::initializer_list<ShellView> sv, int ncomp, Angular
 inline double sup_bound(const ShellView& s, Angular ang) {
   double rowsum = 1.0;
   if (ang == Angular::Spherical && s.l > 0) {
-    const double* m = gtoint::math::cart2sph_matrix(s.l);
+    const double* m = bite::math::cart2sph_matrix(s.l);
     rowsum = 0;
     for (int i = 0; i < nsph(s.l); ++i) {
       double t = 0;
@@ -76,10 +76,10 @@ inline double sup_bound(const ShellView& s, Angular ang) {
 }
 
 inline double self_overlap_max(const ShellView& s, Angular ang) {
-  gtoint::oracle::Workspace ows;
+  bite::oracle::Workspace ows;
   const int n = ndim(s, ang);
   std::vector<double> x(static_cast<std::size_t>(n) * n);
-  gtoint::oracle::overlap(s, s, ang, ows, x.data());
+  bite::oracle::overlap(s, s, ang, ows, x.data());
   double m = 0;
   for (int i = 0; i < n; ++i) m = std::max(m, std::abs(x[static_cast<std::size_t>(i) * n + i]));
   return m;

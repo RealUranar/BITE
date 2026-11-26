@@ -1,4 +1,4 @@
-// gtoint_stress: short-range (erfc) Coulomb at large |omega| and large separations (class "erfc").
+// bite_stress: short-range (erfc) Coulomb at large |omega| and large separations (class "erfc").
 //
 // The erfc integrals are evaluated directly (math::boys_erfc). Checks, all relative to the erfc block's OWN
 // Schwarz scale with the default tolerance (no 1/r floor):
@@ -11,7 +11,7 @@
 #include <cmath>
 #include <vector>
 
-#include "gtoint/engine.hpp"
+#include "bite/engine.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 #include "oracle/kernels.hpp"
@@ -22,8 +22,8 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
-namespace O = gtoint::oracle;
+namespace K = bite::kernel;
+namespace O = bite::oracle;
 
 double pdiag(const ShellView& a, const ShellView& b, Angular ang, double w) {
   K::Workspace ws;

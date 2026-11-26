@@ -89,10 +89,10 @@
 
 #include <cstddef>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "integrals/workspace.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 /// Default relative primitive-pair screening threshold (see header comment).
 inline constexpr double kPairThreshold = 1e-20;
@@ -179,4 +179,4 @@ struct KetTable {
 /// Tables for 0 <= l <= 10 (static, built on first use, thread-safe).
 const KetTable& ket_table(int l, Angular ang);
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

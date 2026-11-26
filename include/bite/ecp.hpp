@@ -1,4 +1,4 @@
-// gtoint - semi-local effective core potential (ECP) integrals and their nuclear gradient.
+// bite - semi-local effective core potential (ECP) integrals and their nuclear gradient.
 //
 // POTENTIAL. One ECP centre C (Stuttgart-Cologne / def2 type, as stored in Gaussian94 files) is
 //     U_C = U_L(r_C) + sum_{l=0}^{L-1} sum_{m=-l}^{l} |Y_lm(C)> [U_l(r_C) - U_L(r_C)] <Y_lm(C)|,
@@ -14,7 +14,7 @@
 //   function                                  result                                           layout
 //   ecp(basis, centers)                       U[mu][nu] = <mu| sum_C U_C |nu>                  nbf * nbf
 //   ecp_gradient(basis, centers, D, natom)    g[atom][x] = sum_{mu nu} D[mu][nu] dU_mu nu/dR   natom * 3
-// Basis functions, order and normalisation are those of overlap() (gtoint/basis.hpp). U is exactly
+// Basis functions, order and normalisation are those of overlap() (bite/basis.hpp). U is exactly
 // symmetric (mirror elements bit-identical). An empty centre list gives zeros.
 //
 // GRADIENT. Total derivative with respect to atom positions (the conventions of nuclear_gradient,
@@ -67,10 +67,10 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// One term c r^(power-2) exp(-exponent r^2) of a radial ECP function.
 struct EcpTerm {
@@ -105,4 +105,4 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
 std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, std::span<const double> D,
                                  const ExecOptions& opt = {});
 
-}  // namespace gtoint
+}  // namespace bite

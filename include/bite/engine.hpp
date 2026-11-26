@@ -1,9 +1,9 @@
-// gtoint - per-thread shell-block engine.
+// bite - per-thread shell-block engine.
 //
 // An Engine computes the integrals of ONE shell tuple (a "block") at a time. It owns the scratch
 // memory and the result buffer, so repeated calls do not allocate once warm. Use it when you drive
 // the loop over shells yourself (direct SCF, screening of your own, GPU feeding, ...). For whole
-// tensors use the OpenMP drivers in gtoint/drivers.hpp.
+// tensors use the OpenMP drivers in bite/drivers.hpp.
 //
 // Thread safety: an Engine is NOT thread-safe. Create one per thread (they are cheap); all engines
 // may read the same immutable Basis objects concurrently.
@@ -13,7 +13,7 @@
 // the engine is destroyed). Moving an Engine keeps spans valid (the buffer moves with it).
 //
 // Block shapes. With dim(s) = ncontr * (2l+1)  (Spherical)  or  ncontr * (l+1)(l+2)/2  (Cartesian)
-// (contraction index slowest, angular component fastest, see gtoint/basis.hpp), and the output
+// (contraction index slowest, angular component fastest, see bite/basis.hpp), and the output
 // layout "row-major in argument order, last index fastest, operator components first":
 //
 //   overlap(a,b), kinetic(a,b), nuclear(a,b,q), coulomb(a,b)   -> [dim a][dim b]
@@ -38,9 +38,9 @@
 #include <memory>
 #include <span>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
-namespace gtoint {
+namespace bite {
 
 class Engine {
  public:
@@ -80,4 +80,4 @@ class Engine {
   std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace gtoint
+}  // namespace bite

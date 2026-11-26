@@ -1,9 +1,9 @@
-// gtoint_stress: three-centre overlap int a b c (ShellView, pair data, list, Engine, permutations).
+// bite_stress: three-centre overlap int a b c (ShellView, pair data, list, Engine, permutations).
 #include <array>
 #include <span>
 #include <vector>
 
-#include "gtoint/engine.hpp"
+#include "bite/engine.hpp"
 #include "integrals/kernels.hpp"
 #include "math/cart2sph.hpp"
 #include "oracle/kernels.hpp"
@@ -15,8 +15,8 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
-namespace O = gtoint::oracle;
+namespace K = bite::kernel;
+namespace O = bite::oracle;
 
 void case_ovl3(Ctx& cx, Rng& r) {
   GenParams gp;

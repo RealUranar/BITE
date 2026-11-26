@@ -1,5 +1,5 @@
 // ORACLE (tests/stress only): verbatim copy of prototype-v0:src/integrals/kernels.hpp (git tag prototype-v0),
-// namespace gtoint::kernel renamed to gtoint::oracle. Independent generic McMurchie-Davidson reference.
+// namespace bite::kernel renamed to bite::oracle. Independent generic McMurchie-Davidson reference.
 // Contracted shell-block integral kernels (internal header).
 //
 // ============================================================================================
@@ -12,7 +12,7 @@
 //        out[a][b][c][d]            (coulomb_4c)
 //    The extent of each shell index is block_dim(shell, ang) = ncontr * nang with
 //    nang = 2l+1 (Spherical) or (l+1)(l+2)/2 (Cartesian); inside it the contraction index is the
-//    slowest and the angular component the fastest (as in gtoint/basis.hpp).
+//    slowest and the angular component the fastest (as in bite/basis.hpp).
 //  * `ang` selects cartesian or real-spherical output for ALL indices. It must match the Angular
 //    of the Basis the views come from (ShellView::coefs carry the normalisation of that type);
 //    the kernels size their output from `ang`, not from ShellView::nfunc.
@@ -31,10 +31,10 @@
 #include <cstddef>
 #include <span>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "oracle/workspace.hpp"
 
-namespace gtoint::oracle {
+namespace bite::oracle {
 
 // ---- kernels ----------------------------------------------------------------------------------
 
@@ -127,4 +127,4 @@ void cart_to_sph_4(int ncomp, const ShellView& a, const ShellView& b, const Shel
 void finish_block(int ncomp, std::span<const ShellView* const> shells, Angular ang, const double* cart,
                   double* out, Workspace& ws);
 
-}  // namespace gtoint::oracle
+}  // namespace bite::oracle

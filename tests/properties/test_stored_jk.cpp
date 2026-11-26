@@ -1,4 +1,4 @@
-// StoredJK (gtoint/stored_jk.hpp): agreement with build_jk, screening, difference densities, thread
+// StoredJK (bite/stored_jk.hpp): agreement with build_jk, screening, difference densities, thread
 // independence, the memory budget, and the save / load file checks.
 #include <doctest.h>
 
@@ -14,11 +14,11 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/gtoint.hpp"
-#include "gtoint/stored_jk.hpp"
+#include "bite/bite.hpp"
+#include "bite/stored_jk.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
@@ -232,7 +232,7 @@ TEST_CASE("StoredJK: save / load round trip and rejection of foreign files") {
   const Basis orb = load_basis(at, "def2-svp");
   const ExecOptions o = opts(0.4);
   const StoredJK s = make(orb, o);
-  const auto path = temp_file("gtoint_stored_jk");
+  const auto path = temp_file("bite_stored_jk");
   s.save(path);
   auto tmp = path;
   tmp += ".tmp";
@@ -281,7 +281,7 @@ TEST_CASE("StoredJK: save / load round trip and rejection of foreign files") {
     std::ifstream f(path, std::ios::binary);
     f.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
   }
-  const auto bad = temp_file("gtoint_stored_jk_bad");
+  const auto bad = temp_file("bite_stored_jk_bad");
   auto write = [&](const std::vector<char>& v) {
     std::ofstream f(bad, std::ios::binary | std::ios::trunc);
     f.write(v.data(), static_cast<std::streamsize>(v.size()));

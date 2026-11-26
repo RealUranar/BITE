@@ -1,5 +1,5 @@
-// libcint reference adapter (TEST/BENCH ONLY). Turns gtoint::Basis objects into libcint
-// atm/bas/env arrays, calls libcint and returns the integrals in gtoint's layout:
+// libcint reference adapter (TEST/BENCH ONLY). Turns bite::Basis objects into libcint
+// atm/bas/env arrays, calls libcint and returns the integrals in bite's layout:
 //   row-major in argument order (LAST index fastest), multi-component operators put the
 //   component first: [comp][mu][nu], [mu][nu][P], [mu][nu][lam][sig].
 //
@@ -17,9 +17,9 @@
 #include <utility>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
-namespace gtoint::ref {
+namespace bite::ref {
 
 enum class RefOp {
   Overlap,       ///< <a|b>
@@ -60,7 +60,7 @@ class CintEnv {
   int natm() const noexcept { return static_cast<int>(atm_.size() / 6); }
   int nbas() const noexcept { return static_cast<int>(bas_.size() / 8); }
 
-  /// Shell block in gtoint layout [comp][a][b](...); `shells` = (basis_no, shell) pairs,
+  /// Shell block in bite layout [comp][a][b](...); `shells` = (basis_no, shell) pairs,
   /// count must equal arity(op).
   std::vector<double> block(RefOp op,
                             std::initializer_list<std::pair<int, std::size_t>> shells) const;
@@ -78,7 +78,7 @@ class CintEnv {
   Angular angular_;
 };
 
-// ---- whole tensors, gtoint layout --------------------------------------------------------
+// ---- whole tensors, bite layout --------------------------------------------------------
 std::vector<double> overlap(const Basis& b);                       // [mu][nu]
 std::vector<double> overlap(const Basis& b1, const Basis& b2);     // [mu in b1][nu in b2]
 std::vector<double> kinetic(const Basis& b);                       // [mu][nu]
@@ -94,4 +94,4 @@ std::vector<double> overlap_3c(const Basis& orb, const Basis& aux);             
 /// Memory: nbf^4 doubles (and nshell^4 libcint calls). Keep bases tiny.
 std::vector<double> coulomb_4c(const Basis& orb, double omega = 0.0);                   // [mu][nu][lam][sig]
 
-}  // namespace gtoint::ref
+}  // namespace bite::ref

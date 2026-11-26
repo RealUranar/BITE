@@ -3,7 +3,7 @@
 
 #include <cmath>
 
-namespace gtoint::detail {
+namespace bite::detail {
 
 /// (2l-1)!! as double, with (-1)!! = 1.
 inline double odd_double_factorial(int l) {
@@ -30,4 +30,4 @@ inline double n_cart(int l, double a) {
          std::sqrt(odd_double_factorial(l));
 }
 
-}  // namespace gtoint::detail
+}  // namespace bite::detail

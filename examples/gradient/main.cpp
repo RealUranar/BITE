@@ -1,4 +1,4 @@
-// gtoint C++ example: nuclear-attraction and overlap gradients for water, checked by finite differences.
+// bite C++ example: nuclear-attraction and overlap gradients for water, checked by finite differences.
 //   water / def2-SVP, spherical functions.   usage: gradient [path/to/data/basis]
 //
 // Density D and energy-weighted density W come from a core-Hamiltonian guess (small Jacobi solver below).
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include <gtoint/gtoint.hpp>
+#include <bite/bite.hpp>
 
 using Mat = std::vector<double>;  // row-major n x n
 
@@ -75,33 +75,33 @@ static double dot(const Mat& A, const Mat& B) {
   return s;
 }
 
-using Atoms = std::vector<gtoint::Atom>;
+using Atoms = std::vector<bite::Atom>;
 
-static std::vector<gtoint::PointCharge> nuclei_of(const Atoms& atoms) {
-  std::vector<gtoint::PointCharge> q;
+static std::vector<bite::PointCharge> nuclei_of(const Atoms& atoms) {
+  std::vector<bite::PointCharge> q;
   for (const auto& a : atoms) q.push_back({double(a.Z), a.position});
   return q;
 }
 
 // E(R) = Tr(D V(R)) - Tr(W S(R)) with the basis functions following the atoms.
-static double energy(const Atoms& atoms, const gtoint::BasisSet& set, const Mat& D, const Mat& W) {
-  const auto basis = gtoint::make_basis(atoms, set, gtoint::Angular::Spherical);
+static double energy(const Atoms& atoms, const bite::BasisSet& set, const Mat& D, const Mat& W) {
+  const auto basis = bite::make_basis(atoms, set, bite::Angular::Spherical);
   const auto q = nuclei_of(atoms);
-  return dot(D, gtoint::nuclear(basis, q)) - dot(W, gtoint::overlap(basis));
+  return dot(D, bite::nuclear(basis, q)) - dot(W, bite::overlap(basis));
 }
 
 int main(int argc, char** argv) {
   try {
     const std::string dir = argc > 1 ? argv[1] : "data/basis";
-    const auto set = gtoint::load_gaussian94(dir + "/def2-svp.gbs");
-    const double f = gtoint::bohr_per_angstrom;
+    const auto set = bite::load_gaussian94(dir + "/def2-svp.gbs");
+    const double f = bite::bohr_per_angstrom;
     Atoms water = {{8, {0.0, 0.0, 0.1173 * f}}, {1, {0.0, 0.7572 * f, -0.4692 * f}}, {1, {0.0, -0.7572 * f, -0.4692 * f}}};
-    const auto basis = gtoint::make_basis(water, set, gtoint::Angular::Spherical);
+    const auto basis = bite::make_basis(water, set, bite::Angular::Spherical);
     const std::size_t n = basis.nbf();
     const int natom = int(water.size());
 
     // ---- density D and energy-weighted density W (core-Hamiltonian guess) ----------------------------------
-    const Mat S = gtoint::overlap(basis), T = gtoint::kinetic(basis), V = gtoint::nuclear(basis, nuclei_of(water));
+    const Mat S = bite::overlap(basis), T = bite::kinetic(basis), V = bite::nuclear(basis, nuclei_of(water));
     Mat H(n * n);
     for (std::size_t i = 0; i < n * n; ++i) H[i] = T[i] + V[i];
     std::vector<double> s_eval, e;
@@ -124,8 +124,8 @@ int main(int argc, char** argv) {
     // ---- analytic gradient: [natom][3] -------------------------------------------------------------------------
     // Shell::atom is set by make_basis; charge k belongs to atom k (empty charge_atom).
     const auto q = nuclei_of(water);
-    const std::vector<double> gV = gtoint::nuclear_gradient(basis, q, D);  // Tr(D dV/dR_a)
-    const std::vector<double> gS = gtoint::overlap_gradient(basis, W);     // Tr(W dS/dR_a)
+    const std::vector<double> gV = bite::nuclear_gradient(basis, q, D);  // Tr(D dV/dR_a)
+    const std::vector<double> gS = bite::overlap_gradient(basis, W);     // Tr(W dS/dR_a)
     std::vector<double> g(3 * std::size_t(natom));
     for (std::size_t i = 0; i < g.size(); ++i) g[i] = gV[i] - gS[i];
 

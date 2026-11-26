@@ -7,7 +7,7 @@ import sys
 
 import mistune
 
-SCALE = 2.0  # chart axis 0 .. 2.0 (gtoint time / libcint time)
+SCALE = 2.0  # chart axis 0 .. 2.0 (bite time / libcint time)
 
 # (group, label, description, low, high) -- speed-4, single thread
 ROWS = [

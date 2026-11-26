@@ -1,6 +1,6 @@
 #include "doctest.h"
-#include "gtoint/basis_io.hpp"
-#include "gtoint/gtoint.hpp"
+#include "bite/basis_io.hpp"
+#include "bite/bite.hpp"
 #include "common/molecules.hpp"
 
 #include <algorithm>
@@ -9,12 +9,12 @@
 #include <stdexcept>
 #include <string>
 
-using namespace gtoint;
+using namespace bite;
 namespace fs = std::filesystem;
 
 namespace {
 
-fs::path basis_dir() { return fs::path(GTOINT_SOURCE_DIR) / "data" / "basis"; }
+fs::path basis_dir() { return fs::path(BITE_SOURCE_DIR) / "data" / "basis"; }
 
 BasisSet load(const char* name) { return load_gaussian94(basis_dir() / (std::string(name) + ".gbs")); }
 
@@ -149,7 +149,7 @@ TEST_CASE("atomic_number / element_symbol") {
 }
 
 TEST_CASE("make_basis: function counts") {
-  namespace T = gtoint::testing;
+  namespace T = bite::testing;
   const auto w = T::water();
   CHECK(nbf(w, "def2-svp", Angular::Spherical) == 24);  // O 3s2p1d=14, H 2s1p=5
   CHECK(nbf(w, "def2-svp", Angular::Cartesian) == 25);
@@ -197,7 +197,7 @@ TEST_CASE("bundled basis files load and build valid bases") {
 }
 
 TEST_CASE("test molecules: sanity") {
-  namespace T = gtoint::testing;
+  namespace T = bite::testing;
   struct Item {
     const char* name;
     std::vector<Atom> mol;

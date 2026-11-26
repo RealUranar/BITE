@@ -1,5 +1,5 @@
 // Batched Hermite Coulomb integrals (md/hermite_batch.hpp) against the scalar md::hermite_r.
-// Also run in the width-1 / width-2 builds (GTOINT_SIMD_WIDTH).
+// Also run in the width-1 / width-2 builds (BITE_SIMD_WIDTH).
 #include <doctest.h>
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 

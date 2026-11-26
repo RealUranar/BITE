@@ -7,11 +7,11 @@
 #include <limits>
 #include <type_traits>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
 namespace {
-using gtoint::packed_pair_index;
+using bite::packed_pair_index;
 constexpr std::size_t big_n = 200000;
 
 // compile-time checks (constexpr helper, 64-bit results)
@@ -50,7 +50,7 @@ TEST_CASE("packed_pair_index: no 32-bit wrap for large basis sets") {
 }
 
 TEST_CASE("Basis::nbf and nshell are 64-bit counts") {
-  static_assert(std::is_same_v<decltype(std::declval<const gtoint::Basis&>().nbf()), std::size_t>);
-  static_assert(std::is_same_v<decltype(std::declval<const gtoint::Basis&>().nshell()), std::size_t>);
+  static_assert(std::is_same_v<decltype(std::declval<const bite::Basis&>().nbf()), std::size_t>);
+  static_assert(std::is_same_v<decltype(std::declval<const bite::Basis&>().nshell()), std::size_t>);
   CHECK(true);
 }

@@ -43,8 +43,8 @@ endfunction()
 # ---- install -------------------------------------------------------------------------------------
 file(REMOVE_RECURSE "${INSTALL_DIR}")
 run_checked("cmake --install" "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --prefix "${INSTALL_DIR}")
-foreach(f include/gtoint/gtoint.h include/gtoint/gtoint.hpp include/gtoint/engine.hpp include/gtoint/drivers.hpp
-          include/gtoint/config.hpp lib/cmake/gtoint/gtointConfig.cmake lib/cmake/gtoint/gtointTargets.cmake)
+foreach(f include/bite/bite.h include/bite/bite.hpp include/bite/engine.hpp include/bite/drivers.hpp
+          include/bite/config.hpp lib/cmake/bite/biteConfig.cmake lib/cmake/bite/biteTargets.cmake)
   if(NOT EXISTS "${INSTALL_DIR}/${f}")
     message(FATAL_ERROR "installation is missing ${f}")
   endif()
@@ -84,7 +84,7 @@ set(data "${SOURCE_DIR}/data/basis/def2-svp.gbs")
 if(ENV_PREFIX)
   set(ENV{PATH} "${ENV_PREFIX}/Library/bin;${ENV_PREFIX}/bin;$ENV{PATH}")
 endif()
-# shared build: gtoint.dll is installed in <prefix>/bin
+# shared build: bite.dll is installed in <prefix>/bin
 if(CMAKE_HOST_WIN32)
   set(ENV{PATH} "${INSTALL_DIR}/bin;$ENV{PATH}")
 else()

@@ -20,7 +20,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_box.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -31,7 +31,7 @@ constexpr int kMaxCart = (kMaxL + 1) * (kMaxL + 2) / 2;
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 int* alloc_int(Workspace& ws, int n) {
@@ -405,7 +405,7 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   // row counts are int (derivative views use 6 * nrows): refuse pairs whose function-pair count cannot be
   // represented instead of wrapping around (huge general contractions)
   if (static_cast<long long>(d.ncontr_a) * d.nfa * d.ncontr_b * d.nfb > std::numeric_limits<int>::max() / 8)
-    throw std::length_error("gtoint::kernel::make_shell_pair_data: shell pair has too many function pairs");
+    throw std::length_error("bite::kernel::make_shell_pair_data: shell pair has too many function pairs");
   d.nrows = d.ncontr_a * d.nfa * d.ncontr_b * d.nfb;
   d.nrows_pad = (d.nrows + 3) & ~3;
   d.e1_size = static_cast<int>(md::e_size(d.la, d.lb));
@@ -730,8 +730,8 @@ ShellPairData make_one_centre_data(const ShellView& a, Angular ang, Workspace& w
 
 const KetTable& ket_table(int l, Angular ang) {
   static const KetTables tables;
-  if (l < 0 || l > kMaxL) throw std::invalid_argument("gtoint::kernel::ket_table: l outside [0, 10]");
+  if (l < 0 || l > kMaxL) throw std::invalid_argument("bite::kernel::ket_table: l outside [0, 10]");
   return tables.t[ang == Angular::Spherical ? 1 : 0][l].view;
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

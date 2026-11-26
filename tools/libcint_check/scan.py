@@ -1,6 +1,6 @@
 """Random-geometry stress scan of int3c1e_cart vs the exact reference (ref.py).
 usage: py -3.11 scan.py gen ; driver.exe scan_cases.txt out_scan 0 ; py -3.11 scan.py compare
-Shell parameters like gtoint's tests: exponents log-uniform [0.08,60], centres uniform in [-2,2]^3
+Shell parameters like bite's tests: exponents log-uniform [0.08,60], centres uniform in [-2,2]^3
 (doubles are converted exactly to Fractions, so the reference is exact for the actual inputs)."""
 import sys, os, random, math, array
 from fractions import Fraction as F

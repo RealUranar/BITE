@@ -1,5 +1,5 @@
-// ECP drivers: whole matrix and density-contracted gradient (API and method in gtoint/ecp.hpp).
-#include "gtoint/ecp.hpp"
+// ECP drivers: whole matrix and density-contracted gradient (API and method in bite/ecp.hpp).
+#include "bite/ecp.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,7 +10,7 @@
 #include "integrals/ecp_kernel.hpp"
 #include "math/cart2sph.hpp"
 
-namespace gtoint {
+namespace bite {
 
 namespace {
 
@@ -20,22 +20,22 @@ void check_terms(const std::vector<EcpTerm>& terms, std::size_t ic) {
   for (const EcpTerm& t : terms)
     if (t.power < 0 || t.power > 2 || !std::isfinite(t.exponent) || !(t.exponent > 0.0) ||
         !std::isfinite(t.coefficient))
-      throw std::invalid_argument("gtoint::ecp: centre " + std::to_string(ic) +
+      throw std::invalid_argument("bite::ecp: centre " + std::to_string(ic) +
                                   ": every term needs power 0, 1 or 2, a finite exponent > 0 and a finite coefficient");
 }
 
 void validate(const Basis& basis, std::span<const EcpCenter> centers) {
-  if (basis.max_l() > max_angular_momentum) throw std::invalid_argument("gtoint::ecp: basis l > 10");
+  if (basis.max_l() > max_angular_momentum) throw std::invalid_argument("bite::ecp: basis l > 10");
   for (std::size_t ic = 0; ic < centers.size(); ++ic) {
     const EcpCenter& c = centers[ic];
     const EcpPotential& p = c.potential;
     if (p.lmax < 0 || p.lmax > ecpk::kMaxLmax)
-      throw std::invalid_argument("gtoint::ecp: centre " + std::to_string(ic) + ": lmax must be in [0, " +
+      throw std::invalid_argument("bite::ecp: centre " + std::to_string(ic) + ": lmax must be in [0, " +
                                   std::to_string(ecpk::kMaxLmax) + "]");
     if (p.semilocal.size() != static_cast<std::size_t>(p.lmax))
-      throw std::invalid_argument("gtoint::ecp: centre " + std::to_string(ic) + ": semilocal must have lmax entries");
+      throw std::invalid_argument("bite::ecp: centre " + std::to_string(ic) + ": semilocal must have lmax entries");
     for (double x : c.position)
-      if (!std::isfinite(x)) throw std::invalid_argument("gtoint::ecp: centre position not finite");
+      if (!std::isfinite(x)) throw std::invalid_argument("bite::ecp: centre position not finite");
     check_terms(p.local, ic);
     for (const auto& t : p.semilocal) check_terms(t, ic);
   }
@@ -117,7 +117,7 @@ void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCent
 void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt) {
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
-  if (n != 0 && out == nullptr) throw std::invalid_argument("gtoint::ecp: output pointer is null");
+  if (n != 0 && out == nullptr) throw std::invalid_argument("bite::ecp: output pointer is null");
   std::fill(out, out + n * n, 0.0);
   if (centers.empty()) return;
   const bool sph = basis.angular() == Angular::Spherical;
@@ -163,16 +163,16 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
                   const ExecOptions& opt) {
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
-  if (natom < 0) throw std::invalid_argument("gtoint::ecp_gradient: natom must be >= 0");
-  if (natom > 0 && out == nullptr) throw std::invalid_argument("gtoint::ecp_gradient: output pointer is null");
-  if (n != 0 && D == nullptr) throw std::invalid_argument("gtoint::ecp_gradient: D is null");
+  if (natom < 0) throw std::invalid_argument("bite::ecp_gradient: natom must be >= 0");
+  if (natom > 0 && out == nullptr) throw std::invalid_argument("bite::ecp_gradient: output pointer is null");
+  if (n != 0 && D == nullptr) throw std::invalid_argument("bite::ecp_gradient: D is null");
   for (std::size_t i = 0; i < ns; ++i) {
     const int at = basis.shell(i).atom;
-    if (at < 0) throw std::invalid_argument("gtoint::ecp_gradient: shell " + std::to_string(i) + " has no atom (Shell::atom < 0)");
-    if (at >= natom) throw std::invalid_argument("gtoint::ecp_gradient: shell atom index >= natom");
+    if (at < 0) throw std::invalid_argument("bite::ecp_gradient: shell " + std::to_string(i) + " has no atom (Shell::atom < 0)");
+    if (at >= natom) throw std::invalid_argument("bite::ecp_gradient: shell atom index >= natom");
   }
   for (const EcpCenter& c : centers)
-    if (c.atom >= natom) throw std::invalid_argument("gtoint::ecp_gradient: centre atom index >= natom");
+    if (c.atom >= natom) throw std::invalid_argument("bite::ecp_gradient: centre atom index >= natom");
   const std::size_t g = 3 * static_cast<std::size_t>(natom);
   std::fill(out, out + g, 0.0);
   if (centers.empty() || ns == 0) return;
@@ -227,7 +227,7 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
 
 std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, std::span<const double> D,
                                  const ExecOptions& opt) {
-  if (D.size() != basis.nbf() * basis.nbf()) throw std::invalid_argument("gtoint::ecp_gradient: D must be nbf x nbf");
+  if (D.size() != basis.nbf() * basis.nbf()) throw std::invalid_argument("bite::ecp_gradient: D must be nbf x nbf");
   int na = 0;
   for (std::size_t i = 0; i < basis.nshell(); ++i) na = std::max(na, basis.shell(i).atom + 1);
   for (const EcpCenter& c : centers) na = std::max(na, c.atom + 1);
@@ -236,4 +236,4 @@ std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> 
   return r;
 }
 
-}  // namespace gtoint
+}  // namespace bite

@@ -4,7 +4,7 @@
 // the caller's tensor, so every output element is written exactly once, by the thread that computed
 // it. Screening (drivers/screening.hpp) only SKIPS blocks; every block that is computed comes from the
 // same kernel call as without screening.
-#include "gtoint/drivers.hpp"
+#include "bite/drivers.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -24,11 +24,11 @@
 
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/config.hpp"
+#include "bite/config.hpp"
 #include "integrals/kernels.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using drv::parallel_for;
@@ -68,11 +68,11 @@ struct Shells {
 
 void require_same_angular(const Shells& a, const Shells& b) {
   if (a.ang != b.ang)
-    throw std::invalid_argument("gtoint: bases combined in one call must have the same Angular (cartesian/spherical)");
+    throw std::invalid_argument("bite: bases combined in one call must have the same Angular (cartesian/spherical)");
 }
 
 void require_out(const double* out, size_t n) {
-  if (n != 0 && out == nullptr) throw std::invalid_argument("gtoint: output pointer is null");
+  if (n != 0 && out == nullptr) throw std::invalid_argument("bite: output pointer is null");
 }
 
 /// Effective screening threshold: 0 = screening off.
@@ -566,7 +566,7 @@ void pairs3(const Basis& orb, const Basis& aux, Kind3 kind, std::span<const Shel
   off.reserve(list.size());
   size_t total = 0;
   for (const ShellPair& p : list) {
-    if (p.i >= O.size() || p.j > p.i) throw std::invalid_argument("gtoint: shell pair list entry needs j <= i < nshell");
+    if (p.i >= O.size() || p.j > p.i) throw std::invalid_argument("bite: shell pair list entry needs j <= i < nshell");
     rows.push_back({p.i, p.j, O.cost(p.i) * O.cost(p.j)});
     off.push_back(total);
     total += O.dim[p.i] * O.dim[p.j] * X.nbf;
@@ -699,7 +699,7 @@ ScratchCache& scratch4() {
 // (about nbf^4 / 8 doubles) cannot be allocated, the blocks are scattered directly (no extra memory).
 void run4(const Shells& O, double* out, double omega, const ExecOptions& opt) {
   const size_t n = O.nbf;
-  if (n > 65535) throw std::length_error("gtoint::coulomb_4c: nbf^4 elements exceed the addressable size");
+  if (n > 65535) throw std::length_error("bite::coulomb_4c: nbf^4 elements exceed the addressable size");
   require_out(out, n * n * n * n);
   if (n == 0) return;
   const double tau = screen_threshold(opt);
@@ -922,7 +922,7 @@ void nuclear(const Basis& basis, std::span<const PointCharge> charges, double* o
 
 void multipole(const Basis& basis, const std::array<double, 3>& origin, int order, double* out,
                const ExecOptions& opt) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::multipole: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::multipole: order must be in [0, 4]");
   const Shells S(basis);
   run2(S, S, true, kernel::multipole_ncomp(order), out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
     kernel::multipole(S.v[i], S.v[j], origin.data(), order, S.ang, ws, o);
@@ -966,7 +966,7 @@ std::vector<ShellPair> overlap_3c_significant_pairs(const Basis& orb, const Basi
 std::size_t pair_blocks_size(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs) {
   size_t total = 0;
   for (const ShellPair& p : pairs) {
-    if (p.i >= orb.nshell() || p.j > p.i) throw std::invalid_argument("gtoint: shell pair list entry needs j <= i < nshell");
+    if (p.i >= orb.nshell() || p.j > p.i) throw std::invalid_argument("bite: shell pair list entry needs j <= i < nshell");
     total += static_cast<size_t>(orb.shell(p.i).nfunc) * static_cast<size_t>(orb.shell(p.j).nfunc) * aux.nbf();
   }
   return total;
@@ -1013,7 +1013,7 @@ std::vector<double> nuclear(const Basis& basis, std::span<const PointCharge> cha
 }
 std::vector<double> multipole(const Basis& basis, const std::array<double, 3>& origin, int order,
                               const ExecOptions& opt) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::multipole: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::multipole: order must be in [0, 4]");
   std::vector<double> r(static_cast<size_t>(kernel::multipole_ncomp(order)) * sq(basis.nbf()));
   multipole(basis, origin, order, r.data(), opt);
   return r;
@@ -1061,7 +1061,7 @@ std::vector<double> overlap_3c_pairs(const Basis& orb, const Basis& aux, std::sp
   return r;
 }
 std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt) {
-  if (orb.nbf() > 65535) throw std::length_error("gtoint::coulomb_4c: nbf^4 elements exceed the addressable size");
+  if (orb.nbf() > 65535) throw std::length_error("bite::coulomb_4c: nbf^4 elements exceed the addressable size");
   std::vector<double> r(sq(sq(orb.nbf())));
   coulomb_4c(orb, r.data(), opt);
   return r;
@@ -1081,4 +1081,4 @@ std::size_t drv::retained_bytes() {
          (drv::detail::thread_states_held() + drv::detail::ArenaPool::get().held() + scratch4().held());
 }
 
-}  // namespace gtoint
+}  // namespace bite

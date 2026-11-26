@@ -14,11 +14,11 @@
 #include <vector>
 
 #include "common/random_shells.hpp"
-#include "gtoint/derivatives.hpp"
+#include "bite/derivatives.hpp"
 #include "integrals/deriv_kernels.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

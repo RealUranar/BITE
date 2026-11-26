@@ -1,4 +1,4 @@
-// gtoint C++ example: density fitting of a water core-Hamiltonian density.
+// bite C++ example: density fitting of a water core-Hamiltonian density.
 //   water / def2-SVP (orbital basis), def2-universal-jkfit (auxiliary basis), spherical functions.
 //   usage: df_fit [path/to/data/basis]
 //
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include <gtoint/gtoint.hpp>
+#include <bite/bite.hpp>
 
 using Mat = std::vector<double>;  // row-major n x n
 
@@ -80,21 +80,21 @@ static double dot(const Mat& A, const Mat& B) {  // sum_mn A_mn B_mn
 int main(int argc, char** argv) {
   try {
     const std::string dir = argc > 1 ? argv[1] : "data/basis";
-    const auto orb_set = gtoint::load_gaussian94(dir + "/def2-svp.gbs");
-    const auto aux_set = gtoint::load_gaussian94(dir + "/def2-universal-jkfit.gbs");
+    const auto orb_set = bite::load_gaussian94(dir + "/def2-svp.gbs");
+    const auto aux_set = bite::load_gaussian94(dir + "/def2-universal-jkfit.gbs");
 
-    const double f = gtoint::bohr_per_angstrom;  // water, geometry in bohr
-    const std::vector<gtoint::Atom> water = {{8, {0.0, 0.0, 0.1173 * f}},
+    const double f = bite::bohr_per_angstrom;  // water, geometry in bohr
+    const std::vector<bite::Atom> water = {{8, {0.0, 0.0, 0.1173 * f}},
                                              {1, {0.0, 0.7572 * f, -0.4692 * f}},
                                              {1, {0.0, -0.7572 * f, -0.4692 * f}}};
-    const auto orb = gtoint::make_basis(water, orb_set, gtoint::Angular::Spherical);
-    const auto aux = gtoint::make_basis(water, aux_set, gtoint::Angular::Spherical);
+    const auto orb = bite::make_basis(water, orb_set, bite::Angular::Spherical);
+    const auto aux = bite::make_basis(water, aux_set, bite::Angular::Spherical);
     const std::size_t n = orb.nbf(), naux = aux.nbf();
 
     // ---- core-Hamiltonian guess ---------------------------------------------------------------------
-    std::vector<gtoint::PointCharge> nuclei;
+    std::vector<bite::PointCharge> nuclei;
     for (const auto& a : water) nuclei.push_back({double(a.Z), a.position});
-    const Mat S = gtoint::overlap(orb), T = gtoint::kinetic(orb), V = gtoint::nuclear(orb, nuclei);
+    const Mat S = bite::overlap(orb), T = bite::kinetic(orb), V = bite::nuclear(orb, nuclei);
     Mat H(n * n);
     for (std::size_t i = 0; i < n * n; ++i) H[i] = T[i] + V[i];
 
@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     const double nelec = dot(D, S);  // Tr(D S)
 
     // ---- exact J from four-centre integrals (the reference for the fit) -----------------------------------
-    const gtoint::JKResult jk = gtoint::build_jk(orb, D, /*want_j=*/true, /*want_k=*/false);
+    const bite::JKResult jk = bite::build_jk(orb, D, /*want_j=*/true, /*want_k=*/false);
     const double rho_rho = dot(D, jk.J);  // (rho|rho) = Tr(D J[D])
 
     std::printf("nbf = %zu\nnaux = %zu\n", n, naux);
@@ -126,12 +126,12 @@ int main(int argc, char** argv) {
     // ---- Coulomb-metric fit, plain and with exact charge conservation -------------------------------------
     Mat J_ri;
     for (const bool conserve : {false, true}) {
-      gtoint::FitOptions opt;  // metric Coulomb, omega 0, rigorous screening 1e-14
+      bite::FitOptions opt;  // metric Coulomb, omega 0, rigorous screening 1e-14
       opt.conserve_charge = conserve;
-      const gtoint::DensityFitter fitter(aux, opt);
-      std::vector<gtoint::FitResult> res;
+      const bite::DensityFitter fitter(aux, opt);
+      std::vector<bite::FitResult> res;
       const std::vector<double> c = fitter.fit(orb, D, &res);  // c[P], naux values for one density
-      const gtoint::FitResult& r = res[0];
+      const bite::FitResult& r = res[0];
       const double err2 = r.error_norm(rho_rho);  // ||rho - rho_fit||^2 in the Coulomb metric
       const char* tag = conserve ? "constrained" : "plain";
       std::printf("[%s] coefficients = %zu\n", tag, c.size());
@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
       std::printf("[%s] fit error (rho-rho_fit|rho-rho_fit) = %.6e\n", tag, err2);
       std::printf("[%s] relative fit error = %.6e\n", tag, err2 / rho_rho);
       std::printf("[%s] solver: %s, condition %.3e\n", tag,
-                  fitter.info().method == gtoint::FitInfo::Method::Cholesky ? "Cholesky" : "eigen",
+                  fitter.info().method == bite::FitInfo::Method::Cholesky ? "Cholesky" : "eigen",
                   fitter.info().condition);
       if (conserve) {  // RI-J with this (constrained) fit: J = sum_P c_P (mu nu|P)
         J_ri.assign(n * n, 0.0);
@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
     }
 
     // ---- RI-J versus direct J -------------------------------------------------------------------------------
-    const Mat J_ri2 = gtoint::coulomb_matrix_ri(orb, aux, D);  // one-shot: plain Coulomb fit
+    const Mat J_ri2 = bite::coulomb_matrix_ri(orb, aux, D);  // one-shot: plain Coulomb fit
     double trJ_ri = 0.0, trJ = 0.0, maxdiff = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
       trJ_ri += J_ri2[i * n + i];

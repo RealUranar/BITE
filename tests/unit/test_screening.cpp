@@ -1,4 +1,4 @@
-﻿// Screening of the whole-tensor drivers (drivers/screening.hpp, gtoint/drivers.hpp):
+﻿// Screening of the whole-tensor drivers (drivers/screening.hpp, bite/drivers.hpp):
 //  * Schwarz factors and Gaussian-envelope bounds are true upper bounds (random shells, l <= 6,
 //    contracted, 1/r, erf, erfc);
 //  * the significant-pair list contains every orbital shell pair with an element above threshold;
@@ -19,19 +19,19 @@
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/gtoint.h"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.h"
+#include "bite/bite.hpp"
 #include "integrals/kernels.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
 using Vec = std::vector<double>;
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 double max_abs(const Vec& v) {
@@ -361,8 +361,8 @@ TEST_CASE("drivers: concurrent calls from several threads (per-thread workspaces
 }
 
 TEST_CASE("screening: C ABI (options, packed, significant pairs, pair list)") {
-  const std::filesystem::path svp = std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
-  const std::filesystem::path jk = std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / "def2-universal-jkfit.gbs";
+  const std::filesystem::path svp = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
+  const std::filesystem::path jk = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "def2-universal-jkfit.gbs";
   const std::vector<Atom> at = water_dimer_far();
   std::vector<int> Z;
   std::vector<double> xyz;
@@ -370,65 +370,65 @@ TEST_CASE("screening: C ABI (options, packed, significant pairs, pair list)") {
     Z.push_back(a.Z);
     xyz.insert(xyz.end(), a.position.begin(), a.position.end());
   }
-  gtoint_basis *o = nullptr, *x = nullptr;
-  REQUIRE(gtoint_basis_from_gaussian94(&o, svp.string().c_str(), static_cast<int64_t>(Z.size()), Z.data(), xyz.data(), 1, GTOINT_NORM_UNIT) == 0);
-  REQUIRE(gtoint_basis_from_gaussian94(&x, jk.string().c_str(), static_cast<int64_t>(Z.size()), Z.data(), xyz.data(), 1, GTOINT_NORM_UNIT) == 0);
+  bite_basis *o = nullptr, *x = nullptr;
+  REQUIRE(bite_basis_from_gaussian94(&o, svp.string().c_str(), static_cast<int64_t>(Z.size()), Z.data(), xyz.data(), 1, BITE_NORM_UNIT) == 0);
+  REQUIRE(bite_basis_from_gaussian94(&x, jk.string().c_str(), static_cast<int64_t>(Z.size()), Z.data(), xyz.data(), 1, BITE_NORM_UNIT) == 0);
   const Basis bo = make_basis(at, load("def2-svp"), Angular::Spherical);
   const Basis bx = make_basis(at, load("def2-universal-jkfit"), Angular::Spherical);
-  gtoint_exec_options op;
-  REQUIRE(gtoint_exec_options_init(&op) == 0);
-  CHECK(op.screening == GTOINT_SCREEN_RIGOROUS);
+  bite_exec_options op;
+  REQUIRE(bite_exec_options_init(&op) == 0);
+  CHECK(op.screening == BITE_SCREEN_RIGOROUS);
   CHECK(op.threshold == 1e-14);
   op.omega = 0.3;
   const Vec ref = coulomb_3c_packed(bo, bx, opts(0.3, 1e-14));
   Vec out(ref.size());
-  CHECK(gtoint_coulomb_3c_packed(o, x, out.data(), static_cast<int64_t>(out.size()), &op) == 0);
+  CHECK(bite_coulomb_3c_packed(o, x, out.data(), static_cast<int64_t>(out.size()), &op) == 0);
   CHECK(out == ref);
-  CHECK(gtoint_coulomb_3c_packed(o, x, out.data(), static_cast<int64_t>(out.size()) - 1, &op) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_coulomb_3c_packed(o, x, out.data(), static_cast<int64_t>(out.size()) - 1, &op) == BITE_ERR_BUFFER_TOO_SMALL);
   const Vec sref = overlap_3c_packed(bo, bx);
   Vec sout(sref.size());
-  CHECK(gtoint_overlap_3c_packed(o, x, sout.data(), static_cast<int64_t>(sout.size()), nullptr) == 0);
+  CHECK(bite_overlap_3c_packed(o, x, sout.data(), static_cast<int64_t>(sout.size()), nullptr) == 0);
   CHECK(sout == sref);
   // significant pairs: size query, too small, full
   int64_t np = -1;
-  CHECK(gtoint_coulomb_3c_significant_pairs(o, x, nullptr, 0, &np, &op) == 0);
+  CHECK(bite_coulomb_3c_significant_pairs(o, x, nullptr, 0, &np, &op) == 0);
   const std::vector<ShellPair> sig = coulomb_3c_significant_pairs(bo, bx, opts(0.3, 1e-14));
   CHECK(np == static_cast<int64_t>(sig.size()));
   std::vector<int64_t> pl(2 * static_cast<std::size_t>(np));
-  CHECK(gtoint_coulomb_3c_significant_pairs(o, x, pl.data(), np - 1, &np, &op) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(gtoint_coulomb_3c_significant_pairs(o, x, pl.data(), np, &np, &op) == 0);
+  CHECK(bite_coulomb_3c_significant_pairs(o, x, pl.data(), np - 1, &np, &op) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_coulomb_3c_significant_pairs(o, x, pl.data(), np, &np, &op) == 0);
   for (std::size_t p = 0; p < sig.size(); ++p) {
     CHECK(pl[2 * p] == static_cast<int64_t>(sig[p].i));
     CHECK(pl[2 * p + 1] == static_cast<int64_t>(sig[p].j));
   }
   int64_t nd = 0;
-  CHECK(gtoint_pair_blocks_size(o, x, pl.data(), np, &nd) == 0);
+  CHECK(bite_pair_blocks_size(o, x, pl.data(), np, &nd) == 0);
   const Vec pref = coulomb_3c_pairs(bo, bx, sig, opts(0.3, 1e-14));
   CHECK(nd == static_cast<int64_t>(pref.size()));
   Vec pout(pref.size());
-  CHECK(gtoint_coulomb_3c_pairs(o, x, pl.data(), np, pout.data(), nd, &op) == 0);
+  CHECK(bite_coulomb_3c_pairs(o, x, pl.data(), np, pout.data(), nd, &op) == 0);
   CHECK(pout == pref);
   const int64_t badpair[2] = {0, 1};
-  CHECK(gtoint_coulomb_3c_pairs(o, x, badpair, 1, pout.data(), nd, &op) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(bite_coulomb_3c_pairs(o, x, badpair, 1, pout.data(), nd, &op) == BITE_ERR_INVALID_ARGUMENT);
   // off and estimate modes
   op.omega = 0.0;
-  op.screening = GTOINT_SCREEN_OFF;
+  op.screening = BITE_SCREEN_OFF;
   Vec j4(bo.nbf() * bo.nbf() * bo.nbf() * bo.nbf());
-  CHECK(gtoint_coulomb_4c(o, j4.data(), static_cast<int64_t>(j4.size()), &op) == 0);
+  CHECK(bite_coulomb_4c(o, j4.data(), static_cast<int64_t>(j4.size()), &op) == 0);
   CHECK(j4 == coulomb_4c(bo, opts_off(0.0)));
-  op.screening = GTOINT_SCREEN_ESTIMATE;
+  op.screening = BITE_SCREEN_ESTIMATE;
   op.threshold = 1e-10;
   Vec j3(bo.nbf() * bo.nbf() * bx.nbf());
-  CHECK(gtoint_coulomb_3c(o, x, j3.data(), static_cast<int64_t>(j3.size()), &op) == 0);
+  CHECK(bite_coulomb_3c(o, x, j3.data(), static_cast<int64_t>(j3.size()), &op) == 0);
   CHECK(j3 == coulomb_3c(bo, bx, opts(0.0, 1e-10, Screening::Mode::Estimate)));
-  CHECK(gtoint_overlap_3c(o, x, j3.data(), static_cast<int64_t>(j3.size()), &op) == 0);
+  CHECK(bite_overlap_3c(o, x, j3.data(), static_cast<int64_t>(j3.size()), &op) == 0);
   Vec j2(bx.nbf() * bx.nbf());
-  CHECK(gtoint_coulomb_2c(x, j2.data(), static_cast<int64_t>(j2.size()), nullptr) == 0);
+  CHECK(bite_coulomb_2c(x, j2.data(), static_cast<int64_t>(j2.size()), nullptr) == 0);
   CHECK(j2 == coulomb_2c(bx));
   op.screening = 7;
-  CHECK(gtoint_coulomb_2c(x, j2.data(), static_cast<int64_t>(j2.size()), &op) == GTOINT_ERR_INVALID_ARGUMENT);
-  gtoint_basis_destroy(o);
-  gtoint_basis_destroy(x);
+  CHECK(bite_coulomb_2c(x, j2.data(), static_cast<int64_t>(j2.size()), &op) == BITE_ERR_INVALID_ARGUMENT);
+  bite_basis_destroy(o);
+  bite_basis_destroy(x);
 }
 
 TEST_CASE("screening: Screening::off() and default options") {

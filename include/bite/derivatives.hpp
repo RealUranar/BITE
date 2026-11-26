@@ -1,4 +1,4 @@
-// gtoint - first derivatives with respect to nuclear (function-centre) coordinates.
+// bite - first derivatives with respect to nuclear (function-centre) coordinates.
 //
 // ================================================================================================
 // SIGN CONVENTION (read this first)
@@ -7,7 +7,7 @@
 // where A is the centre of a basis function (or the position of a point charge). libcint's "ip"
 // integrals (int1e_ipovlp, int2e_ip1, int3c2e_ip1, ...) instead apply the ELECTRON-coordinate gradient
 // nabla_r to the first function, which is MINUS the centre derivative:
-//     gtoint d/dA  =  - libcint ip.
+//     bite d/dA  =  - libcint ip.
 // (Verified against libcint in tests/ref/test_deriv_*.cpp.) The nuclear gradient of an energy
 // E = sum D_mn X_mn is  dE/dR_atom = sum_mn D_mn dX_mn/dR_atom  with these derivatives directly.
 //
@@ -98,10 +98,10 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// Per-thread shell-block derivative engine (same rules as Engine: not thread-safe, spans valid until the
 /// next computing call on the same engine, one per thread).
@@ -216,4 +216,4 @@ std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double
                                         std::span<const double> cj, std::span<const double> ck,
                                         const ExecOptions& opt = {});
 
-}  // namespace gtoint
+}  // namespace bite

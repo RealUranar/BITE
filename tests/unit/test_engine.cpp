@@ -9,18 +9,18 @@
 #include <vector>
 
 #include "common/molecules.hpp"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.hpp"
 #include "integrals/kernels.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
 using Vec = std::vector<double>;
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 Vec to_vec(std::span<const double> s) { return Vec(s.begin(), s.end()); }

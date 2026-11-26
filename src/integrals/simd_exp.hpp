@@ -11,7 +11,7 @@
 
 #include "math/simd.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 inline simd::vd exp_neg(simd::vd x) noexcept {
   using simd::vd;
@@ -44,4 +44,4 @@ inline simd::vd exp_neg(simd::vd x) noexcept {
   return p * simd::pow2i(k1) * simd::pow2i(k2);
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

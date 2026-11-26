@@ -1,5 +1,5 @@
 // ORACLE (tests/stress only): verbatim copy of prototype-v0:src/integrals/workspace.hpp (git tag prototype-v0),
-// namespace gtoint::kernel renamed to gtoint::oracle. Independent generic McMurchie-Davidson reference.
+// namespace bite::kernel renamed to bite::oracle. Independent generic McMurchie-Davidson reference.
 // Per-thread scratch arena for integral kernels (internal header).
 //
 // Stack discipline: take a mark, allocate any number of temporaries, release back to the mark.
@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::oracle {
+namespace bite::oracle {
 
 class Workspace {
  public:
@@ -140,4 +140,4 @@ class Workspace {
   std::size_t used_ = 0;
 };
 
-}  // namespace gtoint::oracle
+}  // namespace bite::oracle

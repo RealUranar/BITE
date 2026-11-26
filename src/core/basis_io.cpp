@@ -1,4 +1,4 @@
-#include "gtoint/basis_io.hpp"
+#include "bite/basis_io.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace gtoint {
+namespace bite {
 
 namespace {
 
@@ -406,4 +406,4 @@ std::string_view element_symbol(int Z) {
   return kSymbols[static_cast<std::size_t>(Z) - 1];
 }
 
-}  // namespace gtoint
+}  // namespace bite

@@ -7,7 +7,7 @@
 
 #include "integrals/deriv_kernels.hpp"
 
-namespace gtoint::kernel::deriv {
+namespace bite::kernel::deriv {
 
 /// Shape of one derivative block.
 struct Spec {
@@ -111,4 +111,4 @@ void assemble(const Spec& s, Workspace& ws, double* out, K&& kern) {
 /// plus / minus auxiliary of a DerivShell
 inline const ShellView& aux(const DerivShell& d, int sign) noexcept { return sign > 0 ? d.plus : d.minus; }
 
-}  // namespace gtoint::kernel::deriv
+}  // namespace bite::kernel::deriv

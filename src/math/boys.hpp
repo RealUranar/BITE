@@ -16,7 +16,7 @@
 #pragma once
 #include <cstddef>
 
-namespace gtoint::math {
+namespace bite::math {
 
 inline constexpr int boys_max_m = 40;
 
@@ -49,4 +49,4 @@ struct BoysTableView {
 BoysTableView boys_table_view() noexcept;
 }  // namespace detail
 
-}  // namespace gtoint::math
+}  // namespace bite::math

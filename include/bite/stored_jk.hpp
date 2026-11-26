@@ -1,8 +1,8 @@
-// gtoint - stored four-centre integrals for repeated Coulomb / exchange builds.
+// bite - stored four-centre integrals for repeated Coulomb / exchange builds.
 //
 // For small molecules on which many Fock builds use the same integrals (SCF, wavefunction fitting):
 // StoredJK computes the unique (ab|cd) once and contracts them per call with the SAME semantics as
-// build_jk (gtoint/fock.hpp):
+// build_jk (bite/fock.hpp):
 //   J[d][mu][nu] = sum_{la si} (mu nu|la si) D[d][la][si]
 //   K[d][mu][nu] = sum_{la si} (mu la|nu si) D[d][la][si]
 // ndens densities per call (row-major nbf x nbf, one after another), J or K null = not computed, D
@@ -38,7 +38,7 @@
 // Screening::off()).
 //
 // FILE FORMAT (save / load, native binary, little or big endian as written):
-//   "GTOINTJK" | u32 version | u32 0x01020304 (endianness) | u32 sizeof(double), sizeof(size_t)
+//   "BITEJK" + two zero bytes | u32 version | u32 0x01020304 (endianness) | u32 sizeof(double), sizeof(size_t)
 //   | u64 length + basis fingerprint (angular type, normalisation, per shell: l, ncontr, nprim, centre,
 //     exponents, coefficients as given; the atom index is not part of it) | f64 omega | f64 tau_b
 //   | u64 nbf, npair, nvalues | payload (pairs, Q, nq, values) | u64 checksum of everything before it.
@@ -55,10 +55,10 @@
 #include <string>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 class StoredJK {
  public:
@@ -99,4 +99,4 @@ class StoredJK {
   std::unique_ptr<Impl> p_;
 };
 
-}  // namespace gtoint
+}  // namespace bite

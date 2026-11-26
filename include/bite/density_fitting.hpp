@@ -1,4 +1,4 @@
-// gtoint - density-contracted three-index drivers and density fitting (resolution of the identity).
+// bite - density-contracted three-index drivers and density fitting (resolution of the identity).
 //
 // The three-index tensors (mu nu|P) / <mu nu P> are NEVER stored: every shell block is computed,
 // contracted with the density matrix / fitting coefficients right away and dropped. Memory is O(nbf^2 +
@@ -49,10 +49,10 @@
 #include <string>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// Metric of a three-index contraction / density fit.
 enum class FitMetric : std::uint8_t {
@@ -188,7 +188,7 @@ class DensityFitter {
   /// In place T[row][P] -> sum_P T[row][P] X[P][Q] for nrow rows of length naux (any row meaning).
   void apply_inverse_root(std::size_t nrow, double* T) const;
   /// Full tensor over function pairs mu >= nu: out[packed_pair_index(mu, nu)][Q] with
-  /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (gtoint/drivers.hpp);
+  /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (bite/drivers.hpp);
   /// nbf (nbf + 1) / 2 * naux doubles.
   void b_tensor_packed(const Basis& orb, double* out) const;
   std::vector<double> b_tensor_packed(const Basis& orb) const;
@@ -213,4 +213,4 @@ void coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::size_t ndens, co
 std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::span<const double> D,
                                       const ExecOptions& opt = {});
 
-}  // namespace gtoint
+}  // namespace bite

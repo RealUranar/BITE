@@ -1,4 +1,4 @@
-// pnucp: W = sum_x <d_x mu| V_nuc |d_x nu> (gtoint/relativistic.hpp).
+// pnucp: W = sum_x <d_x mu| V_nuc |d_x nu> (bite/relativistic.hpp).
 //
 // Every shell s (angular momentum l, internal coefficients c) contributes two raw cartesian auxiliary
 // shells to one auxiliary basis: P_s (l+1, coefficients 2a c) and M_s (l-1, coefficients c; none for l = 0).
@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 
-#include "gtoint/relativistic.hpp"
+#include "bite/relativistic.hpp"
 #include "math/cart2sph.hpp"
 
-namespace gtoint {
+namespace bite {
 
 namespace {
 // derivative terms of cartesian component (i,j,k) along direction d: up to two (aux shell kind, comp, weight)
@@ -139,4 +139,4 @@ std::vector<double> pnucp(const Basis& basis, std::span<const PointCharge> charg
   return w;
 }
 
-}  // namespace gtoint
+}  // namespace bite

@@ -15,14 +15,14 @@
 #include <vector>
 
 #include "drivers/linalg.hpp"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.hpp"
 
-namespace gtoint::testing {
+namespace bite::testing {
 
 using Vec = std::vector<double>;
 
 inline Basis load_basis(const std::vector<Atom>& atoms, const std::string& name, Angular ang = Angular::Spherical) {
-  const auto f = std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (name + ".gbs");
+  const auto f = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (name + ".gbs");
   return make_basis(atoms, load_gaussian94(f), ang);
 }
 
@@ -189,4 +189,4 @@ inline double trace_product(const double* A, const double* B, std::size_t n2) {
   return s;
 }
 
-}  // namespace gtoint::testing
+}  // namespace bite::testing

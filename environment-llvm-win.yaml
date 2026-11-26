@@ -1,4 +1,4 @@
-name: gtoint-llvm
+name: bite-llvm
 channels:
    - conda-forge
 dependencies:

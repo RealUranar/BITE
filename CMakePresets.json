@@ -21,7 +21,7 @@
         "CMAKE_LINKER": "${sourceDir}/.mambaenv/llvm/Library/bin/lld-link.exe",
         "CMAKE_AR": "${sourceDir}/.mambaenv/llvm/Library/bin/llvm-lib.exe",
         "CMAKE_MAKE_PROGRAM": "${sourceDir}/.mambaenv/env/Library/bin/ninja.exe",
-        "GTOINT_ENV_PREFIX": "${sourceDir}/.mambaenv/env"
+        "BITE_ENV_PREFIX": "${sourceDir}/.mambaenv/env"
       }
     },
     {
@@ -53,14 +53,14 @@
       "inherits": "common-base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
-        "GTOINT_OPENMP": "SYSTEM",
-        "GTOINT_BLAS": "NONE",
-        "GTOINT_WITH_LIBCINT_REF": "OFF"
+        "BITE_OPENMP": "SYSTEM",
+        "BITE_BLAS": "NONE",
+        "BITE_WITH_LIBCINT_REF": "OFF"
       }
     },
     {
       "name": "linux-clang-release",
-      "displayName": "Linux clang Release (system clang >= 14, system OpenMP; BLAS: -DGTOINT_BLAS=OPENBLAS optional)",
+      "displayName": "Linux clang Release (system clang >= 14, system OpenMP; BLAS: -DBITE_BLAS=OPENBLAS optional)",
       "inherits": "linux-base",
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
@@ -69,7 +69,7 @@
     },
     {
       "name": "linux-gcc-release",
-      "displayName": "Linux GCC Release (g++ >= 11, libgomp; BLAS: -DGTOINT_BLAS=OPENBLAS optional)",
+      "displayName": "Linux GCC Release (g++ >= 11, libgomp; BLAS: -DBITE_BLAS=OPENBLAS optional)",
       "inherits": "linux-base",
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "g++",
@@ -78,15 +78,15 @@
     },
     {
       "name": "macos-clang-release",
-      "displayName": "macOS AppleClang Release (Accelerate; OpenMP off, opt in: -DGTOINT_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp))",
+      "displayName": "macOS AppleClang Release (Accelerate; OpenMP off, opt in: -DBITE_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp))",
       "inherits": "common-base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "GTOINT_OPENMP": "OFF",
-        "GTOINT_BLAS": "ACCELERATE",
-        "GTOINT_WITH_LIBCINT_REF": "OFF"
+        "BITE_OPENMP": "OFF",
+        "BITE_BLAS": "ACCELERATE",
+        "BITE_WITH_LIBCINT_REF": "OFF"
       }
     }
   ]

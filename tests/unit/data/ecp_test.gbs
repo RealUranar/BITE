@@ -1,4 +1,4 @@
-! Hand-written test file for gtoint's Gaussian94 basis + ECP readers (tests/unit/test_ecp_io.cpp).
+! Hand-written test file for bite's Gaussian94 basis + ECP readers (tests/unit/test_ecp_io.cpp).
 ! Basis sets: made-up exponents and coefficients (not a real basis set).
 ! RB-ECP: the real def2 ECP of Rb (ECP28MWB, 28 core electrons), parameters copied from the def2-svp entry of
 !   occ's basis library (occ/share/basis/def2-svp.json, Basis Set Exchange data).

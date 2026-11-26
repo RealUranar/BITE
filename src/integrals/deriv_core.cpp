@@ -5,7 +5,7 @@
 
 #include "integrals/deriv_detail.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace deriv {
 
@@ -85,10 +85,10 @@ std::size_t out_size(const Spec& s) noexcept {
 
 DerivShell make_deriv_shell(const ShellView& s, Workspace& ws) {
   if (s.l < 0 || s.l > deriv_max_l)
-    throw std::invalid_argument("gtoint::kernel: differentiated shell has l = " + std::to_string(s.l) +
+    throw std::invalid_argument("bite::kernel: differentiated shell has l = " + std::to_string(s.l) +
                                 " outside [0, " + std::to_string(deriv_max_l) + "]");
   if (s.nprim < 1 || s.ncontr < 1 || !s.exps || !s.coefs || !s.center)
-    throw std::invalid_argument("gtoint::kernel: malformed ShellView");
+    throw std::invalid_argument("bite::kernel: malformed ShellView");
   DerivShell d;
   d.base = s;
   const std::size_t np = static_cast<std::size_t>(s.nprim), nc = static_cast<std::size_t>(s.ncontr);
@@ -110,4 +110,4 @@ DerivShell make_deriv_shell(const ShellView& s, Workspace& ws) {
   return d;
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

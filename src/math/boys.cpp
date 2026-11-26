@@ -23,7 +23,7 @@
 
 #include <cmath>
 
-namespace gtoint::math {
+namespace bite::math {
 namespace {
 
 constexpr double kH = 0.125;      // grid spacing (exact binary)
@@ -203,4 +203,4 @@ void boys_batch(int mmax, const double* T, std::size_t n, double* F) noexcept {
   for (std::size_t i = 0; i < n; ++i) boys_one(tab, mmax, T[i], F + i, n);
 }
 
-}  // namespace gtoint::math
+}  // namespace bite::math

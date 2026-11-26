@@ -14,12 +14,12 @@
 #include "common/compare.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/basis_io.hpp"
+#include "bite/basis_io.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
@@ -314,7 +314,7 @@ Vec dd_block(const ShellView& sa, const ShellView& sb, int op, const Origin& o) 
 }
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 std::vector<PointCharge> nuclei(const std::vector<Atom>& atoms) {

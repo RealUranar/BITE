@@ -1,4 +1,4 @@
-// Batched point potentials (gtoint/point_potential.hpp):
+// Batched point potentials (bite/point_potential.hpp):
 //  * point_potential[g] == -nuclear(basis, {unit charge at r_g}) for omega = 0; for omega > 0 the erf potential of
 //    a point equals the 1/r potential of a unit-charge Gaussian exp(-w^2 r^2) (w^2/pi)^{3/2}, i.e. coulomb_3c with a
 //    one-shell auxiliary basis (Raw normalisation); erfc = 1/r - erf. Random shells l <= 5 (and one l = 7, 10
@@ -15,10 +15,10 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/point_potential.hpp"
+#include "bite/point_potential.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

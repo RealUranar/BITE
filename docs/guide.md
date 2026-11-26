@@ -1,6 +1,6 @@
-# gtoint user guide
+# bite user guide
 
-Contents: [1 Building](#1-building-and-configuration) - [2 Using it](#2-using-gtoint-from-your-project) -
+Contents: [1 Building](#1-building-and-configuration) - [2 Using it](#2-using-bite-from-your-project) -
 [3 Basis sets](#3-defining-a-basis) - [4 Computing integrals](#4-computing-integrals-three-levels) -
 [5 Operators](#5-operators-and-parameters) - [6 Screening](#6-screening) - [7 Threading](#7-threading) -
 [8 Derivatives](#8-derivatives) - [9 Packed / pair outputs](#9-packed-and-pair-list-outputs) -
@@ -21,82 +21,82 @@ environment; see the platform table in the [README](../README.md) for what has b
 
     cmake -P cmake/Bootstrap.cmake                                   # once: .mambaenv/llvm (clang) and .mambaenv/env (MKL, iomp, ninja)
     powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
-    cmake --install build\win-clang-release --prefix D:\gtoint       # headers, gtoint.lib, CMake package
+    cmake --install build\win-clang-release --prefix D:\bite       # headers, bite.lib, CMake package
 
 `tools\build.ps1` is the single entry point (configure, build, ctest; raw logs in `<builddir>\logs\`;
 `-BuildDir`, `-Target`, `-Label`, `-Filter`, `-Clean`, `-CMakeArgs '-DOPTION=value'`). Plain CMake needs a Visual Studio x64 developer environment
 (`build.ps1` imports it); the presets are in `CMakePresets.json`.
-The library is built **static** by default (`gtoint::gtoint`); `-DGTOINT_BUILD_SHARED=ON` (or `BUILD_SHARED_LIBS=ON`)
-builds `gtoint.dll`/`libgtoint.so` instead (section 1.1). Tests and verification: [verification.md](verification.md).
+The library is built **static** by default (`bite::bite`); `-DBITE_BUILD_SHARED=ON` (or `BUILD_SHARED_LIBS=ON`)
+builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [verification.md](verification.md).
 
 | option (cache variable) | values, default | what it implies for you |
 |---|---|---|
-| `GTOINT_OPENMP` | `OFF` / `LLVM` / `IOMP`; default `IOMP` on Windows and Linux x86-64, `LLVM` on macOS, else `OFF` | `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `gtoint_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
-| `GTOINT_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` (Windows, Linux x86-64), `ACCELERATE` (macOS), else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). |
-| `GTOINT_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
-| `GTOINT_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
-| `GTOINT_BUILD_TESTS` | `ON` | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
-| `GTOINT_BUILD_BENCH` | `OFF` | `gtoint_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
-| `GTOINT_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
-| `GTOINT_ENV_PREFIX` | `<source>/.mambaenv/env` | prefix of MKL / Intel OpenMP. |
+| `BITE_OPENMP` | `OFF` / `LLVM` / `IOMP`; default `IOMP` on Windows and Linux x86-64, `LLVM` on macOS, else `OFF` | `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `bite_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
+| `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` (Windows, Linux x86-64), `ACCELERATE` (macOS), else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). |
+| `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
+| `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
+| `BITE_BUILD_TESTS` | `ON` | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
+| `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
+| `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
+| `BITE_ENV_PREFIX` | `<source>/.mambaenv/env` | prefix of MKL / Intel OpenMP. |
 
-`gtoint::build_info()` (C: `gtoint_build_info()`) reports the configuration of the library you are linked
-against, e.g. `openmp=IOMP blas=MKL arch=x86-64-v3`; `gtoint::version_string()` is `major.minor.patch`.
+`bite::build_info()` (C: `bite_build_info()`) reports the configuration of the library you are linked
+against, e.g. `openmp=IOMP blas=MKL arch=x86-64-v3`; `bite::version_string()` is `major.minor.patch`.
 
 ### 1.1 Shared library
 
-    tools\build.ps1 -Preset win-clang-release -BuildDir build\shared -CMakeArgs "-DGTOINT_BUILD_SHARED=ON" -Test
+    tools\build.ps1 -Preset win-clang-release -BuildDir build\shared -CMakeArgs "-DBITE_BUILD_SHARED=ON" -Test
 
-The C ABI is marked `GTOINT_API` (`gtoint.h`; `GTOINT_BUILDING_SHARED` while building, `GTOINT_SHARED` for
-consumers: both set by CMake and by the exported `gtoint::gtoint` target). The **C++ API is exported too**
-(Windows: `WINDOWS_EXPORT_ALL_SYMBOLS`; elsewhere default visibility). `cmake --install` puts `gtoint.dll`
-in `<prefix>/bin` and the import library in `lib`; `find_package(gtoint)` works as for a static build
-(`gtoint_SHARED` is `ON`). On Windows the consumer needs `<prefix>/bin` (and `libiomp5md.dll`) on `PATH` or
+The C ABI is marked `BITE_API` (`bite.h`; `BITE_BUILDING_SHARED` while building, `BITE_SHARED` for
+consumers: both set by CMake and by the exported `bite::bite` target). The **C++ API is exported too**
+(Windows: `WINDOWS_EXPORT_ALL_SYMBOLS`; elsewhere default visibility). `cmake --install` puts `bite.dll`
+in `<prefix>/bin` and the import library in `lib`; `find_package(bite)` works as for a static build
+(`bite_SHARED` is `ON`). On Windows the consumer needs `<prefix>/bin` (and `libiomp5md.dll`) on `PATH` or
 next to the executable. The shared build adds the ctest entry `examples.python_ctypes`, which runs
-`examples/python_ctypes/gtoint_water.py` against the built DLL (needs Python 3, no numpy). The DLL is large
+`examples/python_ctypes/bite_water.py` against the built DLL (needs Python 3, no numpy). The DLL is large
 because MKL is linked statically.
 
-## 2. Using gtoint from your project
+## 2. Using bite from your project
 
 CMake (the package config transports compile flags, the OpenMP runtime and MKL):
 
-    find_package(gtoint CONFIG REQUIRED)                 # -DCMAKE_PREFIX_PATH=<install prefix>
+    find_package(bite CONFIG REQUIRED)                 # -DCMAKE_PREFIX_PATH=<install prefix>
     add_executable(app main.cpp)
-    target_link_libraries(app PRIVATE gtoint::gtoint)
-    if(gtoint_OPENMP_RUNTIME AND EXISTS "${gtoint_OPENMP_RUNTIME}")      # Windows + Intel OpenMP
+    target_link_libraries(app PRIVATE bite::bite)
+    if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")      # Windows + Intel OpenMP
       add_custom_command(TARGET app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${gtoint_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:app>")
+        "${bite_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:app>")
     endif()
 
 Use the same compiler family (and CRT setting) as the installed library. Pure C programs link through
 a C++ linker: enable `CXX` next to `C` in `project()` (`examples/c_api/CMakeLists.txt`).
 
-* **C++:** `#include <gtoint/gtoint.hpp>` (namespace `gtoint`).
-* **C:** `#include <gtoint/gtoint.h>`; see section 2.1.
+* **C++:** `#include <bite/bite.hpp>` (namespace `bite`).
+* **C:** `#include <bite/bite.h>`; see section 2.1.
 * **Fortran:** `iso_c_binding` interfaces to the C ABI, see `examples/fortran_overlap/main.f90`
   (not compiled here: no Fortran compiler was available). Arrays are row-major: a Fortran array
   `T(nk,nj,ni)` receives the C tensor `[i][j][k]`.
-* **Python:** `ctypes` against a shared build (section 1.1), `examples/python_ctypes/gtoint_water.py`
+* **Python:** `ctypes` against a shared build (section 1.1), `examples/python_ctypes/bite_water.py`
   (run by ctest in the shared configuration).
 
 ### 2.1 The C API in one page
 
-* **Status and errors.** Every function that can fail returns an `int` (`GTOINT_OK` = 0); the message is
-  `gtoint_last_error()` (one thread-local channel for everything). Handles are opaque; `*_create` sets `*out`
+* **Status and errors.** Every function that can fail returns an `int` (`BITE_OK` = 0); the message is
+  `bite_last_error()` (one thread-local channel for everything). Handles are opaque; `*_create` sets `*out`
   to NULL on failure and `*_destroy(NULL)` is fine.
 * **One calling form.** Each whole-tensor driver exists once:
-  `gtoint_<name>(handles, parameters, input arrays, double* out, int64_t nout, const gtoint_exec_options* opts)`.
+  `bite_<name>(handles, parameters, input arrays, double* out, int64_t nout, const bite_exec_options* opts)`.
   `opts = NULL` means the defaults (all threads, `omega = 0`, rigorous screening, threshold 1e-14); to change
-  something call `gtoint_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`,
-  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `gtoint_build_jk`, default
-  4 GiB, must be >= 0). Always initialise with `gtoint_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`gtoint_fit_options_init`).
+  something call `bite_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`,
+  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `bite_build_jk`, default
+  4 GiB, must be >= 0). Always initialise with `bite_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`bite_fit_options_init`).
   Shell-block engine functions have no options and take a plain `omega` where they have one.
 * **Lengths.** Outputs carry their capacity in doubles (`nout`, `nJ`, `nc`, ...): too small gives
-  `GTOINT_ERR_BUFFER_TOO_SMALL`, nothing is written, and `out = NULL, nout = 0` is a size query. Inputs whose
+  `BITE_ERR_BUFFER_TOO_SMALL`, nothing is written, and `out = NULL, nout = 0` is a size query. Inputs whose
   size is a product or sum carry their exact length (`nD`, `nc`, `nexponents`, ...): a mismatch gives
-  `GTOINT_ERR_INVALID_ARGUMENT`. Arrays indexed by an entity count (`nshell`, `natom`, `ncharge`, `npair`) have
-  exactly that many entries. Size helpers: `gtoint_basis_nbf`, `gtoint_pair_blocks_size`, `gtoint_fitter_naux`,
-  `gtoint_multipole_ncomp`, `*_significant_pairs` with `pairs = NULL`.
+  `BITE_ERR_INVALID_ARGUMENT`. Arrays indexed by an entity count (`nshell`, `natom`, `ncharge`, `npair`) have
+  exactly that many entries. Size helpers: `bite_basis_nbf`, `bite_pair_blocks_size`, `bite_fitter_naux`,
+  `bite_multipole_ncomp`, `*_significant_pairs` with `pairs = NULL`.
 * **Types.** Counts, sizes, indices (shells, functions, atoms, pairs) and `ndens`/`nvec` are `int64_t`; `int`
   only for status, `l`, `order`, per-shell `nprim`/`ncontr`, atomic numbers, thread counts and flags/enums.
 
@@ -112,7 +112,7 @@ p shells ordered (y, z, x), contraction index slowest.
 **From arrays** (also general contractions: `ncontr` functions sharing the primitives):
 
 ```cpp
-    gtoint::Shell p;  // p shell, 2 primitives, 2 contracted functions
+    bite::Shell p;  // p shell, 2 primitives, 2 contracted functions
     p.l = 1;
     p.center = {0.0, 0.0, 0.0};
     p.exponents = {1.2, 0.3};
@@ -120,22 +120,22 @@ p shells ordered (y, z, x), contraction index slowest.
                       0.2, 0.9};  // contracted function 1: coefficients[1*nprim + p]
     p.ncontr = 2;
     // ... a second shell s ...
-    const gtoint::Basis b({p, s}, gtoint::Angular::Spherical);  // Normalization::Unit
+    const bite::Basis b({p, s}, bite::Angular::Spherical);  // Normalization::Unit
 ```
 
 With `s` an s shell at z = 1.5 bohr this gives `nshell = 2`, `nbf = 7` (p: 2 x 3, s: 1), `offset(1) = 6`.
 Function `k = 1`, component `x` of shell 0 has index `0 + 1*3 + 2 = 5`; its self-overlap is 1 (`Unit`),
 its overlap with `x`, `k = 0` is 0.933131384419, with `y`, `k = 0` it is 0 (printed by the snippet).
-C: `gtoint_basis_create(&h, nshell, l, centers, nprim, ncontr, exponents, nexponents, coefficients, ncoefficients,
+C: `bite_basis_create(&h, nshell, l, centers, nprim, ncontr, exponents, nexponents, coefficients, ncoefficients,
 spherical, normalization)` with flat arrays (`centers[3*i..]`, exponents of shell 0, then shell 1, ...; per shell
 `ncontr*nprim` coefficients, contraction-major; the two lengths are checked against the sums) -
-`examples/python_ctypes/gtoint_water.py` shows it.
+`examples/python_ctypes/bite_water.py` shows it.
 
 **From Gaussian94 files** (as downloaded from the Basis Set Exchange, format "gaussian94"):
 
 ```cpp
-    const gtoint::BasisSet set = gtoint::load_gaussian94(path);   // or parse_gaussian94(text)
-    const gtoint::Basis basis = gtoint::make_basis(water, set, gtoint::Angular::Spherical);
+    const bite::BasisSet set = bite::load_gaussian94(path);   // or parse_gaussian94(text)
+    const bite::Basis basis = bite::make_basis(water, set, bite::Angular::Spherical);
 ```
 
 `make_basis(atoms, set, angular, norm)` takes `std::span<const Atom>` (`{Z, {x,y,z}}` in bohr) and places the
@@ -169,7 +169,7 @@ to import coefficients from another program that already contains its normalisat
 ### 4.1 Whole tensors (`drivers.hpp`)
 
 ```cpp
-    const std::vector<double> S = gtoint::overlap(basis), T = gtoint::kinetic(basis);  // row-major nbf x nbf
+    const std::vector<double> S = bite::overlap(basis), T = bite::kinetic(basis);  // row-major nbf x nbf
 ```
 
 Each driver exists in two forms: returning a `std::vector<double>`, or writing into your buffer
@@ -177,8 +177,8 @@ Each driver exists in two forms: returning a `std::vector<double>`, or writing i
 `ExecOptions` selects threads, `omega` and screening. The list: `overlap`, `overlap(bra, ket)`,
 `kinetic`, `nuclear(basis, charges)`, `multipole(basis, origin, order)`, `coulomb_2c(aux)` and
 `coulomb_2c(bra, ket)`, `coulomb_3c(orb, aux)`, `overlap_3c(orb, aux)`, `coulomb_4c(orb)`, packed and
-pair-list three-centre tensors. The C counterparts are `gtoint_overlap`, `gtoint_kinetic`, ... (section 2.1):
-buffer capacity `nout` in doubles, trailing `gtoint_exec_options*` (NULL = defaults).
+pair-list three-centre tensors. The C counterparts are `bite_overlap`, `bite_kinetic`, ... (section 2.1):
+buffer capacity `nout` in doubles, trailing `bite_exec_options*` (NULL = defaults).
 
 The vector-returning overloads value-initialise their result serially; for very large tensors
 use the pointer form with a buffer you allocated and touched once.
@@ -199,11 +199,11 @@ see conventions section 5; `Engine::dim(s)` is the extent of one index.
     std::vector<double> S(n * n, 0.0);
     std::atomic<std::size_t> next{0};
     auto work = [&] {
-      gtoint::Engine eng(orb.angular());  // per-thread engine; the Basis is shared read-only
+      bite::Engine eng(orb.angular());  // per-thread engine; the Basis is shared read-only
       for (std::size_t i; (i = next.fetch_add(1)) < orb.nshell();) {
-        const gtoint::ShellView a = orb.shell(i);
+        const bite::ShellView a = orb.shell(i);
         for (std::size_t j = 0; j <= i; ++j) {
-          const gtoint::ShellView b = orb.shell(j);
+          const bite::ShellView b = orb.shell(j);
           const std::span<const double> blk = eng.overlap(a, b);  // [dim a][dim b], valid until the next call
           const int da = eng.dim(a), db = eng.dim(b);
           for (int p = 0; p < da; ++p)
@@ -222,7 +222,7 @@ see conventions section 5; `Engine::dim(s)` is the extent of one index.
 The result equals the driver's `overlap(orb)` bit for bit (printed difference 0). The same pattern
 with `#pragma omp parallel` works, provided each thread constructs its own engine. An engine call
 throws `std::invalid_argument` for malformed shells or a wrong angular type. The C functions
-(`gtoint_engine_create`, `gtoint_engine_overlap(e, basis_a, ia, basis_b, ib, out, nout, &nwritten)`, ...)
+(`bite_engine_create`, `bite_engine_overlap(e, basis_a, ia, basis_b, ib, out, nout, &nwritten)`, ...)
 copy the block into your buffer and report the needed size in `nwritten` when `nout` is too small.
 
 ### 4.3 Density-contracted drivers (`density_fitting.hpp`, `fock.hpp`)
@@ -257,18 +257,18 @@ The workflow below is `examples/df_fit/main.cpp` (core-Hamiltonian density of wa
 5 doubly occupied orbitals; `N = Tr(DS) = 10`; def2-universal-jkfit, `naux = 113`):
 
 ```cpp
-    const gtoint::JKResult jk = gtoint::build_jk(orb, D, /*want_j=*/true, /*want_k=*/false);
+    const bite::JKResult jk = bite::build_jk(orb, D, /*want_j=*/true, /*want_k=*/false);
     const double rho_rho = dot(D, jk.J);  // (rho|rho) = Tr(D J[D])
     ...
-      gtoint::FitOptions opt;  // metric Coulomb, omega 0, rigorous screening 1e-14
+      bite::FitOptions opt;  // metric Coulomb, omega 0, rigorous screening 1e-14
       opt.conserve_charge = conserve;
-      const gtoint::DensityFitter fitter(aux, opt);
-      std::vector<gtoint::FitResult> res;
+      const bite::DensityFitter fitter(aux, opt);
+      std::vector<bite::FitResult> res;
       const std::vector<double> c = fitter.fit(orb, D, &res);  // c[P], naux values for one density
-      const gtoint::FitResult& r = res[0];
+      const bite::FitResult& r = res[0];
       const double err2 = r.error_norm(rho_rho);  // ||rho - rho_fit||^2 in the Coulomb metric
     ...
-    const Mat J_ri2 = gtoint::coulomb_matrix_ri(orb, aux, D);  // one-shot: plain Coulomb fit
+    const Mat J_ri2 = bite::coulomb_matrix_ri(orb, aux, D);  // one-shot: plain Coulomb fit
 ```
 
 Output (`df_fit`):
@@ -281,7 +281,7 @@ Output (`df_fit`):
 The plain Coulomb fit does not conserve the electron number (10.00074); `conserve_charge` restores it
 exactly at a negligible change of the fit error. The RI error of `J` (9e-5 here) is the property of the
 fitting basis, not of the integrals. `examples/c_df` runs the same workflow through the C ABI
-(`gtoint_fitter_create`, `gtoint_fitter_fit`, `gtoint_fitter_coulomb_matrix`, `gtoint_build_jk`) with a
+(`bite_fitter_create`, `bite_fitter_fit`, `bite_fitter_coulomb_matrix`, `bite_build_jk`) with a
 diagonal model density.
 
 ## 5. Operators and parameters
@@ -289,15 +289,15 @@ diagonal model density.
 All signs and definitions: [conventions.md](conventions.md#4-operators-and-sign-conventions).
 
 ```cpp
-    const std::vector<gtoint::PointCharge> charges = {{+1.0, {0.0, 0.0, 3.0}}, {-0.5, {1.0, 0.0, -2.0}}};
-    const auto V = gtoint::nuclear(orb, charges);  // -sum_C q_C <mu|1/|r-R_C||nu>
+    const std::vector<bite::PointCharge> charges = {{+1.0, {0.0, 0.0, 3.0}}, {-0.5, {1.0, 0.0, -2.0}}};
+    const auto V = bite::nuclear(orb, charges);  // -sum_C q_C <mu|1/|r-R_C||nu>
     const std::array<double, 3> origin = {0.0, 0.0, 0.0};
-    const auto dip = gtoint::multipole(orb, origin, 1);  // [3][mu][nu]: x, y, z
-    gtoint::ExecOptions opt;
+    const auto dip = bite::multipole(orb, origin, 1);  // [3][mu][nu]: x, y, z
+    bite::ExecOptions opt;
     opt.omega = 0.4;
-    const auto lr = gtoint::coulomb_2c(aux, opt);
+    const auto lr = bite::coulomb_2c(aux, opt);
     opt.omega = -0.4;
-    const auto sr = gtoint::coulomb_2c(aux, opt);
+    const auto sr = bite::coulomb_2c(aux, opt);
 ```
 
 * **Nuclear attraction** takes any list of point charges (positive = attractive, negative allowed, any
@@ -308,7 +308,7 @@ All signs and definitions: [conventions.md](conventions.md#4-operators-and-sign-
   overlaps of shifted-power shells.
 * **Range separation** `omega`: `0` -> `1/r`, `> 0` -> `erf(omega r)/r`, `< 0` -> `erfc(|omega| r)/r`;
   `erf + erfc = 1/r`: for `(P|Q)` of water/def2-universal-jkfit with `omega = +-0.4` the largest deviation of the sum
-  from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `gtoint_exec_options::omega`; the
+  from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `bite_exec_options::omega`; the
   shell-block engine functions take a plain `omega` argument).
 
 ## 6. Screening
@@ -336,8 +336,8 @@ to `max|result|` (water, benzene, decane, Fe(CO)5, water dimer at 10 A, SVP/TZVP
 contraction <= 3e-15, three-centre overlap <= 2.2e-14, `J`/`K` <= 1e-15; at `1e-12` / `1e-9` the absolute
 error stays below 5e-12 / 6e-9 (`gamma`) and 8e-13 / 8e-10 (`J`, `K`).
 
-**Switching off:** `opt.screening = gtoint::Screening::off();` (or `enabled = false` or `threshold = 0`;
-C: `screening = GTOINT_SCREEN_OFF`). Every unique shell tuple is then computed. On the water example the
+**Switching off:** `opt.screening = bite::Screening::off();` (or `enabled = false` or `threshold = 0`;
+C: `screening = BITE_SCREEN_OFF`). Every unique shell tuple is then computed. On the water example the
 default and the unscreened `coulomb_3c` are identical (difference 0); screening only removes blocks in
 larger or more extended systems.
 
@@ -352,16 +352,16 @@ auxiliaries. The gain over `Rigorous` is small for `1/r` and erf. Use it only wh
 system class, and keep `Rigorous` for reference results.
 
 ```cpp
-    gtoint::ExecOptions loose;
+    bite::ExecOptions loose;
     loose.screening.threshold = 1e-8;
-    loose.screening.mode = gtoint::Screening::Mode::Estimate;
+    loose.screening.mode = bite::Screening::Mode::Estimate;
 ```
 
 ## 7. Threading
 
-Library threads are OpenMP threads (`GTOINT_OPENMP` != `OFF`).
+Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
 
-* `ExecOptions::nthreads` (C: `gtoint_exec_options::nthreads`): number of threads of the team;
+* `ExecOptions::nthreads` (C: `bite_exec_options::nthreads`): number of threads of the team;
   `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. The library never
   calls `omp_set_num_threads` and does not change the caller's OpenMP ICVs.
 * Work is cut into tasks of about equal estimated cost (shell pair x range of kets or auxiliary shells),
@@ -374,17 +374,17 @@ Library threads are OpenMP threads (`GTOINT_OPENMP` != `OFF`).
   too. The one exception is the factorisation of the fitting metric in `DensityFitter`: `gamma` is bit-identical,
   but with MKL the Cholesky / solve results may differ in the last bits between thread counts
   (`c` agrees to about `1e-16 x condition`); the solve is done vector by vector, so it does not depend on how
-  many densities are fitted together. Identical results between *different builds* (compiler, `GTOINT_ARCH`,
+  many densities are fitted together. Identical results between *different builds* (compiler, `BITE_ARCH`,
   OpenMP on/off) are not claimed.
 * **Your OpenMP.** The drivers open their own `omp parallel num_threads(nt)` region. Called from inside
   one of your parallel regions they follow the ordinary OpenMP nesting rules (by default a nested region is
   executed by a single thread), so call them from serial code or pass `nthreads = 1` when you parallelise
   over geometries or densities yourself. `Engine`/`DerivEngine` do no threading: use one per thread (OpenMP or
   `std::thread`, section 4.2).
-* **MKL threads** (`GTOINT_BLAS=MKL`) are used only by the linear algebra of the density fitter. With
+* **MKL threads** (`BITE_BLAS=MKL`) are used only by the linear algebra of the density fitter. With
   `nthreads > 0` the library sets MKL's *thread-local* thread count to `nthreads` for the duration of each
   call (and restores it); with `nthreads <= 0` MKL keeps its own default (`MKL_NUM_THREADS`/`OMP_NUM_THREADS`).
-  With `GTOINT_OPENMP` = `LLVM` or `OFF`, MKL is the sequential variant. MKL threading is `intel_thread`,
+  With `BITE_OPENMP` = `LLVM` or `OFF`, MKL is the sequential variant. MKL threading is `intel_thread`,
   i.e. Intel OpenMP: the same runtime as the drivers.
 
 ## 8. Derivatives
@@ -418,8 +418,8 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
 
 ```cpp
-    const std::vector<double> gV = gtoint::nuclear_gradient(basis, q, D);  // Tr(D dV/dR_a)
-    const std::vector<double> gS = gtoint::overlap_gradient(basis, W);     // Tr(W dS/dR_a)
+    const std::vector<double> gV = bite::nuclear_gradient(basis, q, D);  // Tr(D dV/dR_a)
+    const std::vector<double> gS = bite::overlap_gradient(basis, W);     // Tr(W dS/dR_a)
     std::vector<double> g(3 * std::size_t(natom));
     for (std::size_t i = 0; i < g.size(); ++i) g[i] = gV[i] - gS[i];
 ```
@@ -434,20 +434,20 @@ For large systems the dense `[mu][nu][P]` tensor wastes half its memory (`mu <->
 on negligible blocks. Index formulas: [conventions.md](conventions.md#5-tensor-layouts).
 
 ```cpp
-    const auto packed = gtoint::coulomb_3c_packed(orb, aux);
-    ... packed[gtoint::packed_pair_index(mu, nu) * naux + P] ...   // mu >= nu; pair = mu(mu+1)/2 + nu
-    const auto pairs = gtoint::coulomb_3c_significant_pairs(orb, aux, loose);   // std::vector<gtoint::ShellPair>{i, j}, i >= j
-    std::vector<double> blocks(gtoint::pair_blocks_size(orb, aux, pairs));
-    gtoint::coulomb_3c_pairs(orb, aux, pairs, blocks.data(), loose);
+    const auto packed = bite::coulomb_3c_packed(orb, aux);
+    ... packed[bite::packed_pair_index(mu, nu) * naux + P] ...   // mu >= nu; pair = mu(mu+1)/2 + nu
+    const auto pairs = bite::coulomb_3c_significant_pairs(orb, aux, loose);   // std::vector<bite::ShellPair>{i, j}, i >= j
+    std::vector<double> blocks(bite::pair_blocks_size(orb, aux, pairs));
+    bite::coulomb_3c_pairs(orb, aux, pairs, blocks.data(), loose);
 ```
 
 Water/def2-SVP + jkfit: packed size `n(n+1)/2 * naux = 33900` doubles (dense: 65088); packed values equal the dense
 ones (max difference 0). With `Estimate`/1e-8 all 78 shell pairs survive here (36386 doubles in the pair-list).
 `*_significant_pairs` keeps the shell pairs `i >= j` (sorted by `i`, then `j`) that have at least one auxiliary
 block above the screening threshold (all pairs with screening off); `pair_blocks_size` is
-`sum dim(i) dim(j) naux`. You may pass any pair list with `j <= i`. The C ABI: `gtoint_coulomb_3c_packed`,
-`gtoint_coulomb_3c_significant_pairs` (size query with `pairs = NULL`), `gtoint_pair_blocks_size`,
-`gtoint_coulomb_3c_pairs`, and the `*_overlap_3c_*` twins.
+`sum dim(i) dim(j) naux`. You may pass any pair list with `j <= i`. The C ABI: `bite_coulomb_3c_packed`,
+`bite_coulomb_3c_significant_pairs` (size query with `pairs = NULL`), `bite_pair_blocks_size`,
+`bite_coulomb_3c_pairs`, and the `*_overlap_3c_*` twins.
 
 ## 10. Error handling
 
@@ -461,19 +461,19 @@ block above the screening threshold (all pairs with screening off); `pair_blocks
 | `std::bad_alloc` | tensors or workspaces too large |
 
 A failed driver leaves its output buffer in an unspecified state. Printed examples:
-`gtoint::Basis: shell 0: exponents must be finite and > 0`; `gtoint: bases combined in one call must
+`bite::Basis: shell 0: exponents must be finite and > 0`; `bite: bases combined in one call must
 have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for element Z=60`.
 
-**C ABI.** No exception crosses it. Every function returns an `int`: `GTOINT_OK` (0),
-`GTOINT_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `GTOINT_ERR_BUFFER_TOO_SMALL` (2),
-`GTOINT_ERR_IO` (3: basis file unreadable/malformed, element missing), `GTOINT_ERR_OUT_OF_MEMORY` (4),
-`GTOINT_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `gtoint_last_error()` returns the message
-of the **calling thread** (valid until the next gtoint call on that thread; never NULL). It is the only
+**C ABI.** No exception crosses it. Every function returns an `int`: `BITE_OK` (0),
+`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `BITE_ERR_BUFFER_TOO_SMALL` (2),
+`BITE_ERR_IO` (3: basis file unreadable/malformed, element missing), `BITE_ERR_OUT_OF_MEMORY` (4),
+`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `bite_last_error()` returns the message
+of the **calling thread** (valid until the next bite call on that thread; never NULL). It is the only
 error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
 `*_destroy(NULL)` is fine. Capacities and lengths are checked as described in section 2.1; the engine
 functions store the required size in `*nwritten` when `nout` is too small. Example (Python, `ctypes`):
 
-    expected error: gtoint status 3: cannot open basis file: data/basis\no-such-basis.gbs
+    expected error: bite status 3: cannot open basis file: data/basis\no-such-basis.gbs
 
 ## 11. Memory and practical limits
 
@@ -508,7 +508,7 @@ after a call returns:
 | `coulomb_4c` packed scratch buffer (process-wide) | 512 MiB | one buffer; larger ones are freed after the call |
 
 With 32 OpenMP threads this is at most about 2.8 GiB (in practice far less: the workspaces only grow to what
-the largest shell tuple needed). `gtoint::release_memory()` (`drivers.hpp`; C: `gtoint_release_memory()`)
+the largest shell tuple needed). `bite::release_memory()` (`drivers.hpp`; C: `bite_release_memory()`)
 frees all of it, e.g. after the integral phase of a program; the next driver call allocates afresh. It is
 thread-safe, but call it while no driver is running (a buffer that a concurrent call is using is skipped and
 stays allocated). Per-call buffers (outputs, `build_jk` accumulators capped by `ExecOptions::buffer_bytes`,
@@ -519,7 +519,7 @@ the contracted drivers' partial sums) are always freed before a driver returns.
 Integrals are evaluated to double precision (target ~1e-14 absolute at the kernels' own accuracy, see the
 tests: golden data, identities, comparison with libcint). Screening adds at most the threshold (section 6).
 Independent measurements, including digit loss of libcint for high total angular momentum (three-centre
-overlap `L = la+lb+lc > 7`, one-electron integrals `la+lb > 8`) where gtoint stays near 1e-14, are in
+overlap `L = la+lb+lc > 7`, one-electron integrals `la+lb > 8`) where bite stays near 1e-14, are in
 [libcint_accuracy_notes.md](libcint_accuracy_notes.md). Timings against libcint: [benchmarks.md](benchmarks.md).
 If you compare with libcint, remember that the two programs differ in primitive and block cutoffs
 (libcint: `PTR_EXPCUTOFF`, default 60) and that for cartesian shells with `l >= 2` the *normalisation* differs

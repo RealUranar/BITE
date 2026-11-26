@@ -43,7 +43,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_box.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -172,13 +172,13 @@ const GatherPlan& gather_plan(Angular ang, int lc, int Lb) {
 }
 
 void check_same_ang(const ShellPairData& x, const ShellPairData& y) {
-  if (x.ang != y.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+  if (x.ang != y.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
 }
 
 // ---- (ab|c) core -------------------------------------------------------------------------------
 void coulomb_3c_core(const ShellPairData& ab, const ShellPairData& c, double omega, Workspace& ws, double* out) {
   if (ab.one_centre || !c.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c: expects a two-centre pair and a one-centre shell");
+    throw std::invalid_argument("bite::kernel::coulomb_3c: expects a two-centre pair and a one-centre shell");
   check_same_ang(ab, c);
   const int lc = c.la, Lb = ab.L, L0 = Lb + lc;
   const int nf = c.nfa, ncc = c.ncontr_a, ncol = ncc * nf;
@@ -369,7 +369,7 @@ void coulomb_3c_core(const ShellPairData& ab, const ShellPairData& c, double ome
 // ---- (a|b) core --------------------------------------------------------------------------------
 void coulomb_2c_core(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out) {
   if (!a.one_centre || !b.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_2c: expects one-centre data for both shells");
+    throw std::invalid_argument("bite::kernel::coulomb_2c: expects one-centre data for both shells");
   check_same_ang(a, b);
   const int la = a.la, lb = b.la, L0 = la + lb;
   const int nfa = a.nfa, nfb = b.nfa, nca = a.ncontr_a, ncb = b.ncontr_a;
@@ -691,4 +691,4 @@ void coulomb_3c(const ShellPairData& ab, const ShellPairData& c, double omega, W
   coulomb_3c_core(ab, c, omega, ws, out);
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

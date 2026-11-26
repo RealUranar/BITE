@@ -1,4 +1,4 @@
-// gtoint_stress: case dump for the high-precision Python reference (tests/stress/hp_ref.py).
+// bite_stress: case dump for the high-precision Python reference (tests/stress/hp_ref.py).
 // Format (text, one item per line):
 //   class NAME / omega W / order K OX OY OZ / charge Q X Y Z (repeated)
 //   shell L NPRIM NCONTR X Y Z / exps ... / coefs ...       (internal coefficients, contraction-major)
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "math/cart2sph.hpp"
 
 namespace stress {
@@ -29,7 +29,7 @@ struct Dump {
   void line(const std::string& s) {
     if (f) std::fprintf(f, "%s\n", s.c_str());
   }
-  void shell(const gtoint::ShellView& s) {
+  void shell(const bite::ShellView& s) {
     if (!f) return;
     std::fprintf(f, "shell %d %d %d %.17g %.17g %.17g\nexps", s.l, s.nprim, s.ncontr, s.center[0], s.center[1],
                  s.center[2]);
@@ -46,9 +46,9 @@ struct Dump {
   }
   void c2s(int l) {
     if (!f) return;
-    const double* m = gtoint::math::cart2sph_matrix(l);
+    const double* m = bite::math::cart2sph_matrix(l);
     std::fprintf(f, "c2s %d", l);
-    for (int i = 0; i < gtoint::nsph(l) * gtoint::ncart(l); ++i) std::fprintf(f, " %.17g", m[i]);
+    for (int i = 0; i < bite::nsph(l) * bite::ncart(l); ++i) std::fprintf(f, " %.17g", m[i]);
     std::fprintf(f, "\n");
   }
 };

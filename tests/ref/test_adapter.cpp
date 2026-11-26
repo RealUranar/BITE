@@ -12,10 +12,10 @@
 #include "libcint_adapter.hpp"
 #include "libcint_api.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
-using gtoint::ref::CintEnv;
-using gtoint::ref::RefOp;
+using namespace bite;
+using namespace bite::testing;
+using bite::ref::CintEnv;
+using bite::ref::RefOp;
 
 namespace {
 

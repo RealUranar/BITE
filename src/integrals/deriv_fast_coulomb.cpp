@@ -27,7 +27,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_box.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -108,7 +108,7 @@ std::mutex g_plan_mutex;
 
 const GatherPlan& gather_plan(Angular ang, int lc, int Lb) {
   if (lc < 0 || lc > max_angular_momentum || Lb < 0 || Lb > kMaxLb)
-    throw std::invalid_argument("gtoint::kernel: derivative gather plan out of range");
+    throw std::invalid_argument("bite::kernel: derivative gather plan out of range");
   const int a = ang == Angular::Spherical ? 1 : 0;
   std::atomic<const GatherPlan*>& slot = g_gplans[a][lc][Lb];
   const GatherPlan* p = slot.load(std::memory_order_acquire);
@@ -136,7 +136,7 @@ const GatherPlan& gather_plan(Angular ang, int lc, int Lb) {
 }
 
 const ShiftPlan& shift_plan(int Lb) {
-  if (Lb < 0 || Lb >= kMaxLb) throw std::invalid_argument("gtoint::kernel: derivative shift plan out of range");
+  if (Lb < 0 || Lb >= kMaxLb) throw std::invalid_argument("bite::kernel: derivative shift plan out of range");
   std::atomic<const ShiftPlan*>& slot = g_splans[Lb];
   const ShiftPlan* p = slot.load(std::memory_order_acquire);
   if (p) return *p;
@@ -160,7 +160,7 @@ const ShiftPlan& shift_plan(int Lb) {
 }
 
 void check_same_ang(const ShellPairData& x, const ShellPairData& y) {
-  if (x.ang != y.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+  if (x.ang != y.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
 }
 
 // ---- seeds of all bra primitive pairs for total order Lt, ket primitives contracted in ---------------
@@ -238,7 +238,7 @@ void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, i
 void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairData& c, double omega, Workspace& ws,
            double* outBra, double* outC) {
   if (base.one_centre || !c.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c_deriv: expects a two-centre pair and a one-centre shell");
+    throw std::invalid_argument("bite::kernel::coulomb_3c_deriv: expects a two-centre pair and a one-centre shell");
   check_same_ang(base, c);
   const int lc = c.la, Lb = base.L, Lb1 = Lb + 1, L1 = Lb1 + lc;
   const int nf = c.nfa, ncc = c.ncontr_a, ncol = ncc * nf;
@@ -352,7 +352,7 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
 // ---- (a|b) derivative core: out[x][a][b] = d/dA_x (a|b) ------------------------------------------------
 void core2(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out) {
   if (!a.one_centre || !b.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_2c_deriv: expects one-centre data for both shells");
+    throw std::invalid_argument("bite::kernel::coulomb_2c_deriv: expects one-centre data for both shells");
   check_same_ang(a, b);
   const int la = a.la, lb = b.la, L1 = la + lb + 1;
   const int nfa = a.nfa, nfb = b.nfa, nca = a.ncontr_a, ncb = b.ncontr_a;
@@ -453,7 +453,7 @@ void coulomb_2c_deriv(const ShellPairData& a, const ShellPairData& b, double ome
 
 void coulomb_2c_deriv(const ShellView& a, const ShellView& b, double omega, Angular ang, Workspace& ws, double* out) {
   if (a.l > deriv_max_l || b.l > deriv_max_l || a.l < 0 || b.l < 0)
-    throw std::invalid_argument("gtoint::kernel::coulomb_2c_deriv: shell l outside [0, deriv_max_l]");
+    throw std::invalid_argument("bite::kernel::coulomb_2c_deriv: shell l outside [0, deriv_max_l]");
   Workspace::Scope scope(ws);
   const ShellPairData da = make_one_centre_data(a, ang, ws);
   const ShellPairData db = make_one_centre_data(b, ang, ws);
@@ -471,7 +471,7 @@ void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega,
   // the C derivative is a Hermite shift of the bra index (no l+1 auxiliary), but the documented limit for
   // differentiated shells is l <= deriv_max_l; an l = 10 auxiliary is fine when C is not differentiated
   if (c.la > deriv_max_l && (mask & kDerivC))
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c_deriv: differentiated auxiliary has l > deriv_max_l");
+    throw std::invalid_argument("bite::kernel::coulomb_3c_deriv: differentiated auxiliary has l > deriv_max_l");
   const std::size_t nr = sz(ab.base.nrows), ncol = sz(c.ncontr_a) * sz(c.nfa), blk = nr * ncol, b3 = 3 * blk;
   int slot[3] = {-1, -1, -1};
   {
@@ -487,7 +487,7 @@ void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega,
   }
   Workspace::Scope scope(ws);
   const bool haveA = ab.da.E != nullptr, haveB = ab.db.E != nullptr, haveAB = ab.dab.E != nullptr;
-  require(haveA || haveB || haveAB, "gtoint::kernel::coulomb_3c_deriv: derivative pair lacks the bra derivative");
+  require(haveA || haveB || haveAB, "bite::kernel::coulomb_3c_deriv: derivative pair lacks the bra derivative");
   if (wA && wB && haveAB && !wC) {
     core3(ab.base, &ab.dab, c, omega, ws, out, nullptr);  // slots 0 and 1 = A, B: contiguous [2][3][blk]
     return;
@@ -540,7 +540,7 @@ void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
   else if (mask & kDerivB)
     need = kPairNeedB;
   if (c.l > deriv_max_l && (mask & kDerivC))
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c_deriv: differentiated shell has l > deriv_max_l");
+    throw std::invalid_argument("bite::kernel::coulomb_3c_deriv: differentiated shell has l > deriv_max_l");
   Workspace::Scope scope(ws);
   const DerivPair ab = make_deriv_pair(a, b, ang, need, ws);
   coulomb_3c_deriv(ab, c, omega, mask, ws, out);
@@ -552,7 +552,7 @@ void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
 
 void coulomb_4c_deriv(const DerivPair& ab, const DerivPair& cd, double omega, unsigned mask, Workspace& ws,
                       double* out) {
-  if (ab.ang != cd.ang) throw std::invalid_argument("gtoint::kernel: derivative pairs built for different Angular types");
+  if (ab.ang != cd.ang) throw std::invalid_argument("bite::kernel: derivative pairs built for different Angular types");
   mask &= 15u;
   if (!mask) return;
   const std::size_t nab = sz(ab.base.nrows), ncd = sz(cd.base.nrows), blk = nab * ncd, b3 = 3 * blk;
@@ -595,7 +595,7 @@ void coulomb_4c_deriv(const DerivPair& ab, const DerivPair& cd, double omega, un
       if (v.E) {
         coulomb_4c(v, cd.base, omega, ws, dst(i));
       } else {
-        require(ab.dab.E != nullptr, "gtoint::kernel::coulomb_4c_deriv: bra pair lacks the requested derivative");
+        require(ab.dab.E != nullptr, "bite::kernel::coulomb_4c_deriv: bra pair lacks the requested derivative");
         double* t = ws.alloc(2 * b3);
         coulomb_4c(ab.dab, cd.base, omega, ws, t);
         std::memcpy(dst(i), t + sz(i) * b3, b3 * sizeof(double));
@@ -620,7 +620,7 @@ void coulomb_4c_deriv(const DerivPair& ab, const DerivPair& cd, double omega, un
       coulomb_4c(ab.base, v, omega, ws, t);
       scatter(t, 3, 0, i);
     } else {
-      require(cd.dab.E != nullptr, "gtoint::kernel::coulomb_4c_deriv: ket pair lacks the requested derivative");
+      require(cd.dab.E != nullptr, "bite::kernel::coulomb_4c_deriv: ket pair lacks the requested derivative");
       double* t = ws.alloc(2 * b3);
       coulomb_4c(ab.base, cd.dab, omega, ws, t);
       scatter(t, 6, 3 * (i - 2), i);
@@ -645,7 +645,7 @@ void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
 
 ContractedBra contract_deriv_bra(const DerivPair& ab, const double* w, Workspace& ws) {
   const ShellPairData* v = ab.da.E ? &ab.da : ab.dab.E ? &ab.dab : nullptr;
-  require(v != nullptr, "gtoint::kernel::contract_deriv_bra: pair lacks the A derivative");
+  require(v != nullptr, "bite::kernel::contract_deriv_bra: pair lacks the A derivative");
   const ShellPairData& B = ab.base;
   const int npp = B.nprim, nhb = B.nherm, nhb1 = v->nherm, nr = B.nrows, nrp = B.nrows_pad, nvp = v->nrows_pad;
   double* DE = ws.alloc(sz(npp) * sz(nhb) + 1);
@@ -674,7 +674,7 @@ void coulomb_3c_deriv_contracted(const ContractedBra& cb, const ShellPairData& c
                                  Workspace& ws, double g[3][3]) {
   const ShellPairData& base = cb.pair->base;
   if (base.one_centre || !c.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c_deriv_contracted: expects a pair and a one-centre shell");
+    throw std::invalid_argument("bite::kernel::coulomb_3c_deriv_contracted: expects a pair and a one-centre shell");
   check_same_ang(base, c);
   const int lc = c.la, Lb = base.L, Lb1 = Lb + 1, L1 = Lb1 + lc;
   const int nf = c.nfa, ncc = c.ncontr_a;
@@ -813,4 +813,4 @@ void nuclear_deriv_contracted(const ContractedBra& cb, std::span<const PointChar
   }
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

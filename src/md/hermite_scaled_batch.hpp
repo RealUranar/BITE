@@ -19,7 +19,7 @@
 
 #include "md/hermite.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 
 /// n rounded up to a multiple of 8 (lane padding of hermite_r_batch_scaled).
 constexpr std::size_t hermite_lanes_padded(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}; }
@@ -34,4 +34,4 @@ void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const dou
                             const double* PCz, const double* scale, double* R, std::size_t ldr,
                             double* scratch) noexcept;
 
-}  // namespace gtoint::md
+}  // namespace bite::md

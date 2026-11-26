@@ -1,9 +1,9 @@
-// gtoint_stress: libcint as an additional oracle where it is trustworthy (low angular momentum, omega >= 0;
+// bite_stress: libcint as an additional oracle where it is trustworthy (low angular momentum, omega >= 0;
 // docs/libcint_accuracy_notes.md). Built only when the libcint reference target exists.
-#if defined(GTOINT_STRESS_LIBCINT)
+#if defined(BITE_STRESS_LIBCINT)
 #include <vector>
 
-#include "gtoint/engine.hpp"
+#include "bite/engine.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
 #include "stress_common.hpp"
@@ -12,7 +12,7 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
+namespace K = bite::kernel;
 
 void case_libcint(Ctx& cx, Rng& r) {
   const int kind = r.i(0, 5);  // 0 overlap, 1 kinetic, 2 nuclear, 3 (a|b), 4 (ab|c), 5 (ab|cd)
@@ -33,7 +33,7 @@ void case_libcint(Ctx& cx, Rng& r) {
   cx.cond_tol = conditioning_tol(t.sh);
   cx.floor_scale = 1e-100;  // libcint drops primitive products below its exponential cut-off
   const Basis bs = make_basis(t.sh, t.ang, t.norm);
-  gtoint::ref::CintEnv env({&bs});
+  bite::ref::CintEnv env({&bs});
   env.set_omega(w);
   Engine eng(t.ang);
   std::vector<ShellView> v;
@@ -41,7 +41,7 @@ void case_libcint(Ctx& cx, Rng& r) {
   std::vector<double> got, ref;
   std::vector<PointCharge> q;
   auto cp = [&](std::span<const double> s) { got.assign(s.begin(), s.end()); };
-  using gtoint::ref::RefOp;
+  using bite::ref::RefOp;
   switch (kind) {
     case 0:
       cp(eng.overlap(v[0], v[1]));
@@ -99,7 +99,7 @@ void case_libcint(Ctx& cx, Rng& r) {
   }
   const double scale = std::max({cs, max_abs(ref.data(), ref.size()), max_abs(got.data(), got.size())});
   // libcint screens primitive products (exponential cut-off): its Coulomb blocks carry errors up to ~1e-6 of the
-  // Schwarz scale and tiny blocks come back as exact zeros (hp_ref.py confirms gtoint in such cases)
+  // Schwarz scale and tiny blocks come back as exact zeros (hp_ref.py confirms bite in such cases)
   if (kind >= 3 && max_abs(ref.data(), ref.size()) == 0.0) return;
   cx.check(std::string("libcint-") + names[kind], t.Ltot(), got.data(), ref.data(), got.size(), scale,
            kind >= 3 ? 1e-5 : 1e-10);

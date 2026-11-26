@@ -2,7 +2,7 @@
 // external reference. The factor shells are ordinary (unit-normalised) shells; the product shell e is built from their
 // INTERNAL coefficients and used as a Raw shell, so all integrals are O(1).
 //
-// Conventions used (gtoint/basis.hpp): a Raw cartesian s function is  c exp(-a r^2);  a Raw spherical s
+// Conventions used (bite/basis.hpp): a Raw cartesian s function is  c exp(-a r^2);  a Raw spherical s
 // function is  c Y_00 exp(-a r^2)  with Y_00 = 1/sqrt(4 pi). With f = 1 (cartesian) or 1/sqrt(4 pi)
 // (spherical) the product of two s functions on one centre,
 //     (f c1 e^{-a r^2}) (f c2 e^{-b r^2}) = f c1 c2 * [ f e^{-(a+b) r^2} ],
@@ -23,8 +23,8 @@
 #include "common/geometry.hpp"
 #include "integrals/kernels.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

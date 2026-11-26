@@ -1,5 +1,5 @@
-// gtoint_bench: gtoint shell-block kernels vs libcint (with optimizer), same tuples, spherical.
-//   gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv|scf[,..]> --json <file> [--pin <cpu>] [--quick]
+// bite_bench: bite shell-block kernels vs libcint (with optimizer), same tuples, spherical.
+//   bite_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv|scf[,..]> --json <file> [--pin <cpu>] [--quick]
 //                [--filter <substring>] [--min-time <s>] [--sample-limit <s>]
 // "all" = every single-thread kernel suite; "deriv" (derivative blocks pinned + derivative drivers at 8
 // threads vs libcint ip integrals) runs only when named explicitly; "mt" (multi-threaded whole-tensor drivers vs a libcint
@@ -30,17 +30,17 @@
 #include <functional>              // suite "contracted"
 #include "common/contracted.hpp"  // suite "contracted"
 #include "drivers/linalg.hpp"     // suite "contracted"
-#include "gtoint/density_fitting.hpp"
-#include "gtoint/fock.hpp"
-#include "gtoint/grid.hpp"             // suite "scf"
-#include "gtoint/point_potential.hpp"  // suite "scf"
-#include "gtoint/relativistic.hpp"    // suite "scf"
-#include "gtoint/stored_jk.hpp"       // suite "scf"
+#include "bite/density_fitting.hpp"
+#include "bite/fock.hpp"
+#include "bite/grid.hpp"             // suite "scf"
+#include "bite/point_potential.hpp"  // suite "scf"
+#include "bite/relativistic.hpp"    // suite "scf"
+#include "bite/stored_jk.hpp"       // suite "scf"
 #include "math/cart2sph.hpp"          // suite "scf" (scalar ao_values reference)
-#include "gtoint/basis_io.hpp"
-#include "gtoint/config.hpp"
-#include "gtoint/derivatives.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis_io.hpp"
+#include "bite/config.hpp"
+#include "bite/derivatives.hpp"
+#include "bite/drivers.hpp"
 #include "harness.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
@@ -49,7 +49,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
 
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #include <omp.h>
 #endif
 
@@ -61,15 +61,15 @@
 #include <intrin.h>
 #endif
 
-#ifndef GTOINT_BENCH_ARCH
-#define GTOINT_BENCH_ARCH "unknown"
+#ifndef BITE_BENCH_ARCH
+#define BITE_BENCH_ARCH "unknown"
 #endif
-#ifndef GTOINT_BENCH_BUILD_TYPE
-#define GTOINT_BENCH_BUILD_TYPE "unknown"
+#ifndef BITE_BENCH_BUILD_TYPE
+#define BITE_BENCH_BUILD_TYPE "unknown"
 #endif
 
-using namespace gtoint;
-using namespace gtoint::bench;
+using namespace bite;
+using namespace bite::bench;
 namespace fs = std::filesystem;
 constexpr Angular kSph = Angular::Spherical;
 
@@ -114,7 +114,7 @@ Tup mk(const Sys& s, int arity, int a, int b = 0, int c = 0, int d = 0) {
 }
 
 Basis load_basis(const std::vector<Atom>& atoms, const std::string& name) {
-  const fs::path f = fs::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (name + ".gbs");
+  const fs::path f = fs::path(BITE_SOURCE_DIR) / "data" / "basis" / (name + ".gbs");
   return make_basis(atoms, load_gaussian94(f), kSph);
 }
 
@@ -226,7 +226,7 @@ void suite_1e(Ctx& c) {
   }
   // multipoles about a common origin: dipole (int1e_r, 3 components) and second moment (int1e_rr: 9
   // components xx xy xz yx yy yz zx zy zz, of which the 6 unique ones xx xy xz yy yz zz are kept, as
-  // gtoint returns them; the compaction copy is part of the libcint side's time)
+  // bite returns them; the compaction copy is part of the libcint side's time)
   const std::array<double, 3> org = {0.27, -0.61, 0.95};
   for (int order : {1, 2}) {
     const int nc = kernel::multipole_ncomp(order);
@@ -478,7 +478,7 @@ void suite_micro(Ctx& c) {
 // ---------------------------------------------------------------------------------------------
 // suite "batch": SIMD batch building blocks (Boys, Hermite R) and the batched nuclear attraction.
 // "gt" = new batched/SIMD code, "lc" = libcint where it has an equivalent, otherwise the scalar
-// gtoint routine it replaces (ratio < 1: the batched code is faster).
+// bite routine it replaces (ratio < 1: the batched code is faster).
 // ---------------------------------------------------------------------------------------------
 
 /// The scalar nuclear-attraction kernel as it was before batching (one hermite_r per charge).
@@ -630,7 +630,7 @@ void suite_batch(Ctx& c) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// suite "mt": the public multi-threaded drivers (gtoint/drivers.hpp, default screening) vs an
+// suite "mt": the public multi-threaded drivers (bite/drivers.hpp, default screening) vs an
 // equivalent libcint OpenMP loop as PySCF-style drivers write it: parallel over shell pairs
 // (schedule(dynamic)), one cache + block buffer per thread, CINTOpt optimizer, the same permutational
 // symmetry, results scattered into the same dense / packed layout. Wall time, best of several runs,
@@ -662,12 +662,12 @@ void lc_loop_3c(LcCtx& lc, CINTIntegralFunction* f, const Basis& orb, const Basi
   const std::size_t maxblk = static_cast<std::size_t>(orb.max_nfunc()) * static_cast<std::size_t>(orb.max_nfunc()) *
                              static_cast<std::size_t>(aux.max_nfunc());
   const long npair = static_cast<long>(no) * (no + 1) / 2;
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(maxblk);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < npair; ++ij) {
@@ -708,12 +708,12 @@ void lc_loop_2c(LcCtx& lc, const Basis& aux, double* out, int nt) {
   for (int i = 0; i < na; ++i) probes.push_back({i, i, 0, 0});
   const int csz = lc_cache_size(lc, int2c2e_sph, probes);
   const std::size_t maxblk = static_cast<std::size_t>(aux.max_nfunc()) * static_cast<std::size_t>(aux.max_nfunc());
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(maxblk);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (int i = 0; i < na; ++i) {
@@ -749,12 +749,12 @@ void lc_loop_4c(LcCtx& lc, const Basis& orb, double* out, int nt) {
   std::vector<std::array<int, 2>> pr;
   for (int i = 0; i < no; ++i)
     for (int j = 0; j <= i; ++j) pr.push_back({i, j});
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(mf * mf * mf * mf);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < npair; ++ij) {
@@ -855,7 +855,7 @@ void suite_mt(Ctx& c) {
     LcCtx lc(env);
     lc.make_opt(int3c2e_optimizer);
     mt_case(c, rows, "(ab|P) benzene/def2-TZVP+jkfit dense", o.nbf() * o.nbf() * x.nbf(),
-            [&](int nt, double* out) { gtoint::coulomb_3c(o, x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { bite::coulomb_3c(o, x, out, opt_nt(nt)); },
             [&](int nt, double* out) { lc_loop_3c(lc, int3c2e_sph, o, x, false, out, nt); });
   }
   {  // (ab|P) decane / def2-SVP + jkfit, packed
@@ -864,7 +864,7 @@ void suite_mt(Ctx& c) {
     LcCtx lc(env);
     lc.make_opt(int3c2e_optimizer);
     mt_case(c, rows, "(ab|P) decane/def2-SVP+jkfit packed", o.nbf() * (o.nbf() + 1) / 2 * x.nbf(),
-            [&](int nt, double* out) { gtoint::coulomb_3c_packed(o, x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { bite::coulomb_3c_packed(o, x, out, opt_nt(nt)); },
             [&](int nt, double* out) { lc_loop_3c(lc, int3c2e_sph, o, x, true, out, nt); });
   }
   {  // (ab|cd) benzene / def2-SVP, dense
@@ -874,7 +874,7 @@ void suite_mt(Ctx& c) {
     lc.make_opt(int2e_optimizer);
     const std::size_t n = o.nbf();
     mt_case(c, rows, "(ab|cd) benzene/def2-SVP dense", n * n * n * n,
-            [&](int nt, double* out) { gtoint::coulomb_4c(o, out, opt_nt(nt)); },
+            [&](int nt, double* out) { bite::coulomb_4c(o, out, opt_nt(nt)); },
             [&](int nt, double* out) { lc_loop_4c(lc, o, out, nt); });
   }
   {  // (P|Q) decane / jkfit
@@ -883,7 +883,7 @@ void suite_mt(Ctx& c) {
     LcCtx lc(env);
     lc.make_opt(int2c2e_optimizer);
     mt_case(c, rows, "(P|Q) decane/jkfit", x.nbf() * x.nbf(),
-            [&](int nt, double* out) { gtoint::coulomb_2c(x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { bite::coulomb_2c(x, out, opt_nt(nt)); },
             [&](int nt, double* out) { lc_loop_2c(lc, x, out, nt); });
   }
   {  // <abP> decane / def2-SVP + jkfit, packed
@@ -892,11 +892,11 @@ void suite_mt(Ctx& c) {
     LcCtx lc(env);
     lc.make_opt(int3c1e_optimizer);
     mt_case(c, rows, "<abP> decane/def2-SVP+jkfit packed", o.nbf() * (o.nbf() + 1) / 2 * x.nbf(),
-            [&](int nt, double* out) { gtoint::overlap_3c_packed(o, x, out, opt_nt(nt)); },
+            [&](int nt, double* out) { bite::overlap_3c_packed(o, x, out, opt_nt(nt)); },
             [&](int nt, double* out) { lc_loop_3c(lc, int3c1e_sph, o, x, true, out, nt); });
   }
   // summary: parallel efficiency = t(1) / (nt t(nt))
-  std::printf("\n[mt   ] %-40s %4s %10s %10s %7s %8s %8s\n", "case", "thr", "gtoint s", "libcint s", "ratio", "eff gt", "eff lc");
+  std::printf("\n[mt   ] %-40s %4s %10s %10s %7s %8s %8s\n", "case", "thr", "bite s", "libcint s", "ratio", "eff gt", "eff lc");
   for (const MtRow& r : rows) {
     double g1 = r.gt, l1 = r.lc;
     for (const MtRow& q : rows)
@@ -911,9 +911,9 @@ void suite_mt(Ctx& c) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// suite "deriv": first derivatives (gtoint/derivatives.hpp) vs libcint "ip" integrals (with optimizer),
+// suite "deriv": first derivatives (bite/derivatives.hpp) vs libcint "ip" integrals (with optimizer),
 // together with the matching energy integrals so that the derivative / energy cost ratio of BOTH
-// libraries is measured in the same run. libcint ip = -d/d(centre): the gtoint side negates its block
+// libraries is measured in the same run. libcint ip = -d/d(centre): the bite side negates its block
 // (the negation is part of its timed cost). Part 1: single-thread shell blocks (pinned); part 2:
 // whole-tensor drivers and gradient helpers at 8 threads (pin released) vs libcint OpenMP loops.
 // Runs only when named explicitly (--suite deriv).
@@ -1233,12 +1233,12 @@ void lc_loop_1e(LcCtx& lc, CINTIntegralFunction* f, const Basis& b, int ncomp, d
   for (int i = 0; i < ns; ++i) probes.push_back({i, i, 0, 0});
   const int csz = lc_cache_size(lc, f, probes);
   const std::size_t mf = static_cast<std::size_t>(b.max_nfunc());
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(static_cast<std::size_t>(ncomp) * mf * mf);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (int i = 0; i < ns; ++i) {
@@ -1279,12 +1279,12 @@ void lc_loop_3c_ip(LcCtx& lc, CINTIntegralFunction* f, bool ip2, const Basis& or
   for (int i = 0; i < no; ++i)
     for (int j = 0; j < (ip2 ? i + 1 : no); ++j) pr.push_back({i, j});
   const long npair = static_cast<long>(pr.size());
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(3 * maxblk);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < npair; ++ij) {
@@ -1333,12 +1333,12 @@ void lc_loop_4c_ip1(LcCtx& lc, const Basis& orb, double* out, int nt) {
   for (int k = 0; k < no; ++k)
     for (int l = 0; l <= k; ++l) kl.push_back({k, l});
   const long nij = static_cast<long>(no) * no;
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(3 * mf * mf * mf * mf);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < nij; ++ij) {
@@ -1383,17 +1383,17 @@ void lc_rij_gradient(LcCtx& lc1, LcCtx& lc2, const Basis& orb, const Basis& aux,
   const int nth = std::max(1, nt);
   std::vector<double> part(static_cast<std::size_t>(nth) * 3 * static_cast<std::size_t>(natom), 0.0);
   const long nij = static_cast<long>(no) * no;
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel num_threads(nt)
 #endif
   {
     int tid = 0;
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
     tid = omp_get_thread_num();
 #endif
     double* g = part.data() + static_cast<std::size_t>(tid) * 3 * static_cast<std::size_t>(natom);
     std::vector<double> cache(static_cast<std::size_t>(csz)), buf(3 * maxblk);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp for schedule(dynamic)
 #endif
     for (long ij = 0; ij < nij; ++ij) {
@@ -1517,9 +1517,9 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
         lc.make_opt(o.eo);
         deriv_drv_case(c, en, n * n, nt,
                        [&](int t, double* out) {
-                         if (o.kind == 0) gtoint::overlap(orb, out, opt_nt(t));
-                         if (o.kind == 1) gtoint::kinetic(orb, out, opt_nt(t));
-                         if (o.kind == 2) gtoint::nuclear(orb, q, out, opt_nt(t));
+                         if (o.kind == 0) bite::overlap(orb, out, opt_nt(t));
+                         if (o.kind == 1) bite::kinetic(orb, out, opt_nt(t));
+                         if (o.kind == 2) bite::nuclear(orb, q, out, opt_nt(t));
                        },
                        [&](int t, double* out) { lc_loop_1e(lc, o.ef, orb, 1, 1.0, true, out, t); });
       }
@@ -1529,9 +1529,9 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
         lc.make_opt(o.dopt);
         deriv_drv_case(c, dn, 3 * n * n, nt,
                        [&](int t, double* out) {
-                         if (o.kind == 0) gtoint::overlap_deriv(orb, out, opt_nt(t));
-                         if (o.kind == 1) gtoint::kinetic_deriv(orb, out, opt_nt(t));
-                         if (o.kind == 2) gtoint::nuclear_deriv(orb, q, out, opt_nt(t));
+                         if (o.kind == 0) bite::overlap_deriv(orb, out, opt_nt(t));
+                         if (o.kind == 1) bite::kinetic_deriv(orb, out, opt_nt(t));
+                         if (o.kind == 2) bite::nuclear_deriv(orb, q, out, opt_nt(t));
                        },
                        [&](int t, double* out) { lc_loop_1e(lc, o.df, orb, 3, -1.0, false, out, t); });
       }
@@ -1544,13 +1544,13 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
     {
       LcCtx lc(env);
       lc.make_opt(int2c2e_optimizer);
-      deriv_drv_case(c, en, m * m, nt, [&](int t, double* out) { gtoint::coulomb_2c(aux, out, opt_nt(t)); },
+      deriv_drv_case(c, en, m * m, nt, [&](int t, double* out) { bite::coulomb_2c(aux, out, opt_nt(t)); },
                      [&](int t, double* out) { lc_loop_2c(lc, aux, out, t); });
     }
     {
       LcCtx lc(env);
       lc.make_opt(int2c2e_ip1_optimizer);
-      deriv_drv_case(c, dn, 3 * m * m, nt, [&](int t, double* out) { gtoint::coulomb_2c_deriv(aux, out, opt_nt(t)); },
+      deriv_drv_case(c, dn, 3 * m * m, nt, [&](int t, double* out) { bite::coulomb_2c_deriv(aux, out, opt_nt(t)); },
                      [&](int t, double* out) { lc_loop_2c_ip1(lc, aux, out, t); });
     }
     add("drv coulomb_2c_deriv", en, dn);
@@ -1562,7 +1562,7 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
     {
       LcCtx lc(env);
       lc.make_opt(int3c2e_optimizer);
-      deriv_drv_case(c, en, n * n * m, nt, [&](int t, double* out) { gtoint::coulomb_3c(orb, aux, out, opt_nt(t)); },
+      deriv_drv_case(c, en, n * n * m, nt, [&](int t, double* out) { bite::coulomb_3c(orb, aux, out, opt_nt(t)); },
                      [&](int t, double* out) { lc_loop_3c(lc, int3c2e_sph, orb, aux, false, out, t); });
     }
     for (int which : {1, 2}) {
@@ -1572,9 +1572,9 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
       deriv_drv_case(c, dn, 3 * n * n * m, nt,
                      [&](int t, double* out) {
                        if (which == 1)
-                         gtoint::coulomb_3c_deriv_orb(orb, aux, out, opt_nt(t));
+                         bite::coulomb_3c_deriv_orb(orb, aux, out, opt_nt(t));
                        else
-                         gtoint::coulomb_3c_deriv_aux(orb, aux, out, opt_nt(t));
+                         bite::coulomb_3c_deriv_aux(orb, aux, out, opt_nt(t));
                      },
                      [&](int t, double* out) {
                        lc_loop_3c_ip(lc, which == 1 ? int3c2e_ip1_sph : int3c2e_ip2_sph, which == 2, orb, aux, out, t);
@@ -1594,7 +1594,7 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
     lc1.make_opt(int3c2e_ip1_optimizer);
     lc2.make_opt(int3c2e_ip2_optimizer);
     deriv_drv_case(c, dn, 3 * static_cast<std::size_t>(natom), nt,
-                   [&](int t, double* out) { gtoint::coulomb_3c_gradient(orb, aux, D.data(), cv.data(), natom, out, opt_nt(t)); },
+                   [&](int t, double* out) { bite::coulomb_3c_gradient(orb, aux, D.data(), cv.data(), natom, out, opt_nt(t)); },
                    [&](int t, double* out) { lc_rij_gradient(lc1, lc2, orb, aux, D.data(), cv.data(), natom, out, t); }, 1e-9);
     add("drv coulomb_3c_gradient", en, dn);
   }
@@ -1607,13 +1607,13 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
     {
       LcCtx lc(env);
       lc.make_opt(int2e_optimizer);
-      deriv_drv_case(c, en, n4 * n4 * n4 * n4, nt, [&](int t, double* out) { gtoint::coulomb_4c(o4, out, opt_nt(t)); },
+      deriv_drv_case(c, en, n4 * n4 * n4 * n4, nt, [&](int t, double* out) { bite::coulomb_4c(o4, out, opt_nt(t)); },
                      [&](int t, double* out) { lc_loop_4c(lc, o4, out, t); });
     }
     {
       LcCtx lc(env);
       lc.make_opt(int2e_ip1_optimizer);
-      deriv_drv_case(c, dn, 3 * n4 * n4 * n4 * n4, nt, [&](int t, double* out) { gtoint::coulomb_4c_deriv(o4, out, opt_nt(t)); },
+      deriv_drv_case(c, dn, 3 * n4 * n4 * n4 * n4, nt, [&](int t, double* out) { bite::coulomb_4c_deriv(o4, out, opt_nt(t)); },
                      [&](int t, double* out) { lc_loop_4c_ip1(lc, o4, out, t); });
     }
     add("drv coulomb_4c_deriv", en, dn);
@@ -1706,7 +1706,7 @@ bool write_json(const std::string& path, const Ctx& c, int pin, bool pin_ok, con
   std::strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S", std::localtime(&now));
   std::fprintf(f, "{\n  \"metadata\": {\n");
   std::fprintf(f, "    \"date\": \"%s\",\n    \"compiler\": \"%s\",\n", date, jesc(compiler_string()).c_str());
-  std::fprintf(f, "    \"arch_option\": \"%s\",\n    \"build_type\": \"%s\",\n", GTOINT_BENCH_ARCH, GTOINT_BENCH_BUILD_TYPE);
+  std::fprintf(f, "    \"arch_option\": \"%s\",\n    \"build_type\": \"%s\",\n", BITE_BENCH_ARCH, BITE_BENCH_BUILD_TYPE);
   std::fprintf(f, "    \"cpu\": \"%s\",\n    \"cpu_pin\": %d,\n    \"cpu_pin_ok\": %s,\n", jesc(cpu_brand()).c_str(), pin,
                pin_ok ? "true" : "false");
   std::fprintf(f, "    \"quick\": %s,\n    \"suites\": \"%s\",\n", c.opt.quick ? "true" : "false", jesc(suites).c_str());
@@ -1720,7 +1720,7 @@ bool write_json(const std::string& path, const Ctx& c, int pin, bool pin_ok, con
     const Result& r = c.results[i];
     std::fprintf(f,
                  "    {\"suite\": \"%s\", \"name\": \"%s\", \"n_tuples\": %zu, \"n_integrals\": %.0f, "
-                 "\"gtoint_s_min\": %.9e, \"gtoint_s_median\": %.9e, \"libcint_s_min\": %.9e, "
+                 "\"bite_s_min\": %.9e, \"bite_s_median\": %.9e, \"libcint_s_min\": %.9e, "
                  "\"libcint_s_median\": %.9e, \"ratio\": %.6f, \"sampled\": %s, \"n_timed_tuples\": %zu, "
                  "\"sample_fraction\": %.6g, \"per_tuple\": %s}%s\n",
                  jesc(r.suite).c_str(), jesc(r.name).c_str(), r.n_tuples, r.n_integrals, r.gt_min, r.gt_med, r.lc_min,
@@ -1780,7 +1780,7 @@ int main(int argc, char** argv) {
     else if (a == "--sample-limit") c.opt.sample_limit = std::atof(next().c_str());
     else {
       std::fprintf(stderr,
-                   "usage: gtoint_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv|scf[,..]> --json <file> [--pin <cpu>] [--quick] "
+                   "usage: bite_bench --suite <1e|2c|3c|4c|micro|batch|all|mt|contracted|deriv|scf[,..]> --json <file> [--pin <cpu>] [--quick] "
                    "[--filter s] [--min-time s] [--sample-limit s]\n");
       return 2;
     }
@@ -1797,7 +1797,7 @@ int main(int argc, char** argv) {
     return ("," + suites + ",").find(std::string(",") + s + ",") != std::string::npos;
   };
   auto want = [&](const char* s) { return suites == "all" || want_explicit(s); };
-  std::printf("gtoint_bench: %s | %s | pin=%d%s | %s\n", compiler_string().c_str(), cpu_brand().c_str(), pin,
+  std::printf("bite_bench: %s | %s | pin=%d%s | %s\n", compiler_string().c_str(), cpu_brand().c_str(), pin,
               pin_ok ? " (ok)" : "", c.opt.quick ? "quick" : "full");
   const double t0 = now_s();
   try {

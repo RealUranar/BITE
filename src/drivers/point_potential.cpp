@@ -1,5 +1,5 @@
 // Batched point potentials A[g][mu][nu] = (mu nu | w(|r - r_g|)) and their contraction with F
-// (gtoint/point_potential.hpp: algorithm, screening bound, reproducibility).
+// (bite/point_potential.hpp: algorithm, screening bound, reproducibility).
 //
 // Structure: shell pairs (a >= b) surviving the point-independent bound are processed in chunks of bounded
 // pair-data memory; per chunk the pair data are built in parallel, then the point blocks are processed in
@@ -8,7 +8,7 @@
 // Per (pair, block): R tables of every primitive pair from md::hermite_r_batch_common_alpha (SIMD across the
 // points, unsummed per-point variant of the nuclear batch), scaled by 2 pi / p_k and permuted to the box layout of
 // the pair data, then kernel::hermite_apply gives the contracted (spherical) AO block of every point.
-#include "gtoint/point_potential.hpp"
+#include "bite/point_potential.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,7 +25,7 @@
 #include "md/hermite_batch.hpp"
 #include "md/hermite_box.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using drv::ThreadState;
@@ -216,7 +216,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
 }
 
 size_t npoints(std::span<const double> points) {
-  if (points.size() % 3 != 0) throw std::invalid_argument("gtoint::point_potential: points.size() must be a multiple of 3");
+  if (points.size() % 3 != 0) throw std::invalid_argument("bite::point_potential: points.size() must be a multiple of 3");
   return points.size() / 3;
 }
 
@@ -228,7 +228,7 @@ void point_potential(const Basis& basis, std::size_t npts, const double* points,
 
 void contract_point_potential(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
                               const ExecOptions& opt) {
-  if (F == nullptr && npts * basis.nbf() != 0) throw std::invalid_argument("gtoint: F pointer is null");
+  if (F == nullptr && npts * basis.nbf() != 0) throw std::invalid_argument("bite: F pointer is null");
   if (npts * basis.nbf() == 0) return;
   run(basis, npts, points, F, G, opt);
 }
@@ -244,10 +244,10 @@ std::vector<double> contract_point_potential(const Basis& basis, std::span<const
                                              std::span<const double> F, const ExecOptions& opt) {
   const size_t np = npoints(points);
   if (F.size() != np * basis.nbf())
-    throw std::invalid_argument("gtoint::contract_point_potential: F.size() must be npts * nbf");
+    throw std::invalid_argument("bite::contract_point_potential: F.size() must be npts * nbf");
   std::vector<double> r(np * basis.nbf());
   contract_point_potential(basis, np, points.data(), F.data(), r.data(), opt);
   return r;
 }
 
-}  // namespace gtoint
+}  // namespace bite

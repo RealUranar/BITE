@@ -1,5 +1,5 @@
 // ORACLE (tests/stress only): verbatim copy of prototype-v0:src/integrals/one_electron.cpp (git tag prototype-v0),
-// namespace gtoint::kernel renamed to gtoint::oracle. Independent generic McMurchie-Davidson reference.
+// namespace bite::kernel renamed to bite::oracle. Independent generic McMurchie-Davidson reference.
 // One-electron integral kernels (overlap, kinetic, nuclear attraction, multipoles) and the shared
 // contraction / spherical-transformation helpers declared in kernels.hpp.
 //
@@ -22,7 +22,7 @@
 #include "math/cart2sph.hpp"
 #include "md/hermite.hpp"
 
-namespace gtoint::oracle {
+namespace bite::oracle {
 
 namespace {
 
@@ -46,7 +46,7 @@ struct CartPowers {
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 // D[(e*(la+1) + i)*(lbx+1) + j] for e <= emax, i <= la, j <= lbx; E is the 1-D table for (la, lbx).
@@ -275,7 +275,7 @@ void kinetic(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws,
 
 void multipole(const ShellView& a, const ShellView& b, const double origin[3], int order, Angular ang,
                Workspace& ws, double* out) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::kernel::multipole: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::kernel::multipole: order must be in [0, 4]");
   if (order == 0) {
     one_body(OneBody::Overlap, a, b, nullptr, 0, ang, ws, out);
     return;
@@ -326,4 +326,4 @@ void nuclear(const ShellView& a, const ShellView& b, std::span<const PointCharge
   finish_block(1, sh, ang, contr, out, ws);
 }
 
-}  // namespace gtoint::oracle
+}  // namespace bite::oracle

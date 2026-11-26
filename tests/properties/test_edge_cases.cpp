@@ -10,8 +10,8 @@
 #include "common/geometry.hpp"
 #include "integrals/kernels.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

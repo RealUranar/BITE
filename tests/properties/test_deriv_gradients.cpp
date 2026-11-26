@@ -17,18 +17,18 @@
 #include <vector>
 
 #include "common/molecules.hpp"
-#include "gtoint/gtoint.h"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.h"
+#include "bite/bite.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
 using Vec = std::vector<double>;
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 double maxabs(const Vec& v) {
@@ -302,22 +302,22 @@ TEST_CASE("gradient helpers: argument checks") {
 
 TEST_CASE("C ABI derivatives mirror the C++ API") {
   const auto atoms = water();
-  const std::filesystem::path path = std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
+  const std::filesystem::path path = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
   std::vector<int> Z;
   std::vector<double> xyz;
   for (const Atom& a : atoms) {
     Z.push_back(a.Z);
     xyz.insert(xyz.end(), a.position.begin(), a.position.end());
   }
-  gtoint_basis* hb = nullptr;
-  REQUIRE(gtoint_basis_from_gaussian94(&hb, path.string().c_str(), 3, Z.data(), xyz.data(), 1, GTOINT_NORM_UNIT) == 0);
+  bite_basis* hb = nullptr;
+  REQUIRE(bite_basis_from_gaussian94(&hb, path.string().c_str(), 3, Z.data(), xyz.data(), 1, BITE_NORM_UNIT) == 0);
   const Basis b = make_basis(atoms, load("def2-svp"), Angular::Spherical);
   const std::size_t n = b.nbf();
   Vec out(3 * n * n);
-  CHECK(gtoint_overlap_deriv(hb, out.data(), static_cast<int64_t>(out.size()), nullptr) == GTOINT_OK);
+  CHECK(bite_overlap_deriv(hb, out.data(), static_cast<int64_t>(out.size()), nullptr) == BITE_OK);
   CHECK(bit_equal(out, overlap_deriv(b)));
-  CHECK(gtoint_overlap_deriv(hb, out.data(), static_cast<int64_t>(out.size() - 1), nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
+  CHECK(bite_overlap_deriv(hb, out.data(), static_cast<int64_t>(out.size() - 1), nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(bite_last_error()).find("too small") != std::string::npos);
   // gradient with explicit shell atoms (here: equal to the basis' own)
   const Vec D = random_matrix(n, 41);
   std::vector<int64_t> shell_atom;
@@ -325,13 +325,13 @@ TEST_CASE("C ABI derivatives mirror the C++ API") {
   const int64_t nD = static_cast<int64_t>(D.size());
   Vec g(9);
   std::vector<double> qc = {8, 1, 1};
-  CHECK(gtoint_nuclear_gradient(hb, shell_atom.data(), 3, 3, qc.data(), xyz.data(), nullptr, D.data(), nD, g.data(), 9,
+  CHECK(bite_nuclear_gradient(hb, shell_atom.data(), 3, 3, qc.data(), xyz.data(), nullptr, D.data(), nD, g.data(), 9,
                               nullptr) ==
-        GTOINT_OK);
+        BITE_OK);
   check_close("C nuclear_gradient", g, nuclear_gradient(b, nuclei(atoms), D), 1e-15);
-  CHECK(gtoint_kinetic_gradient(hb, nullptr, 3, D.data(), nD, g.data(), 9, nullptr) == GTOINT_OK);
+  CHECK(bite_kinetic_gradient(hb, nullptr, 3, D.data(), nD, g.data(), 9, nullptr) == BITE_OK);
   check_close("C kinetic_gradient", g, kinetic_gradient(b, D), 1e-15);
-  CHECK(gtoint_kinetic_gradient(hb, nullptr, 2, D.data(), nD, g.data(), 9, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_coulomb_4c_deriv(nullptr, g.data(), 9, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  gtoint_basis_destroy(hb);
+  CHECK(bite_kinetic_gradient(hb, nullptr, 2, D.data(), nD, g.data(), 9, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_coulomb_4c_deriv(nullptr, g.data(), 9, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  bite_basis_destroy(hb);
 }

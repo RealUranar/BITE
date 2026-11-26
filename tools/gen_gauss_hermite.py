@@ -60,7 +60,7 @@ def main():
         "// Values are the 80-digit Newton-refined nodes / weights correctly rounded to double.",
         "#pragma once",
         "",
-        "namespace gtoint::md {",
+        "namespace bite::md {",
         "",
         "inline constexpr int gh_max_nodes = %d;" % NMAX,
         "",
@@ -85,7 +85,7 @@ def main():
                 lines.append("    " + ", ".join(row[i:i + 4]) + ",")
         lines.append("};")
         lines.append("")
-    lines.append("}  // namespace gtoint::md")
+    lines.append("}  // namespace bite::md")
     with open(out, "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     print("wrote", os.path.normpath(out))

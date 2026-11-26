@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Single entry point to configure / build / test gtoint (Windows, clang-cl + VS environment).
+  Single entry point to configure / build / test bite (Windows, clang-cl + VS environment).
   All raw output goes to <builddir>\logs\*.log; stdout carries only a compact summary.
 .EXAMPLE
   tools\build.ps1 -Preset win-clang-release -Test
-  tools\build.ps1 -Preset win-clang-debug -BuildDir D:\x\mybuild -Target gtoint_tests_unit -Test -Label unit
+  tools\build.ps1 -Preset win-clang-debug -BuildDir D:\x\mybuild -Target bite_tests_unit -Test -Label unit
 #>
 param(
   [string]$Preset = 'win-clang-release',
@@ -14,7 +14,7 @@ param(
   [string]$Label = '',
   [string]$Filter = '',
   [switch]$Clean,
-  # extra configure arguments, e.g. -CMakeArgs '-DGTOINT_OPENMP=OFF -DGTOINT_BLAS=NONE'
+  # extra configure arguments, e.g. -CMakeArgs '-DBITE_OPENMP=OFF -DBITE_BLAS=NONE'
   [string]$CMakeArgs = ''
 )
 $ErrorActionPreference = 'Stop'

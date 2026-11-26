@@ -27,11 +27,11 @@
 
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint::drv::ctr {
+namespace bite::drv::ctr {
 
 using std::size_t;
 
@@ -61,11 +61,11 @@ struct Shells {
 
 inline void require_same_angular(const Shells& a, const Shells& b) {
   if (a.ang != b.ang)
-    throw std::invalid_argument("gtoint: bases combined in one call must have the same Angular (cartesian/spherical)");
+    throw std::invalid_argument("bite: bases combined in one call must have the same Angular (cartesian/spherical)");
 }
 
 inline void require_ptr(const void* p, size_t n, const char* what) {
-  if (n != 0 && p == nullptr) throw std::invalid_argument(std::string("gtoint: ") + what + " pointer is null");
+  if (n != 0 && p == nullptr) throw std::invalid_argument(std::string("bite: ") + what + " pointer is null");
 }
 
 /// Effective screening threshold: 0 = screening off.
@@ -181,4 +181,4 @@ class OrderedFold {
   std::vector<double*> free_;
 };
 
-}  // namespace gtoint::drv::ctr
+}  // namespace bite::drv::ctr

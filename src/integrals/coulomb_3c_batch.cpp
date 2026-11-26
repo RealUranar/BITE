@@ -44,7 +44,7 @@
 #include "md/hermite_box.hpp"
 #include "md/hermite_scaled_batch.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -55,29 +55,29 @@ inline std::size_t r8(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}
 inline int r4(int n) noexcept { return (n + 3) & ~3; }
 
 // ---- 4-wide tiles on top of math/simd.hpp ---------------------------------------------------------
-#if GTOINT_SIMD_WIDTH <= 4
+#if BITE_SIMD_WIDTH <= 4
 constexpr int kNV = 4 / simd::width;
 struct T4 {
   simd::vd v[kNV];
 };
-GTOINT_SIMD_INLINE T4 t4_load(const double* p) noexcept {
+BITE_SIMD_INLINE T4 t4_load(const double* p) noexcept {
   T4 r;
   for (int i = 0; i < kNV; ++i) r.v[i] = simd::load(p + i * simd::width);
   return r;
 }
-GTOINT_SIMD_INLINE void t4_store(double* p, const T4& x) noexcept {
+BITE_SIMD_INLINE void t4_store(double* p, const T4& x) noexcept {
   for (int i = 0; i < kNV; ++i) simd::store(p + i * simd::width, x.v[i]);
 }
-GTOINT_SIMD_INLINE T4 t4_zero() noexcept {
+BITE_SIMD_INLINE T4 t4_zero() noexcept {
   T4 r;
   for (int i = 0; i < kNV; ++i) r.v[i] = simd::set1(0.0);
   return r;
 }
-GTOINT_SIMD_INLINE void t4_fma(double a, const T4& b, T4& c) noexcept {
+BITE_SIMD_INLINE void t4_fma(double a, const T4& b, T4& c) noexcept {
   const simd::vd va = simd::set1(a);
   for (int i = 0; i < kNV; ++i) c.v[i] = simd::fmadd(va, b.v[i], c.v[i]);
 }
-GTOINT_SIMD_INLINE void t4_fmav(const T4& a, const T4& b, T4& c) noexcept {
+BITE_SIMD_INLINE void t4_fmav(const T4& a, const T4& b, T4& c) noexcept {
   for (int i = 0; i < kNV; ++i) c.v[i] = simd::fmadd(a.v[i], b.v[i], c.v[i]);
 }
 #else  // forced width 8: plain 4-wide arrays
@@ -434,7 +434,7 @@ void run_chunk(const ChunkCtx& cx, int lc, const int* shells, int nI, Workspace&
 
 // U[gg][s0..s0+8) = sum_k sum_h Dh[k*nhb + h] R[idx_gg[h]*ld + k*S + s0 + ..]
 template <int GW>
-GTOINT_SIMD_INLINE void jd_tile(int npp, int nhb, int S, const int* const* idx, const double* __restrict Dh,
+BITE_SIMD_INLINE void jd_tile(int npp, int nhb, int S, const int* const* idx, const double* __restrict Dh,
                                 const double* __restrict R, std::size_t ld, double* const* U) noexcept {
   T4 acc[GW][2];
   for (int g = 0; g < GW; ++g) acc[g][0] = acc[g][1] = t4_zero();
@@ -458,7 +458,7 @@ GTOINT_SIMD_INLINE void jd_tile(int npp, int nhb, int S, const int* const* idx, 
 
 // out[hh] += sum_{s < 8*nsb} sum_g Cl[g*ldc + s] rk[idx[g*nhb + h0 + hh]*ld + s]   (horizontal sums in fixed order)
 template <int HW>
-GTOINT_SIMD_INLINE void jp_tile(int ng, int nsb, int nhb, int h0, const int* __restrict idx, const double* __restrict Cl,
+BITE_SIMD_INLINE void jp_tile(int ng, int nsb, int nhb, int h0, const int* __restrict idx, const double* __restrict Cl,
                                 std::size_t ldc, const double* __restrict rk, std::size_t ld, double* out) noexcept {
   T4 acc[HW][2];
   for (int h = 0; h < HW; ++h) acc[h][0] = acc[h][1] = t4_zero();
@@ -611,8 +611,8 @@ void for_jchunks(const ShellPairData& ab, std::span<const ShellPairData* const> 
   for (int i = 0; i < n; ++i) {
     const ShellPairData& c = *cs[sz(i)];
     if (!c.one_centre)
-      throw std::invalid_argument("gtoint::kernel::coulomb_3c_j*: expects a two-centre pair and one-centre shells");
-    if (c.ang != ab.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+      throw std::invalid_argument("bite::kernel::coulomb_3c_j*: expects a two-centre pair and one-centre shells");
+    if (c.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
     if (c.nprim == 0) continue;
     if (!batchable(c)) {
       other(i);
@@ -654,7 +654,7 @@ void coulomb_3c(const ShellPairData& ab, std::span<const ShellPairData* const> c
   const int n = static_cast<int>(cs.size());
   if (n == 0) return;
   if (ab.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c: expects a two-centre pair and one-centre shells");
+    throw std::invalid_argument("bite::kernel::coulomb_3c: expects a two-centre pair and one-centre shells");
   const int nrows = ab.nrows;
   auto zero_block = [&](int i) {
     const int nc = cs[sz(i)]->ncontr_a * cs[sz(i)]->nfa;
@@ -667,8 +667,8 @@ void coulomb_3c(const ShellPairData& ab, std::span<const ShellPairData* const> c
   for (int i = 0; i < n; ++i) {
     const ShellPairData& c = *cs[sz(i)];
     if (!c.one_centre)
-      throw std::invalid_argument("gtoint::kernel::coulomb_3c: expects a two-centre pair and one-centre shells");
-    if (c.ang != ab.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+      throw std::invalid_argument("bite::kernel::coulomb_3c: expects a two-centre pair and one-centre shells");
+    if (c.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
     if (ab.nprim == 0 || c.nprim == 0) {
       zero_block(i);
     } else if (batchable(c)) {
@@ -766,7 +766,7 @@ void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh,
                       Workspace& ws, double* gamma) {
   if (cs.empty() || nd == 0) return;
   if (ab.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c_jdens: expects a two-centre pair and one-centre shells");
+    throw std::invalid_argument("bite::kernel::coulomb_3c_jdens: expects a two-centre pair and one-centre shells");
   if (ab.nprim == 0) return;
   const int nrows = ab.nrows;
   const JCtx cx{&ab, cs.data(), col_off, nd, Dh, ldh, omega, gamma, ldg};
@@ -795,7 +795,7 @@ void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef
                      double* Vh, std::size_t ldh, double* Jrow) {
   if (cs.empty() || nd == 0) return;
   if (ab.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_3c_jpot: expects a two-centre pair and one-centre shells");
+    throw std::invalid_argument("bite::kernel::coulomb_3c_jpot: expects a two-centre pair and one-centre shells");
   if (ab.nprim == 0) return;
   const int nrows = ab.nrows;
   const JCtx cx{&ab, cs.data(), col_off, nd, coef, ldc, omega, Vh, ldh};
@@ -820,4 +820,4 @@ void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef
       });
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

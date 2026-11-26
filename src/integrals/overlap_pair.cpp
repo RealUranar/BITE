@@ -6,7 +6,7 @@
 #include <new>
 #include <stdexcept>
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -15,7 +15,7 @@ constexpr int kMaxL = 10;
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 struct CartTables {
@@ -113,4 +113,4 @@ OverlapPairData make_overlap_pair_data(const ShellView& a, const ShellView& b, A
   return d;
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

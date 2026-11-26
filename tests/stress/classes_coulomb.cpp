@@ -1,10 +1,10 @@
-// gtoint_stress: Coulomb classes (a|b), (ab|c), (ab|cd) incl. erf / erfc, all entry points.
+// bite_stress: Coulomb classes (a|b), (ab|c), (ab|cd) incl. erf / erfc, all entry points.
 #include <array>
 #include <numeric>
 #include <span>
 #include <vector>
 
-#include "gtoint/engine.hpp"
+#include "bite/engine.hpp"
 #include "integrals/kernels.hpp"
 #include "oracle/kernels.hpp"
 #include "stress_common.hpp"
@@ -14,8 +14,8 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
-namespace O = gtoint::oracle;
+namespace K = bite::kernel;
+namespace O = bite::oracle;
 
 double pick_omega(Rng& r) { return r.pick(omega_set()); }
 

@@ -1,4 +1,4 @@
-// Basis-function values on grid points (gtoint/grid.hpp), no external reference:
+// Basis-function values on grid points (bite/grid.hpp), no external reference:
 //  * quadrature of chi_mu chi_nu and of -1/2 chi_mu lap(chi_nu) on a uniform grid reproduces overlap() and
 //    kinetic() (the trapezoid rule is exact to rounding for Gaussians at this spacing): checks values,
 //    normalisation, function order, cart->sph and the second derivatives against the integral code;
@@ -12,11 +12,11 @@
 #include <vector>
 
 #include "common/random_shells.hpp"
-#include "gtoint/drivers.hpp"
-#include "gtoint/grid.hpp"
+#include "bite/drivers.hpp"
+#include "bite/grid.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

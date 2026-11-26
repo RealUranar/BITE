@@ -1,4 +1,4 @@
-// gtoint::release_memory / gtoint_release_memory: every buffer kept between driver calls (per-thread
+// bite::release_memory / bite_release_memory: every buffer kept between driver calls (per-thread
 // workspaces, pair-data arena pool, 4c scratch buffer) is freed; drivers work (bit-identically) afterwards;
 // calling it twice, before any driver, and from another thread while no driver runs is safe. Also: the
 // coulomb_4c direct-scatter fallback (forced through drv::force_4c_fallback) equals the packed path.
@@ -11,10 +11,10 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "drivers/parallel.hpp"
-#include "gtoint/gtoint.h"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.h"
+#include "bite/bite.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 bool same(const std::vector<double>& a, const std::vector<double>& b) {
@@ -50,7 +50,7 @@ TEST_CASE("release_memory frees the retained buffers; drivers still work") {
   CHECK(drv::retained_bytes() > 0);
   // from another thread (no driver running), through the C ABI
   int rc = -1;
-  std::thread th([&] { rc = gtoint_release_memory(); });
+  std::thread th([&] { rc = bite_release_memory(); });
   th.join();
   CHECK(rc == 0);
   CHECK(drv::retained_bytes() == 0);

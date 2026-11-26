@@ -1,9 +1,9 @@
 // Thin dense linear-algebra layer for the density-contracted drivers (internal header).
 //
 // Every routine exists twice:
-//   gtoint::la::xxx            MKL (cblas / LAPACKE) when the library is built with GTOINT_BLAS=MKL,
+//   bite::la::xxx            MKL (cblas / LAPACKE) when the library is built with BITE_BLAS=MKL,
 //                              otherwise the plain C++ implementation below;
-//   gtoint::la::fallback::xxx  always the plain C++ implementation (correct, cache-blocked where it
+//   bite::la::fallback::xxx  always the plain C++ implementation (correct, cache-blocked where it
 //                              matters, single-threaded). Tests call it directly, also in MKL builds.
 //
 // Storage: ROW-MAJOR (C order), leading dimension = number of columns unless an ld argument is given.
@@ -19,7 +19,7 @@
 #include <cstddef>
 #include <string>
 
-namespace gtoint::la {
+namespace bite::la {
 
 /// true if the MKL path is compiled in.
 bool have_mkl() noexcept;
@@ -75,4 +75,4 @@ int eigh(int n, double* A, double* w);
 double cholesky_condition(int n, const double* L, double anorm1);
 }  // namespace fallback
 
-}  // namespace gtoint::la
+}  // namespace bite::la

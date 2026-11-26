@@ -10,7 +10,7 @@
 #include "math/boys_simd.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 
 namespace {
 
@@ -95,7 +95,7 @@ void block_seeds(int L, const BlockIn& in, double omega, double* seeds) noexcept
 // src holds the previous stage (levels <= N-1) as [h][CH lanes]. Per lane this is exactly
 // hermite_r_from_seeds: val = X*src[t-1] (+ (t-1)*src[t-2]), likewise for u (Y) and v (Z).
 template <int NV, class Out>
-GTOINT_SIMD_INLINE void level(int N, const double* src, const vd* X, const vd* Y, const vd* Z, Out& out) noexcept {
+BITE_SIMD_INLINE void level(int N, const double* src, const vd* X, const vd* Y, const vd* Z, Out& out) noexcept {
   constexpr int CH = NV * W;
   const double* A = src + sz(nherm(N - 2)) * CH;  // level N-1
   const double* B = src + sz(nherm(N - 3)) * CH;  // level N-2 (used only for N >= 2)
@@ -273,4 +273,4 @@ void hermite_r_batch_sum(int L, double alpha, const double* P, std::size_t n, co
   }
 }
 
-}  // namespace gtoint::md
+}  // namespace bite::md

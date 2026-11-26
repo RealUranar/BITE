@@ -1,4 +1,4 @@
-// Density fitting (gtoint/density_fitting.hpp): metric factorisation, fit, charge constraint, RI-J; and
+// Density fitting (bite/density_fitting.hpp): metric factorisation, fit, charge constraint, RI-J; and
 // the analytic function integrals int chi d^3r.
 //
 // Metric factorisation (once per DensityFitter):
@@ -24,18 +24,18 @@
 
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
-#include "gtoint/density_fitting.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/density_fitting.hpp"
+#include "bite/drivers.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using std::size_t;
 
 int to_int(size_t n, const char* what) {
   if (n > static_cast<size_t>(std::numeric_limits<int>::max()))
-    throw std::invalid_argument(std::string("gtoint: ") + what + " too large for the linear-algebra layer");
+    throw std::invalid_argument(std::string("bite: ") + what + " too large for the linear-algebra layer");
   return static_cast<int>(n);
 }
 
@@ -145,7 +145,7 @@ struct DensityFitter::Impl {
   }
 
   Impl(const Basis& a, const FitOptions& o) : aux(a), opt(o), n(a.nbf()) {
-    if (!(opt.max_condition > 1.0)) throw std::invalid_argument("gtoint::DensityFitter: max_condition must be > 1");
+    if (!(opt.max_condition > 1.0)) throw std::invalid_argument("bite::DensityFitter: max_condition must be > 1");
     const int ni = to_int(n, "auxiliary basis");
     const int nt = opt.exec.nthreads;
     M.resize(n * n);
@@ -173,7 +173,7 @@ struct DensityFitter::Impl {
         std::ostringstream os;
         os << "metric not positive definite: Cholesky failed at column " << fail << " of " << n;
         if (opt.solver == FitOptions::Solver::Cholesky)
-          throw std::runtime_error("gtoint::DensityFitter: " + os.str() + " (use Solver::Auto or Solver::Eigen)");
+          throw std::runtime_error("bite::DensityFitter: " + os.str() + " (use Solver::Auto or Solver::Eigen)");
         info.note = os.str();
       }
       if (!done) L.clear();
@@ -184,7 +184,7 @@ struct DensityFitter::Impl {
       V = M;
       std::vector<double> w(n);
       if (la::eigh(ni, V.data(), w.data(), nt) != 0)
-        throw std::runtime_error("gtoint::DensityFitter: eigen-decomposition of the metric did not converge");
+        throw std::runtime_error("bite::DensityFitter: eigen-decomposition of the metric did not converge");
       info.method = FitInfo::Method::EigenPseudoInverse;
       info.lambda_min = w.front();
       info.lambda_max = w.back();
@@ -204,7 +204,7 @@ struct DensityFitter::Impl {
       for (size_t P = 0; P < n; ++P) nMn += nP[P] * Mn[P];
       if (!(nMn > 0.0))
         throw std::invalid_argument(
-            "gtoint::DensityFitter: charge conservation needs auxiliary functions with a non-zero integral (s functions)");
+            "bite::DensityFitter: charge conservation needs auxiliary functions with a non-zero integral (s functions)");
     }
   }
 
@@ -312,7 +312,7 @@ std::vector<double> DensityFitter::fit(const Basis& orb, std::span<const double>
                                        std::vector<FitResult>* results) const {
   const size_t n2 = orb.nbf() * orb.nbf();
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
-    throw std::invalid_argument("gtoint::DensityFitter::fit: D.size() is not a multiple of nbf^2");
+    throw std::invalid_argument("bite::DensityFitter::fit: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
   std::vector<double> c(nd * impl_->n);
   if (results) results->assign(nd, FitResult{});
@@ -355,7 +355,7 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
 namespace {
 void require_coulomb(const FitOptions& o) {
   if (o.metric != FitMetric::Coulomb)
-    throw std::invalid_argument("gtoint::DensityFitter::b_tensor: needs FitMetric::Coulomb");
+    throw std::invalid_argument("bite::DensityFitter::b_tensor: needs FitMetric::Coulomb");
 }
 }  // namespace
 
@@ -394,11 +394,11 @@ std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::s
                                       const ExecOptions& opt) {
   const size_t n2 = orb.nbf() * orb.nbf();
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
-    throw std::invalid_argument("gtoint::coulomb_matrix_ri: D.size() is not a multiple of nbf^2");
+    throw std::invalid_argument("bite::coulomb_matrix_ri: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
   std::vector<double> J(nd * n2);
   coulomb_matrix_ri(orb, aux, nd, D.data(), J.data(), opt);
   return J;
 }
 
-}  // namespace gtoint
+}  // namespace bite

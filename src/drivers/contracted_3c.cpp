@@ -1,4 +1,4 @@
-// Density-contracted three-index drivers (gtoint/density_fitting.hpp):
+// Density-contracted three-index drivers (bite/density_fitting.hpp):
 //   gamma[d][P]   = sum_{mu nu} D[d][mu][nu] T[mu][nu][P]
 //   J[d][mu][nu]  = sum_P c[d][P] T[mu][nu][P]
 // T = (mu nu|P) or <mu nu P>. Unique orbital shell pairs (i >= j) are the work items.
@@ -31,10 +31,10 @@
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/density_fitting.hpp"
+#include "bite/density_fitting.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using namespace drv::ctr;
@@ -455,7 +455,7 @@ std::vector<double> contract_3c_density(const Basis& orb, const Basis& aux, FitM
                                         const ExecOptions& opt) {
   const size_t n2 = orb.nbf() * orb.nbf();
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
-    throw std::invalid_argument("gtoint::contract_3c_density: D.size() is not a multiple of nbf^2");
+    throw std::invalid_argument("bite::contract_3c_density: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
   std::vector<double> g(nd * aux.nbf());
   contract_3c_density(orb, aux, metric, nd, D.data(), g.data(), opt);
@@ -482,11 +482,11 @@ std::vector<double> contract_3c_coefficients(const Basis& orb, const Basis& aux,
                                              std::span<const double> c, const ExecOptions& opt) {
   const size_t m = aux.nbf();
   if (m == 0 ? !c.empty() : c.size() % m != 0)
-    throw std::invalid_argument("gtoint::contract_3c_coefficients: c.size() is not a multiple of nbf_aux");
+    throw std::invalid_argument("bite::contract_3c_coefficients: c.size() is not a multiple of nbf_aux");
   const size_t nv = m == 0 ? 0 : c.size() / m;
   std::vector<double> J(nv * orb.nbf() * orb.nbf());
   contract_3c_coefficients(orb, aux, metric, nv, c.data(), J.data(), opt);
   return J;
 }
 
-}  // namespace gtoint
+}  // namespace bite

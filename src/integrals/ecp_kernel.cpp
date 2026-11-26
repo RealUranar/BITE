@@ -1,4 +1,4 @@
-// Semi-local ECP integrals over cartesian primitives. Method (see gtoint/ecp.hpp):
+// Semi-local ECP integrals over cartesian primitives. Method (see bite/ecp.hpp):
 //
 // Spherical coordinates about the ECP centre C: r = C + r u. For a Gaussian exp(-a |r - P|^2) with P' = P - C,
 // d = |P'| and w = 1 - u.n (n = P'/d):
@@ -25,7 +25,7 @@
 #include <cstdio>
 #include <stdexcept>
 
-namespace gtoint::ecpk {
+namespace bite::ecpk {
 
 namespace {
 
@@ -349,7 +349,7 @@ void radial_sum(const std::vector<RTerm>& terms, int M, double dext, std::size_t
     if (!radial(&t, 1, M, dext, nval, tmp.data(), kRadLevels, at, buf[0], buf[1], buf[2], &last, eval)) {
       char msg[200];
       std::snprintf(msg, sizeof msg,
-                    "gtoint::ecp: radial quadrature did not converge with 1024 points (p = %.6g, r0 = %.6g, M = %d, "
+                    "bite::ecp: radial quadrature did not converge with 1024 points (p = %.6g, r0 = %.6g, M = %d, "
                     "last relative change %.3g)",
                     t.p, t.r0, M, last);
       throw std::runtime_error(msg);
@@ -411,7 +411,7 @@ void real_ylm(int L, double x, double y, double z, double* out) {
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s) {
   const int la = a.l, lb = b.l, na = ncart(la), nb = ncart(lb);
-  if (la > kMaxShellL || lb > kMaxShellL) throw std::invalid_argument("gtoint::ecp: shell l too large");
+  if (la > kMaxShellL || lb > kMaxShellL) throw std::invalid_argument("bite::ecp: shell l too large");
   const std::size_t ldo = static_cast<std::size_t>(b.ncontr) * static_cast<std::size_t>(nb);
   const std::size_t nab = static_cast<std::size_t>(na) * static_cast<std::size_t>(nb);
   double Ap[3], Bp[3], AB[3];
@@ -579,4 +579,4 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
     }
 }
 
-}  // namespace gtoint::ecpk
+}  // namespace bite::ecpk

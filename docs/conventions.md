@@ -1,8 +1,8 @@
-# gtoint conventions (reference)
+# bite conventions (reference)
 
 This is the precise statement of every convention that affects the numbers or the memory layout you
-get back. The authoritative sources are the header comments (`include/gtoint/basis.hpp`,
-`engine.hpp`, `drivers.hpp`, `derivatives.hpp`, `density_fitting.hpp`, `fock.hpp`, `gtoint.h`); this
+get back. The authoritative sources are the header comments (`include/bite/basis.hpp`,
+`engine.hpp`, `drivers.hpp`, `derivatives.hpp`, `density_fitting.hpp`, `fock.hpp`, `bite.h`); this
 page is checked against them. Differences to libcint are collected in
 [migrating_from_libcint.md](migrating_from_libcint.md).
 
@@ -15,7 +15,7 @@ Notation: `n` = `Basis::nbf()` of the (orbital) basis, `naux` = `nbf()` of the a
 Atomic units throughout. Lengths (centres, charge positions, multipole origins) in **bohr**, exponents in
 bohr^-2, charges in units of the elementary charge (`+Z` for a nucleus), integrals in the corresponding
 atomic-unit combinations (hartree for kinetic, nuclear attraction and Coulomb integrals).
-`gtoint::bohr_per_angstrom = 1.8897261246257702` is provided for converting geometries.
+`bite::bohr_per_angstrom = 1.8897261246257702` is provided for converting geometries.
 The library never converts units.
 
 ## 2. Basis functions
@@ -152,7 +152,7 @@ Non-symmetric `D`: all `D`-contracted drivers use `(D + D^T)/2` (for `K` this is
 All arrays are row-major (C order), **last index fastest**, operator components first, function indices as
 in section 3. Several densities / vectors are stored one after another.
 
-### Whole-tensor drivers (`drivers.hpp`; C: `gtoint_*`)
+### Whole-tensor drivers (`drivers.hpp`; C: `bite_*`)
 
 | call | element | flat index | size |
 |---|---|---|---|
@@ -166,7 +166,7 @@ in section 3. Several densities / vectors are stored one after another.
 | `*_3c_pairs` | blocks `[mu in i][nu in j][P]` | see below | `pair_blocks_size(...)` |
 
 **Packed pair index** (`mu >= nu`): `pair(mu,nu) = mu(mu+1)/2 + nu`, `npair = n(n+1)/2`
-(`gtoint::packed_pair_index`). The values are those of the dense tensor at `[mu][nu][P]`.
+(`bite::packed_pair_index`). The values are those of the dense tensor at `[mu][nu][P]`.
 
 **Pair-list layout.** For a list of shell pairs `(i, j)` (`j <= i`, i.e. `ShellPair{i,j}` as produced by
 `*_significant_pairs`, sorted by `i` then `j`) the output holds one block per listed pair, one after
@@ -177,7 +177,7 @@ function indices `offset(i)+p`, `offset(j)+q`) is at `base_b + (p*dim(j) + q)*na
 
 ### Shell-block engines
 
-`Engine` (`engine.hpp`; C: `gtoint_engine_*`) returns a `std::span<const double>` of one shell block:
+`Engine` (`engine.hpp`; C: `bite_engine_*`) returns a `std::span<const double>` of one shell block:
 
 | call | layout | size |
 |---|---|---|
@@ -226,7 +226,7 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   `E = sum D_{mu nu} X_{mu nu}` is `dE/dR_atom = sum D_{mu nu} dX_{mu nu}/dR_atom` with these derivatives
   directly (basis functions follow their atom).
 * libcint's `ip` integrals apply `nabla_r` of the *electron* coordinate to the first function, which is the
-  negative centre derivative: **gtoint `d/dA` = - libcint `ip`** (`int1e_ipovlp`, `int2e_ip1`,
+  negative centre derivative: **bite `d/dA` = - libcint `ip`** (`int1e_ipovlp`, `int2e_ip1`,
   `int3c2e_ip1`, ... checked against libcint in the test suite).
 * "ip1" drivers (`overlap_deriv`, `coulomb_3c_deriv_orb`, ...) differentiate with respect to the centre of
   the **first** function index only. The derivative with respect to the second function follows by
@@ -243,8 +243,8 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   and charge positions; the derivative with respect to charge `k` is added to atom `qatom[k]`, `-1`
   drops it, empty `qatom`: charge `k` belongs to atom `k`), `coulomb_3c_gradient(orb, aux, D, c)` =
   `sum D_{mu nu} c_P d(mu nu|P)`, `coulomb_2c_gradient(aux, c, c2)` = `sum c_P c2_Q d(P|Q)`.
-  The atom of a shell is `Shell::atom` (`make_basis` and `gtoint_basis_from_gaussian94` set it; shells built
-  with `gtoint_basis_create` have none and need the `shell_atom` array of the C functions). Matrices
+  The atom of a shell is `Shell::atom` (`make_basis` and `bite_basis_from_gaussian94` set it; shells built
+  with `bite_basis_create` have none and need the `shell_atom` array of the C functions). Matrices
   need not be symmetric. An energy-weighted density enters `overlap_gradient` with the sign your energy
   expression has: the library returns `sum W dS` and nothing else.
 * Differentiated shells must have `l <= 9` (`max_angular_momentum - 1`).

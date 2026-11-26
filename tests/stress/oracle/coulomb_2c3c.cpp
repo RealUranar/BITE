@@ -1,5 +1,5 @@
 // ORACLE (tests/stress only): verbatim copy of prototype-v0:src/integrals/coulomb_2c3c.cpp (git tag prototype-v0),
-// namespace gtoint::kernel renamed to gtoint::oracle. Independent generic McMurchie-Davidson reference.
+// namespace bite::kernel renamed to bite::oracle. Independent generic McMurchie-Davidson reference.
 // Two-centre (a|b) and three-centre (ab|c) Coulomb kernels (McMurchie-Davidson, see md/hermite.hpp).
 //
 // Formulas (prefactors exact; Eab = 3-D Hermite expansion of the bra pair, Ec = one-centre
@@ -37,7 +37,7 @@
 #include "math/boys.hpp"
 #include "md/hermite.hpp"
 
-namespace gtoint::oracle {
+namespace bite::oracle {
 
 namespace {
 
@@ -49,7 +49,7 @@ inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
   if (s.l < 0 || s.l > kMaxL)
-    throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+    throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 // Box layout of Hermite triples t+u+v <= L: index = off[t][u] + v (v contiguous); nherm(L) entries.
@@ -158,7 +158,7 @@ void coulomb_md(const ShellView& a, const ShellView* b, const ShellView& k, doub
   Workspace::Scope scope(ws);
   const int la = a.l, lb = b ? b->l : 0, lk = k.l;
   const int Lb = la + lb, L = Lb + lk;
-  if (L > math::boys_max_m) throw std::invalid_argument("gtoint::kernel: total angular momentum exceeds Boys limit");
+  if (L > math::boys_max_m) throw std::invalid_argument("bite::kernel: total angular momentum exceeds Boys limit");
   const int nca = ncart(la), ncb = ncart(lb), nck = ncart(lk);
   const int ncol = k.ncontr * nck;
   const int nhb = md::nherm(Lb), nhr = md::nherm(L);
@@ -249,4 +249,4 @@ void coulomb_3c(const ShellView& a, const ShellView& b, const ShellView& c, doub
   coulomb_md(a, &b, c, omega, ang, ws, out);
 }
 
-}  // namespace gtoint::oracle
+}  // namespace bite::oracle

@@ -1,4 +1,4 @@
-// gtoint_stress: first derivatives (DerivEngine, mask kernels, pair-data entries, deriv_ref) against an
+// bite_stress: first derivatives (DerivEngine, mask kernels, pair-data entries, deriv_ref) against an
 // independent auxiliary-shell oracle built on the prototype kernels:
 //     d/dA_x s_(i,j,k) = s+_(i+1,j,k) - i s-_(i-1,j,k),  s+ : l+1, coefs 2 a_p d_kp;  s- : l-1, coefs d_kp,
 // plus translational invariance and (for smooth shells) a 4-point finite-difference check.
@@ -7,8 +7,8 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/derivatives.hpp"
-#include "gtoint/engine.hpp"
+#include "bite/derivatives.hpp"
+#include "bite/engine.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 #include "math/cart2sph.hpp"
@@ -21,8 +21,8 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
-namespace O = gtoint::oracle;
+namespace K = bite::kernel;
+namespace O = bite::oracle;
 
 using Views = std::vector<ShellView>;
 /// oracle in CARTESIAN output for arbitrary (cartesian-coefficient) views: out [ncomp][dims...]

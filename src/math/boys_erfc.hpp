@@ -33,7 +33,7 @@
 #pragma once
 #include <cstddef>
 
-namespace gtoint::math {
+namespace bite::math {
 
 /// G[m*ldg + i] = G_m(T[i], u[i]), m = 0..mmax <= boys_max_m, i < n, ldg >= n; w[i] = 1 - u[i].
 /// Requires finite T >= 0, 0 <= u < 1 (u = 0 gives F_m(T)), w > 0.
@@ -43,4 +43,4 @@ void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w
 /// G[m] = G_m(T, u), m = 0..mmax (same arithmetic as one lane of boys_erfc_batch).
 void boys_erfc(int mmax, double T, double u, double w, double* G) noexcept;
 
-}  // namespace gtoint::math
+}  // namespace bite::math

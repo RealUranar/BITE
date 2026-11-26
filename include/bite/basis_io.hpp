@@ -1,4 +1,4 @@
-// gtoint - basis-set file I/O (Gaussian94 / .gbs) and element tables.
+// bite - basis-set file I/O (Gaussian94 / .gbs) and element tables.
 #pragma once
 
 #include <array>
@@ -10,10 +10,10 @@
 #include <utility>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/ecp.hpp"
+#include "bite/basis.hpp"
+#include "bite/ecp.hpp"
 
-namespace gtoint {
+namespace bite {
 
 inline constexpr double bohr_per_angstrom = 1.8897261246257702;
 
@@ -69,7 +69,7 @@ BasisSet load_gaussian94(const std::filesystem::path& file);
 Basis make_basis(std::span<const Atom> atoms, const BasisSet& set, Angular angular,
                  Normalization norm = Normalization::Unit);
 
-// ---- effective core potentials (gtoint/ecp.hpp) ---------------------------------------------------------
+// ---- effective core potentials (bite/ecp.hpp) ---------------------------------------------------------
 
 /// element -> ECP, as read from a file.
 class EcpSet {
@@ -110,4 +110,4 @@ int atomic_number(std::string_view symbol);
 /// Z (1..118) -> symbol. Throws std::out_of_range otherwise.
 std::string_view element_symbol(int Z);
 
-}  // namespace gtoint
+}  // namespace bite

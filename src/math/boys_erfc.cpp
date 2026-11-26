@@ -9,7 +9,7 @@
 #include "math/boys_simd.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint::math {
+namespace bite::math {
 
 namespace {
 
@@ -40,10 +40,10 @@ constexpr double kGlW[8] = {0.05061426814518812957, 0.11119051722668723527, 0.15
                             0.18134189168918099149, 0.18134189168918099149, 0.15685332293894364367,
                             0.11119051722668723527, 0.05061426814518812957};
 
-GTOINT_SIMD_INLINE vd exp_neg(vd x) noexcept { return kernel::exp_neg(x); }
+BITE_SIMD_INLINE vd exp_neg(vd x) noexcept { return kernel::exp_neg(x); }
 
 // erfcx(x) = exp(x^2) erfc(x), x >= 0.
-GTOINT_SIMD_INLINE vd erfcx(vd x) noexcept {
+BITE_SIMD_INLINE vd erfcx(vd x) noexcept {
   const vd xt = simd::min(x, set1(kErfcxSwitch));
   const vd fi = simd::floor(xt * set1(1.0 / kErfcxH) + set1(0.5));
   const vd d = xt - fi * set1(kErfcxH);
@@ -61,7 +61,7 @@ GTOINT_SIMD_INLINE vd erfcx(vd x) noexcept {
 }
 
 // exp(-u T) with the exact product u T = p + lo (|lo| <= ulp(p)/2): exp(-p) (1 - lo).
-GTOINT_SIMD_INLINE vd exp_neg_product(vd u, vd T) noexcept {
+BITE_SIMD_INLINE vd exp_neg_product(vd u, vd T) noexcept {
   const vd p = u * T;
   const vd lo = simd::fma_exact(u, T, set1(0.0) - p);
   return exp_neg(p) * (set1(1.0) - lo);
@@ -206,4 +206,4 @@ void boys_erfc(int mmax, double T, double u, double w, double* G) noexcept {
   boys_erfc_batch(mmax, &T, &u, &w, 1, G, 1);
 }
 
-}  // namespace gtoint::math
+}  // namespace bite::math

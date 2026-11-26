@@ -7,7 +7,7 @@
 #include "math/boys.hpp"
 #include "math/boys_erfc.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 
 namespace {
 
@@ -233,4 +233,4 @@ void hermite_contract_e3_r(int la, int lb, const double* E, const double* R, dou
     }
 }
 
-}  // namespace gtoint::md
+}  // namespace bite::md

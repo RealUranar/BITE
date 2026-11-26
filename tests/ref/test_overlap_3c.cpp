@@ -31,12 +31,12 @@
 #include "common/compare.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/basis_io.hpp"
+#include "bite/basis_io.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
@@ -55,7 +55,7 @@ struct Stats {
 Stats g;
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 const char* ang_name(Angular a) { return a == Angular::Spherical ? "sph" : "cart"; }

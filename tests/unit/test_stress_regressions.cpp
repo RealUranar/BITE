@@ -14,25 +14,25 @@
 #include <vector>
 
 #include "drivers/parallel.hpp"
-#include "gtoint/gtoint.h"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.h"
+#include "bite/bite.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 // AddressSanitizer aborts on allocation requests beyond its limit ("allocation-size-too-big") instead of
 // letting operator new throw std::bad_alloc, so the checks that provoke a real multi-terabyte allocation
 // failure only run without ASan (the size-overflow checks that throw before allocating always run).
 #if defined(__SANITIZE_ADDRESS__)
-#define GTOINT_TEST_ASAN 1
+#define BITE_TEST_ASAN 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
-#define GTOINT_TEST_ASAN 1
+#define BITE_TEST_ASAN 1
 #endif
 #endif
-#ifndef GTOINT_TEST_ASAN
-#define GTOINT_TEST_ASAN 0
+#ifndef BITE_TEST_ASAN
+#define BITE_TEST_ASAN 0
 #endif
 
 namespace {
@@ -210,7 +210,7 @@ TEST_CASE("maximum angular momentum: (10,10|10,10), (10,10|10,0) and clean failu
   CHECK(fin2);
   // a block that cannot be allocated: (10,10|10,10) cartesian with 6 general contractions per shell
   // (396^4 doubles = 197 GB) must fail with an exception, not overflow or crash (not under ASan, see top)
-  if (!GTOINT_TEST_ASAN) {
+  if (!BITE_TEST_ASAN) {
     std::vector<double> co(6, 0.0);
     for (int k = 0; k < 6; ++k) co[static_cast<std::size_t>(k)] = 1.0;
     const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 6)}, Angular::Cartesian);
@@ -319,7 +319,7 @@ TEST_CASE("an exception inside a parallel region propagates to the caller") {
   o.nthreads = 16;
   CHECK_THROWS_AS(kinetic_deriv(b, out.data(), o), std::invalid_argument);
   // bad_alloc inside a task: a huge general contraction in the dense 4c driver (not under ASan, see top)
-  if (!GTOINT_TEST_ASAN) {
+  if (!BITE_TEST_ASAN) {
     std::vector<double> co(40, 1.0);
     const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 40)}, Angular::Cartesian);
     CHECK_THROWS(coulomb_4c(big, o));
@@ -352,46 +352,46 @@ TEST_CASE("DensityFitter: concurrent const use from many threads is bit-identica
 }
 
 TEST_CASE("C ABI boundary: nulls, capacities, ranges") {
-  CHECK(gtoint_basis_create(nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) ==
-        GTOINT_ERR_INVALID_ARGUMENT);
-  gtoint_basis* b = nullptr;
+  CHECK(bite_basis_create(nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  bite_basis* b = nullptr;
   const int l[1] = {2}, np[1] = {1}, nc[1] = {1};
   const double c[3] = {0, 0, 0}, e[1] = {1.0}, co[1] = {1.0};
-  REQUIRE(gtoint_basis_create(&b, 1, l, c, np, nc, e, 1, co, 1, 1, GTOINT_NORM_UNIT) == GTOINT_OK);
+  REQUIRE(bite_basis_create(&b, 1, l, c, np, nc, e, 1, co, 1, 1, BITE_NORM_UNIT) == BITE_OK);
   double out[25];
-  CHECK(gtoint_overlap(b, out, 24, nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(gtoint_overlap(b, nullptr, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_overlap(nullptr, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_overlap(b, out, -1, nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  gtoint_exec_options neg;  // non-positive thread counts mean the OpenMP default
-  REQUIRE(gtoint_exec_options_init(&neg) == GTOINT_OK);
+  CHECK(bite_overlap(b, out, 24, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_overlap(b, nullptr, 25, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_overlap(nullptr, out, 25, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_overlap(b, out, -1, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  bite_exec_options neg;  // non-positive thread counts mean the OpenMP default
+  REQUIRE(bite_exec_options_init(&neg) == BITE_OK);
   neg.nthreads = -3;
-  CHECK(gtoint_overlap(b, out, 25, &neg) == GTOINT_OK);
-  CHECK(gtoint_nuclear(b, 0, nullptr, nullptr, out, 25, nullptr) == GTOINT_OK);
-  CHECK(gtoint_nuclear(b, -1, nullptr, nullptr, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_nuclear(b, 2, nullptr, nullptr, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_multipole(b, nullptr, 1, out, 25, nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(bite_overlap(b, out, 25, &neg) == BITE_OK);
+  CHECK(bite_nuclear(b, 0, nullptr, nullptr, out, 25, nullptr) == BITE_OK);
+  CHECK(bite_nuclear(b, -1, nullptr, nullptr, out, 25, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_nuclear(b, 2, nullptr, nullptr, out, 25, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_multipole(b, nullptr, 1, out, 25, nullptr) == BITE_ERR_INVALID_ARGUMENT);
   const int lbad[1] = {11};
-  gtoint_basis* bad = nullptr;
-  CHECK(gtoint_basis_create(&bad, 1, lbad, c, np, nc, e, 1, co, 1, 1, GTOINT_NORM_UNIT) == GTOINT_ERR_INVALID_ARGUMENT);
+  bite_basis* bad = nullptr;
+  CHECK(bite_basis_create(&bad, 1, lbad, c, np, nc, e, 1, co, 1, 1, BITE_NORM_UNIT) == BITE_ERR_INVALID_ARGUMENT);
   CHECK(bad == nullptr);
   const double cnan[3] = {std::nan(""), 0, 0};
-  CHECK(gtoint_basis_create(&bad, 1, l, cnan, np, nc, e, 1, co, 1, 1, GTOINT_NORM_UNIT) == GTOINT_ERR_INVALID_ARGUMENT);
-  gtoint_engine* eng = nullptr;
-  REQUIRE(gtoint_engine_create(&eng, 1) == GTOINT_OK);
+  CHECK(bite_basis_create(&bad, 1, l, cnan, np, nc, e, 1, co, 1, 1, BITE_NORM_UNIT) == BITE_ERR_INVALID_ARGUMENT);
+  bite_engine* eng = nullptr;
+  REQUIRE(bite_engine_create(&eng, 1) == BITE_OK);
   int64_t nw = 0;
-  CHECK(gtoint_engine_overlap(eng, b, 0, b, 1, out, 25, &nw) == GTOINT_ERR_INVALID_ARGUMENT);  // index range
-  CHECK(gtoint_engine_overlap(eng, b, 0, b, 0, out, 3, &nw) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_engine_overlap(eng, b, 0, b, 1, out, 25, &nw) == BITE_ERR_INVALID_ARGUMENT);  // index range
+  CHECK(bite_engine_overlap(eng, b, 0, b, 0, out, 3, &nw) == BITE_ERR_BUFFER_TOO_SMALL);
   CHECK(nw == 25);
-  gtoint_engine* ecart = nullptr;
-  REQUIRE(gtoint_engine_create(&ecart, 0) == GTOINT_OK);
-  CHECK(gtoint_engine_overlap(ecart, b, 0, b, 0, out, 25, &nw) == GTOINT_ERR_INVALID_ARGUMENT);  // angular type
-  gtoint_engine_destroy(ecart);
-  gtoint_engine_destroy(eng);
+  bite_engine* ecart = nullptr;
+  REQUIRE(bite_engine_create(&ecart, 0) == BITE_OK);
+  CHECK(bite_engine_overlap(ecart, b, 0, b, 0, out, 25, &nw) == BITE_ERR_INVALID_ARGUMENT);  // angular type
+  bite_engine_destroy(ecart);
+  bite_engine_destroy(eng);
   // empty auxiliary basis
-  gtoint_basis* empty = nullptr;
-  REQUIRE(gtoint_basis_create(&empty, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) == GTOINT_OK);
-  CHECK(gtoint_coulomb_3c(b, empty, nullptr, 0, nullptr) == GTOINT_OK);
-  gtoint_basis_destroy(empty);
-  gtoint_basis_destroy(b);
+  bite_basis* empty = nullptr;
+  REQUIRE(bite_basis_create(&empty, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) == BITE_OK);
+  CHECK(bite_coulomb_3c(b, empty, nullptr, 0, nullptr) == BITE_OK);
+  bite_basis_destroy(empty);
+  bite_basis_destroy(b);
 }

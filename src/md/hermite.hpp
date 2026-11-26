@@ -74,7 +74,7 @@
 
 #include <cstddef>
 
-namespace gtoint::md {
+namespace bite::md {
 
 inline constexpr double pi = 3.14159265358979323846;
 
@@ -137,4 +137,4 @@ void hermite_contract_r(int nbra, int Lbra, const double* Ebra, int nket, int Lk
 // (OVERWRITES out), R covers L >= la + lb.
 void hermite_contract_e3_r(int la, int lb, const double* E, const double* R, double* out) noexcept;
 
-}  // namespace gtoint::md
+}  // namespace bite::md

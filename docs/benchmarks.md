@@ -1,14 +1,14 @@
-# Benchmarks: gtoint vs libcint
+# Benchmarks: bite vs libcint
 
 All numbers below come from `bench/results/speed-4-{all,mt,deriv,contracted}.json` (2026-11-26, final
 state). History columns come from `baseline-prototype.json` (first prototype), `speed-2.json` and
 `speed-3.json` (single-thread suites only). The tables were generated from the JSON files by script.
-**ratio = gtoint time / libcint time; below 1 means gtoint is faster.** All times are minima over repeats.
+**ratio = bite time / libcint time; below 1 means bite is faster.** All times are minima over repeats.
 
 ## Reproduce
     tools\run_bench.ps1 -Label <name> [-BuildDir ..] [-Suite <list>] [-Pin <cpu>] [-Quick] [-Filter <text>]
 
-The script builds `gtoint_bench` (it sets `GTOINT_BUILD_BENCH=ON` in the build directory's cache), runs it and
+The script builds `bite_bench` (it sets `BITE_BUILD_BENCH=ON` in the build directory's cache), runs it and
 writes `bench/results/<name>.json`. It prints a table with `tools\compare_bench.py`, against
 `baseline-prototype` unless `-Compare <label>` says otherwise; compare two stored runs with
 `py -3.11 tools\compare_bench.py new.json old.json`.
@@ -20,7 +20,7 @@ writes `bench/results/<name>.json`. It prints a table with `tools\compare_bench.
   command-line value). Each speed-4 file is a single run.
 
 ## Method
-- Same shell tuples, same order, both sides spherical. gtoint calls `gtoint::kernel::*` with one warm
+- Same shell tuples, same order, both sides spherical. bite calls `bite::kernel::*` with one warm
   `Workspace`; libcint calls the `*_sph` function with its optimizer (`CINTOpt`) and a preallocated cache.
   Nuclear: libcint gets all nuclei as atoms. Every case is checked once (sum, sum |x|, sum x^2 agree to 1e-8;
   1e-5 for micro classes with an i shell) before it is timed.
@@ -28,7 +28,7 @@ writes `bench/results/<name>.json`. It prints a table with `tools\compare_bench.
   20 s time a hash subset and extrapolate (`sampled`); none are sampled in the tables below.
 - Micro cases cycle over 16 (3 for l >= 6) random shell sets (seed 20240607, exponents 0.08-60, centres in
   a 4 bohr box); time is per shell tuple, K = primitives per shell.
-- Multi-thread drivers (`gtoint/drivers.hpp`, default screening 1e-14) are compared with a PySCF-style libcint
+- Multi-thread drivers (`bite/drivers.hpp`, default screening 1e-14) are compared with a PySCF-style libcint
   OpenMP loop (`schedule(dynamic)`, per-thread cache and block buffer, `CINTOpt`, same permutational symmetry,
   same output layout). Results are cross-checked element-wise before timing.
 - Machine: i9-13900 (8 P-cores with HT + 16 E-cores), idle; clang-cl 22.1.8, `win-clang-release`
@@ -38,7 +38,7 @@ writes `bench/results/<name>.json`. It prints a table with `tools\compare_bench.
 ## Single thread, per integral class
 Columns "prototype", "speed-2", "speed-3" are the ratio at those milestones; `-` = case not in that file.
 
-| case | gtoint ms | libcint ms | ratio | prototype | speed-2 | speed-3 |
+| case | bite ms | libcint ms | ratio | prototype | speed-2 | speed-3 |
 |---|---:|---:|---:|---:|---:|---:|
 | 1e: benzene/def2-TZVP overlap | 0.643 | 0.943 | 0.68 | 2.47 | 0.68 | 0.69 |
 | 1e: benzene/def2-TZVP kinetic | 0.797 | 1.87 | 0.43 | 1.93 | 0.43 | 0.43 |
@@ -58,7 +58,7 @@ Columns "prototype", "speed-2", "speed-3" are the ratio at those milestones; `-`
 ## Micro: one shell block
 Time per shell tuple in microseconds; (xx|xx) are four-centre, (xx|x) three-centre classes.
 
-| class | K | gtoint us | libcint us | ratio | prototype | speed-2 | speed-3 |
+| class | K | bite us | libcint us | ratio | prototype | speed-2 | speed-3 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | (ss\|ss) | 1 | 0.0212 | 0.0583 | 0.36 | 3.97 | 0.36 | 0.36 |
 | (pp\|pp) | 1 | 0.302 | 0.351 | 0.86 | 4.58 | 1.37 | 0.87 |
@@ -88,7 +88,7 @@ Wall time of the public tensor drivers; `eff` = t(1) / (N t(N)). Output buffers 
 outside the timing. Systems: benzene/def2-TZVP + jkfit (dense, 27.5 M integrals), decane/def2-SVP + jkfit
 (packed), benzene/def2-SVP (ab|cd) dense, decane/jkfit (P|Q).
 
-| case | thr | gtoint s | libcint s | ratio | eff gtoint | eff libcint |
+| case | thr | bite s | libcint s | ratio | eff bite | eff libcint |
 |---|---:|---:|---:|---:|---:|---:|
 | (ab\|P) benzene/def2-TZVP+jkfit dense | 1 | 0.0972 | 0.245 | 0.40 | 100% | 100% |
 |  | 8 | 0.0148 | 0.0329 | 0.45 | 82% | 93% |
@@ -106,19 +106,19 @@ outside the timing. Systems: benzene/def2-TZVP + jkfit (dense, 27.5 M integrals)
 |  | 8 | 0.0432 | 0.0773 | 0.56 | 76% | 78% |
 |  | 32 | 0.0223 | 0.0365 | 0.61 | 37% | 41% |
 
-- gtoint is faster at every thread count except (P|Q) at one thread (1.18, 11.7 ms vs 9.9 ms).
-- 8-thread efficiency is 60-82% for gtoint and 39-93% for libcint; the (ab|cd) dense case is limited by the
+- bite is faster at every thread count except (P|Q) at one thread (1.18, 11.7 ms vs 9.9 ms).
+- 8-thread efficiency is 60-82% for bite and 39-93% for libcint; the (ab|cd) dense case is limited by the
   scatter into a large tensor (65-70% for both). 32 threads (8 P + HT + 16 E) give 1.5-2.5x over 8 threads
-  for gtoint. (P|Q) is 0.9-12 ms: too short for stable scaling figures.
+  for bite. (P|Q) is 0.9-12 ms: too short for stable scaling figures.
 
 ## First derivatives (suite `deriv`)
 Single-thread blocks (pinned) and 8-thread drivers. libcint side: `ip` integrals with optimizer
-(libcint ip = -d/dA; gtoint negates inside the timed loop). `d/E` = derivative time / energy-integral time of
+(libcint ip = -d/dA; bite negates inside the timed loop). `d/E` = derivative time / energy-integral time of
 the same library in the same run.
 
 Kernels, all pairs of a molecule (benzene/def2-SVP, + jkfit; water/cc-pVTZ):
 
-| case | gtoint ms | libcint ms | ratio | gt d/E | lc d/E |
+| case | bite ms | libcint ms | ratio | gt d/E | lc d/E |
 |---|---:|---:|---:|---:|---:|
 | benzene/def2-SVP int1e_ipovlp | 0.338 | 0.561 | 0.60 | 1.7 | 1.7 |
 | benzene/def2-SVP int1e_ipkin | 0.883 | 1.37 | 0.64 | 3.8 | 1.9 |
@@ -148,7 +148,7 @@ Micro classes, per tuple (E ratio = energy integral; ip1/ip2 = derivative on the
 
 Drivers at 8 threads (the RI-J gradient row is compared with the energy `coulomb_3c` driver):
 
-| driver | gtoint ms | libcint ms | ratio | gt d/E | lc d/E |
+| driver | bite ms | libcint ms | ratio | gt d/E | lc d/E |
 |---|---:|---:|---:|---:|---:|
 | benzene/def2-SVP overlap_deriv | 0.0887 | 0.256 | 0.35 | 1.5 | 4.5 |
 | benzene/def2-SVP kinetic_deriv | 0.161 | 0.390 | 0.41 | 3.4 | 3.3 |
@@ -168,7 +168,7 @@ quartets, same Schwarz and density screening). Not run: RI fit benzene/def2-TZVP
 J+K decane against dense (the (ab|cd) tensor would be 31 GB). Sizes: decane/def2-SVP nbf 250, naux 1146;
 benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
 
-| case | thr | gtoint s | dense s | libcint s | gt/dense | gt/libcint |
+| case | thr | bite s | dense s | libcint s | gt/dense | gt/libcint |
 |---|---:|---:|---:|---:|---:|---:|
 | gamma decane/def2-SVP+jkfit | 1 | 0.0995 | 0.204 | 0.641 | 0.49 | 0.16 |
 |  | 8 | 0.0154 | 0.0375 | 0.0959 | 0.41 | 0.16 |
@@ -196,9 +196,9 @@ benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
   than building the packed tensor (gamma, J(c): gt/dense 0.34-0.54) and 3.8-6.3x faster than the libcint
   loop (gt/libcint 0.16-0.26), without storing the tensor.
 - The full RI fit is 0.53-0.67 of the dense route and 0.18-0.39 of libcint (metric and Cholesky are shared work).
-- J+K: gtoint is faster than libcint at 1 and 8 threads (0.66-0.82) and on par at 32 (benzene 1.02, decane 0.85).
+- J+K: bite is faster than libcint at 1 and 8 threads (0.66-0.82) and on par at 32 (benzene 1.02, decane 0.85).
 
-## Where gtoint is still slower than libcint
+## Where bite is still slower than libcint
 Every case with ratio > 1.0 in the speed-4 files (cases with 0.9-1.0: `int2c2e_ip1` 0.96, micro (pp|pp) K=1
 0.93/0.95):
 - Micro three-centre classes with K=1: (dd|f) 1.37 (1.1 us vs 0.81 us per tuple), (ff|g) 1.03.
@@ -213,7 +213,7 @@ Every case with ratio > 1.0 in the speed-4 files (cases with 0.9-1.0: `int2c2e_i
 ## Measurement caveats
 - 8-thread efficiency on this hybrid CPU is limited by the all-core clock being lower than the single-core
   clock: one measurement with 8 independent single-thread jobs gave about 78% of single-thread speed per
-  job. This is an indication, not a hard ceiling: dense (ab|P) repeatedly measured 82-84% for gtoint and
+  job. This is an indication, not a hard ceiling: dense (ab|P) repeatedly measured 82-84% for bite and
   87-93% for the libcint loop.
 - The multi-thread suites (`mt`, `contracted`, deriv drivers) are unpinned; single runs vary by 10-30%. Ratios
   within ~0.1 of each other at 8 and 32 threads are not distinguishable.

@@ -4,7 +4,7 @@
 // Values are the 80-digit Newton-refined nodes / weights correctly rounded to double.
 #pragma once
 
-namespace gtoint::md {
+namespace bite::md {
 
 inline constexpr int gh_max_nodes = 20;
 
@@ -177,4 +177,4 @@ inline constexpr double gh_weights[210] = {
     4.402121090230853e-06, 6.127490259982948e-08, 2.4820623623151786e-10, 1.257800672437927e-13,
 };
 
-}  // namespace gtoint::md
+}  // namespace bite::md

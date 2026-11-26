@@ -5,8 +5,8 @@
 //    regime, total angular momentum > 7). Higher orders (3, 4) have no libcint counterpart: they stay
 //    validated by finite differences (tests/properties/test_deriv_fd.cpp);
 //  * RI-J gradient helper: Schwarz x density screening vs screening off, thread-count independence;
-//  * C ABI of the derivative engine (gtoint_deriv_engine_*) vs gtoint::DerivEngine, and the unified error
-//    reporting (gtoint_last_error, gtoint_deriv_last_error alias).
+//  * C ABI of the derivative engine (bite_deriv_engine_*) vs bite::DerivEngine, and the unified error
+//    reporting (bite_last_error, bite_deriv_last_error alias).
 #include <doctest.h>
 
 #include <algorithm>
@@ -20,16 +20,16 @@
 
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/basis_io.hpp"
-#include "gtoint/derivatives.hpp"
-#include "gtoint/gtoint.h"
+#include "bite/basis_io.hpp"
+#include "bite/derivatives.hpp"
+#include "bite/bite.h"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
 #include "ref/libcint_api.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
@@ -131,12 +131,12 @@ TEST_CASE("deriv_fast: C ABI of the derivative engine and unified error reportin
     exps.insert(exps.end(), s.exponents.begin(), s.exponents.end());
     coefs.insert(coefs.end(), s.coefficients.begin(), s.coefficients.end());
   }
-  gtoint_basis* hb = nullptr;
-  REQUIRE(gtoint_basis_create(&hb, static_cast<int64_t>(l.size()), l.data(), centers.data(), nprim.data(), ncontr.data(),
+  bite_basis* hb = nullptr;
+  REQUIRE(bite_basis_create(&hb, static_cast<int64_t>(l.size()), l.data(), centers.data(), nprim.data(), ncontr.data(),
                               exps.data(), static_cast<int64_t>(exps.size()), coefs.data(),
-                              static_cast<int64_t>(coefs.size()), 1, GTOINT_NORM_UNIT) == GTOINT_OK);
-  gtoint_deriv_engine* de = nullptr;
-  REQUIRE(gtoint_deriv_engine_create(&de, 1) == GTOINT_OK);
+                              static_cast<int64_t>(coefs.size()), 1, BITE_NORM_UNIT) == BITE_OK);
+  bite_deriv_engine* de = nullptr;
+  REQUIRE(bite_deriv_engine_create(&de, 1) == BITE_OK);
   // the C handle normalises the input shells itself: compare with a C++ engine on the same normalisation
   DerivEngine eng(Angular::Spherical);
   Vec out(20000);
@@ -150,43 +150,43 @@ TEST_CASE("deriv_fast: C ABI of the derivative engine and unified error reportin
   const double qc[2] = {1.5, -0.7}, qx[6] = {0.1, 0.2, 0.3, 1.0, -0.5, 0.2};
   const double org[3] = {0.1, -0.1, 0.2};
   const ShellView s0 = bas.shell(0), s1 = bas.shell(1), s2 = bas.shell(2), s3 = bas.shell(3);
-  CHECK(gtoint_deriv_engine_overlap(de, hb, 0, hb, 1, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_overlap(de, hb, 0, hb, 1, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.overlap(s0, s1)));
-  CHECK(gtoint_deriv_engine_kinetic(de, hb, 2, hb, 1, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_kinetic(de, hb, 2, hb, 1, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.kinetic(s2, s1)));
-  CHECK(gtoint_deriv_engine_nuclear(de, hb, 0, hb, 2, 2, qc, qx, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_nuclear(de, hb, 0, hb, 2, 2, qc, qx, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.nuclear(s0, s2, q)));
-  CHECK(gtoint_deriv_engine_nuclear_all(de, hb, 0, hb, 2, 2, qc, qx, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_nuclear_all(de, hb, 0, hb, 2, 2, qc, qx, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.nuclear_all(s0, s2, q)));
-  CHECK(gtoint_deriv_engine_multipole(de, hb, 1, hb, 1, org, 2, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_multipole(de, hb, 1, hb, 1, org, 2, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.multipole(s1, s1, {org[0], org[1], org[2]}, 2)));
-  CHECK(gtoint_deriv_engine_coulomb_2c(de, hb, 2, hb, 0, -0.3, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_coulomb_2c(de, hb, 2, hb, 0, -0.3, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.coulomb(s2, s0, -0.3)));
-  CHECK(gtoint_deriv_engine_coulomb_3c(de, hb, 0, hb, 1, hb, 2, 0.3, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_coulomb_3c(de, hb, 0, hb, 1, hb, 2, 0.3, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.coulomb(s0, s1, s2, 0.3)));
-  CHECK(gtoint_deriv_engine_overlap_3c(de, hb, 2, hb, 3, hb, 1, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_overlap_3c(de, hb, 2, hb, 3, hb, 1, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.overlap(s2, s3, s1)));
-  CHECK(gtoint_deriv_engine_coulomb_4c(de, hb, 0, hb, 1, hb, 3, hb, 2, 0.0, out.data(), 20000, &nw) == GTOINT_OK);
+  CHECK(bite_deriv_engine_coulomb_4c(de, hb, 0, hb, 1, hb, 3, hb, 2, 0.0, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.coulomb(s0, s1, s3, s2, 0.0)));
-  // buffer too small: nothing written, required size reported, message through gtoint_last_error
+  // buffer too small: nothing written, required size reported, message through bite_last_error
   nw = -1;
-  CHECK(gtoint_deriv_engine_overlap(de, hb, 0, hb, 1, out.data(), 3, &nw) == GTOINT_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_deriv_engine_overlap(de, hb, 0, hb, 1, out.data(), 3, &nw) == BITE_ERR_BUFFER_TOO_SMALL);
   CHECK(nw == 6 * 5 * 6);
-  CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
-  CHECK(gtoint_deriv_engine_overlap(de, hb, 0, hb, 9, out.data(), 20000, &nw) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(std::string(gtoint_last_error()).find("out of range") != std::string::npos);
-  // derivative drivers report through gtoint_last_error as well
-  CHECK(gtoint_overlap_deriv(hb, out.data(), 1, nullptr) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
-  CHECK(gtoint_deriv_engine_create(nullptr, 1) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_deriv_engine_destroy(de) == GTOINT_OK);
-  CHECK(gtoint_basis_destroy(hb) == GTOINT_OK);
+  CHECK(std::string(bite_last_error()).find("too small") != std::string::npos);
+  CHECK(bite_deriv_engine_overlap(de, hb, 0, hb, 9, out.data(), 20000, &nw) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(std::string(bite_last_error()).find("out of range") != std::string::npos);
+  // derivative drivers report through bite_last_error as well
+  CHECK(bite_overlap_deriv(hb, out.data(), 1, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(bite_last_error()).find("too small") != std::string::npos);
+  CHECK(bite_deriv_engine_create(nullptr, 1) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_deriv_engine_destroy(de) == BITE_OK);
+  CHECK(bite_basis_destroy(hb) == BITE_OK);
 }
 
 TEST_CASE("deriv_fast: RI-J gradient screening (Schwarz x density) changes the result by less than the threshold scale") {
   const auto atoms = water_dimer_far();
   const auto load = [](const char* name) {
-    return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+    return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
   };
   const Basis orb = make_basis(atoms, load("def2-svp"), Angular::Spherical);
   const Basis aux = make_basis(atoms, load("def2-universal-jkfit"), Angular::Spherical);

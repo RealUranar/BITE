@@ -1,0 +1,29 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+
+# bite::bite carries its OpenMP flags + runtime and, if enabled at build time, MKL as
+# transitive usage requirements (INTERFACE of bite::bite_openmp / bite::bite_blas).
+set(bite_OPENMP "@BITE_OPENMP@")
+set(bite_BLAS "@BITE_BLAS@")
+# ON: bite::bite is a shared library (its directory <prefix>/bin must be on PATH at run time on Windows)
+set(bite_SHARED "@BITE_BUILD_SHARED@")
+# Windows + Intel OpenMP: runtime DLL to copy next to executables (or put its directory on PATH).
+set(bite_OPENMP_RUNTIME "@BITE_OPENMP_RUNTIME_DLL@")
+
+if("@BITE_BLAS@" STREQUAL "MKL")
+  set(MKL_LINK static)
+  set(MKL_INTERFACE lp64)
+  set(MKL_THREADING @BITE_MKL_THREADING@)
+  if(NOT MKL_DIR AND EXISTS "@MKL_DIR@")
+    set(MKL_DIR "@MKL_DIR@" CACHE PATH "MKL CMake package directory used to build bite")
+  endif()
+  find_dependency(MKL CONFIG)
+endif()
+if("@BITE_OPENMP@" STREQUAL "SYSTEM")
+  find_dependency(OpenMP COMPONENTS CXX)
+endif()
+if("@BITE_BLAS@" STREQUAL "OPENBLAS")
+  find_dependency(OpenBLAS CONFIG)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/biteTargets.cmake")
+check_required_components(bite)

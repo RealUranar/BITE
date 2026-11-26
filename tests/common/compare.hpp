@@ -9,7 +9,7 @@
 #include <sstream>
 #include <string>
 
-namespace gtoint::testing {
+namespace bite::testing {
 
 struct CompareResult {
   double max_abs = 0.0;     ///< max |ours - ref|
@@ -60,4 +60,4 @@ inline std::string describe(const CompareResult& r, std::span<const double> ours
   return os.str();
 }
 
-}  // namespace gtoint::testing
+}  // namespace bite::testing

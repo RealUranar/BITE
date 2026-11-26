@@ -1,6 +1,6 @@
 # Verification: differential stress testing
 
-`tests/stress/` builds `gtoint_stress`, a seeded differential tester: for random, deliberately nasty shell
+`tests/stress/` builds `bite_stress`, a seeded differential tester: for random, deliberately nasty shell
 tuples it computes the same integrals by every route of the library and compares them with each other and with
 independent oracles. `stress.smoke` (ctest, label `stress`, ~10 s) runs a short fixed configuration.
 
@@ -25,7 +25,7 @@ against `erfc_boys_ref.py` (>= 40 digits, 1618 points, m <= 40, T in [0, 1e9], u
   directly, routes `jengine-gamma` / `jengine-J`, auxiliary l up to min(maxl, 8), per orbital shell pair
   vs the Engine's `(ab|c)` blocks), DensityFitter residual,
   gradient helpers vs contractions of the ip1 derivative tensors.
-- **Oracles**: the `prototype-v0` generic McMurchie-Davidson kernels compiled under `gtoint::oracle`
+- **Oracles**: the `prototype-v0` generic McMurchie-Davidson kernels compiled under `bite::oracle`
   (`tests/stress/oracle/`, verbatim copies; `md/hermite.*` and `math/cart2sph.*` are unchanged since the tag
   except that the erfc seeds of `md::hermite_r_seeds` are now the direct `math::boys_erfc` values, so the
   oracle's erfc shares the seeds but not the contraction; `math/boys.*` only gained the SIMD table view); an independent three-centre overlap (`oracle/ovl3_ref.hpp`,
@@ -45,8 +45,8 @@ against `erfc_boys_ref.py` (>= 40 digits, 1618 points, m <= 40, T in [0, 1e9], u
   with near-coincident atoms and far fragments, zero / non-symmetric densities.
 
 ## Running
-    gtoint_stress --class coulomb_4c --seed 7 --count 5000 --maxl 6 [--first K] [--max-print N]
-    gtoint_stress --class coulomb_4c --seed 7 --case 1234 --maxl 6 --dump case.txt && py -3.11 tests/stress/hp_ref.py case.txt
+    bite_stress --class coulomb_4c --seed 7 --count 5000 --maxl 6 [--first K] [--max-print N]
+    bite_stress --class coulomb_4c --seed 7 --case 1234 --maxl 6 --dump case.txt && py -3.11 tests/stress/hp_ref.py case.txt
 Each case depends only on (seed, class, case, maxl); failures print a one-line reproduction; the summary lists
 per route the failures and the worst error per total-L band.
 
@@ -70,7 +70,7 @@ Numerics round (direct erfc, this table): broad run seed 31 with the final metri
 coulomb_3c 1.5k (6), coulomb_4c 1.5k (5), deriv_coulomb 1.5k (5), erfc 5k (6), lmax 9 (10), drivers
 400-1000 each, libcint 20k -- plus targeted erfc runs (seeds 101, 202). Result: no unexplained failure; the
 failures of the run, all triaged with hp_ref.py, were: libcint-4c (15 cases, libcint off by up to 47 % for
-small elements, gtoint <= 1e-12: its primitive cut-offs), two erfc cases in the delta-like regime (library and
+small elements, bite <= 1e-12: its primitive cut-offs), two erfc cases in the delta-like regime (library and
 oracle equally off, see limitations; the regime criterion was widened accordingly) and one screened
 3c-gradient check whose tolerance ignored the screening threshold (check fixed). Worst error versus the best
 oracle (prototype kernels; ovl3_ref for int abc; auxiliary-shell oracle for derivatives), relative to the
@@ -98,7 +98,7 @@ scale), with up to 2e-9 even then). The direct erfc Boys function itself: <= 1.8
 40-digit scan (1/r - erf on the same scan: unbounded, e.g. 1e-266 for an exact 1e-300). Driver routes (dense,
 packed, pair list, C ABI, threads) are bit-identical to each other and agree with the Engine blocks to
 rounding; screening errors stayed below the documented bounds. libcint (l <= 3): one-electron agree to 2e-11;
-its Coulomb blocks deviate up to 47 % for small elements (its primitive cut-offs; hp_ref.py confirms gtoint), so
+its Coulomb blocks deviate up to 47 % for small elements (its primitive cut-offs; hp_ref.py confirms bite), so
 that route only flags > 1e-5 and its failures are expected.
 
 Open items of that run, resolved since: `coulomb_4c` diag routes (raw normalisation, cancellation in the
@@ -127,7 +127,7 @@ Cholesky solves with a fixed 1e-8 (Fe(CO)5 metric condition 1.3e10, sequential M
 first-order forward-error bound kappa u of two backward-stable solves. `unit.test_stress_regressions`: the
 two checks that provoke real multi-terabyte allocations are skipped under ASan (which aborts instead of
 throwing). `unit.test_hermite`: erf + erfc = 1/r now holds to the sum of the three tables' rounding (erfc is
-no longer defined as the difference). The `stress.smoke` findings reported for `-DGTOINT_OPENMP=OFF` builds
+no longer defined as the difference). The `stress.smoke` findings reported for `-DBITE_OPENMP=OFF` builds
 came from a mid-edit tree: both OpenMP-off configurations pass on HEAD and on this tree.
 
 Reviewed without code change (covered by unit.test_stress_regressions): first use of every lazily built table
@@ -153,7 +153,7 @@ from 32 threads, exceptions in the OpenMP task loops (rethrown), concurrent cons
   separation, 17 orders below its cartesian components, is 8 % off relative to itself, 3e-21 relative to the
   natural scale). The same holds for 1/r blocks with near-linearly-dependent contractions (rounding relative to
   the |coefficient| block) and for tight functions far from the origin (relative error ~ eps |R| sqrt(alpha),
-  inherent in absolute input coordinates; both gtoint and the prototype show it).
+  inherent in absolute input coordinates; both bite and the prototype show it).
 - The 3c/4c derivative drivers and the gradient helpers (coulomb_3c_gradient, ...) apply
   ExecOptions::screening with a rigorous derivative Schwarz bound, as documented in derivatives.hpp.
 - build_jk with ExecOptions::buffer_bytes below (threads x buffer size) leaves threads idle (by design).

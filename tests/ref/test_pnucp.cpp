@@ -11,12 +11,12 @@
 
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
-#include "gtoint/basis_io.hpp"
-#include "gtoint/relativistic.hpp"
+#include "bite/basis_io.hpp"
+#include "bite/relativistic.hpp"
 #include "libcint_adapter.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
@@ -42,7 +42,7 @@ void check(const std::string& what, const Basis& b, std::span<const PointCharge>
 
 void molecule(const std::string& name, const std::vector<Atom>& atoms, const char* basis) {
   const BasisSet set =
-      load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(basis) + ".gbs"));
+      load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(basis) + ".gbs"));
   const auto q = nuclei(atoms);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     check(name + "/" + basis, make_basis(atoms, set, ang), q);

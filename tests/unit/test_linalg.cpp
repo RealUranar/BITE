@@ -10,7 +10,7 @@
 
 #include "drivers/linalg.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 

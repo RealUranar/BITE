@@ -19,16 +19,16 @@
 
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
-#include "gtoint/gtoint.h"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.h"
+#include "bite/bite.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
 struct CBasis {  // C handle + the equivalent C++ basis
-  gtoint_basis* h = nullptr;
+  bite_basis* h = nullptr;
   Basis basis;
   CBasis(const std::vector<Atom>& at, const char* name) : basis(load_basis(at, name)) {
     std::vector<int> Z;
@@ -37,11 +37,11 @@ struct CBasis {  // C handle + the equivalent C++ basis
       Z.push_back(a.Z);
       xyz.insert(xyz.end(), a.position.begin(), a.position.end());
     }
-    const std::string path = std::string(GTOINT_SOURCE_DIR) + "/data/basis/" + name + ".gbs";
-    REQUIRE(gtoint_basis_from_gaussian94(&h, path.c_str(), static_cast<int64_t>(at.size()), Z.data(), xyz.data(), 1,
-                                         GTOINT_NORM_UNIT) == GTOINT_OK);
+    const std::string path = std::string(BITE_SOURCE_DIR) + "/data/basis/" + name + ".gbs";
+    REQUIRE(bite_basis_from_gaussian94(&h, path.c_str(), static_cast<int64_t>(at.size()), Z.data(), xyz.data(), 1,
+                                         BITE_NORM_UNIT) == BITE_OK);
   }
-  ~CBasis() { gtoint_basis_destroy(h); }
+  ~CBasis() { bite_basis_destroy(h); }
   CBasis(const CBasis&) = delete;
   CBasis& operator=(const CBasis&) = delete;
 };
@@ -331,75 +331,75 @@ TEST_CASE("contracted C ABI") {
   const std::size_t n = orb.basis.nbf(), m = aux.basis.nbf();
   const Vec D = core_density(orb.basis, at);
   Vec gamma(m), J(n * n), K(n * n), c(m), Jri(n * n), nP(m);
-  gtoint_exec_options eo;
-  REQUIRE(gtoint_exec_options_init(&eo) == GTOINT_OK);
-  CHECK(gtoint_contract_3c_density(orb.h, aux.h, GTOINT_METRIC_COULOMB, 1, D.data(), static_cast<int64_t>(D.size()),
-                                   gamma.data(), static_cast<int64_t>(m), &eo) == GTOINT_OK);
+  bite_exec_options eo;
+  REQUIRE(bite_exec_options_init(&eo) == BITE_OK);
+  CHECK(bite_contract_3c_density(orb.h, aux.h, BITE_METRIC_COULOMB, 1, D.data(), static_cast<int64_t>(D.size()),
+                                   gamma.data(), static_cast<int64_t>(m), &eo) == BITE_OK);
   CHECK(bit_equal(gamma, contract_3c_density(orb.basis, aux.basis, FitMetric::Coulomb, D)));
-  CHECK(gtoint_contract_3c_density(orb.h, aux.h, GTOINT_METRIC_COULOMB, 1, D.data(), static_cast<int64_t>(D.size()),
-                                   gamma.data(), static_cast<int64_t>(m - 1), &eo) == GTOINT_ERR_BUFFER_TOO_SMALL);
-  CHECK(std::string(gtoint_last_error()).find("too small") != std::string::npos);
-  CHECK(gtoint_contract_3c_density(orb.h, aux.h, 7, 1, D.data(), static_cast<int64_t>(D.size()), gamma.data(),
-                                   static_cast<int64_t>(m), nullptr) == GTOINT_ERR_INVALID_ARGUMENT);
-  CHECK(gtoint_contract_3c_coefficients(orb.h, aux.h, GTOINT_METRIC_OVERLAP, 1, gamma.data(),
-                                        static_cast<int64_t>(m), J.data(), static_cast<int64_t>(J.size()), nullptr) == GTOINT_OK);
+  CHECK(bite_contract_3c_density(orb.h, aux.h, BITE_METRIC_COULOMB, 1, D.data(), static_cast<int64_t>(D.size()),
+                                   gamma.data(), static_cast<int64_t>(m - 1), &eo) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(bite_last_error()).find("too small") != std::string::npos);
+  CHECK(bite_contract_3c_density(orb.h, aux.h, 7, 1, D.data(), static_cast<int64_t>(D.size()), gamma.data(),
+                                   static_cast<int64_t>(m), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_contract_3c_coefficients(orb.h, aux.h, BITE_METRIC_OVERLAP, 1, gamma.data(),
+                                        static_cast<int64_t>(m), J.data(), static_cast<int64_t>(J.size()), nullptr) == BITE_OK);
   CHECK(bit_equal(J, contract_3c_coefficients(orb.basis, aux.basis, FitMetric::Overlap, gamma)));
-  CHECK(gtoint_function_integrals(aux.h, nP.data(), static_cast<int64_t>(m)) == GTOINT_OK);
+  CHECK(bite_function_integrals(aux.h, nP.data(), static_cast<int64_t>(m)) == BITE_OK);
   CHECK(bit_equal(nP, function_integrals(aux.basis)));
 
-  gtoint_fit_options fo;
-  REQUIRE(gtoint_fit_options_init(&fo) == GTOINT_OK);
+  bite_fit_options fo;
+  REQUIRE(bite_fit_options_init(&fo) == BITE_OK);
   fo.conserve_charge = 1;
-  gtoint_fitter* f = nullptr;
-  REQUIRE(gtoint_fitter_create(&f, aux.h, &fo) == GTOINT_OK);
+  bite_fitter* f = nullptr;
+  REQUIRE(bite_fitter_create(&f, aux.h, &fo) == BITE_OK);
   int64_t na = 0;
-  CHECK(gtoint_fitter_naux(f, &na) == GTOINT_OK);
+  CHECK(bite_fitter_naux(f, &na) == BITE_OK);
   CHECK(na == static_cast<int64_t>(m));
-  gtoint_fit_info info;
-  CHECK(gtoint_fitter_info(f, &info) == GTOINT_OK);
-  CHECK(info.method == GTOINT_FIT_CHOLESKY);
-  gtoint_fit_result res;
-  CHECK(gtoint_fitter_fit(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), c.data(), static_cast<int64_t>(m), &res, 1) ==
-        GTOINT_OK);
+  bite_fit_info info;
+  CHECK(bite_fitter_info(f, &info) == BITE_OK);
+  CHECK(info.method == BITE_FIT_CHOLESKY);
+  bite_fit_result res;
+  CHECK(bite_fitter_fit(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), c.data(), static_cast<int64_t>(m), &res, 1) ==
+        BITE_OK);
   CHECK(std::fabs(res.charge_fit - 10.0) <= 1e-11);
   CHECK(std::fabs(res.charge_target - 10.0) <= 1e-11);
   Vec c2(m);
-  CHECK(gtoint_fit_density(orb.h, aux.h, 1, D.data(), static_cast<int64_t>(D.size()), c2.data(), static_cast<int64_t>(m),
-                           nullptr, 0, &fo) == GTOINT_OK);
+  CHECK(bite_fit_density(orb.h, aux.h, 1, D.data(), static_cast<int64_t>(D.size()), c2.data(), static_cast<int64_t>(m),
+                           nullptr, 0, &fo) == BITE_OK);
   CHECK(bit_equal(c, c2));
-  CHECK(gtoint_fitter_coulomb_matrix(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), Jri.data(),
-                                     static_cast<int64_t>(Jri.size())) == GTOINT_OK);
-  CHECK(gtoint_fitter_destroy(f) == GTOINT_OK);
-  CHECK(gtoint_fitter_destroy(nullptr) == GTOINT_OK);
+  CHECK(bite_fitter_coulomb_matrix(f, orb.h, 1, D.data(), static_cast<int64_t>(D.size()), Jri.data(),
+                                     static_cast<int64_t>(Jri.size())) == BITE_OK);
+  CHECK(bite_fitter_destroy(f) == BITE_OK);
+  CHECK(bite_fitter_destroy(nullptr) == BITE_OK);
   Vec Jri2(n * n);
-  CHECK(gtoint_coulomb_matrix_ri(orb.h, aux.h, 1, D.data(), static_cast<int64_t>(D.size()), Jri2.data(),
-                                 static_cast<int64_t>(Jri2.size()), nullptr) == GTOINT_OK);
+  CHECK(bite_coulomb_matrix_ri(orb.h, aux.h, 1, D.data(), static_cast<int64_t>(D.size()), Jri2.data(),
+                                 static_cast<int64_t>(Jri2.size()), nullptr) == BITE_OK);
   CHECK(bit_equal(Jri2, coulomb_matrix_ri(orb.basis, aux.basis, D)));
-  CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J.data(), static_cast<int64_t>(J.size()),
-                        K.data(), static_cast<int64_t>(K.size()), &eo) == GTOINT_OK);
+  CHECK(bite_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J.data(), static_cast<int64_t>(J.size()),
+                        K.data(), static_cast<int64_t>(K.size()), &eo) == BITE_OK);
   const JKResult x = build_jk(orb.basis, D);
   CHECK(bit_equal(J, x.J));
   CHECK(bit_equal(K, x.K));
-  CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), nullptr, 0, K.data(),
-                        static_cast<int64_t>(K.size()), &eo) == GTOINT_OK);
-  CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size() - 1), nullptr, 0, K.data(),
-                        static_cast<int64_t>(K.size()), &eo) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(bite_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), nullptr, 0, K.data(),
+                        static_cast<int64_t>(K.size()), &eo) == BITE_OK);
+  CHECK(bite_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size() - 1), nullptr, 0, K.data(),
+                        static_cast<int64_t>(K.size()), &eo) == BITE_ERR_INVALID_ARGUMENT);
   {  // buffer_bytes: default from init = ExecOptions default; a tiny cap (one buffer) gives identical J / K
     CHECK(eo.buffer_bytes == static_cast<int64_t>(ExecOptions{}.buffer_bytes));
-    gtoint_exec_options small = eo;
+    bite_exec_options small = eo;
     small.buffer_bytes = 1;
     small.nthreads = 4;
     Vec J1(n * n), K1(n * n);
-    CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J1.data(), static_cast<int64_t>(J1.size()),
-                          K1.data(), static_cast<int64_t>(K1.size()), &small) == GTOINT_OK);
+    CHECK(bite_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J1.data(), static_cast<int64_t>(J1.size()),
+                          K1.data(), static_cast<int64_t>(K1.size()), &small) == BITE_OK);
     CHECK(bit_equal(J1, x.J));
     CHECK(bit_equal(K1, x.K));
     small.buffer_bytes = -1;
-    CHECK(gtoint_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J1.data(), static_cast<int64_t>(J1.size()),
-                          K1.data(), static_cast<int64_t>(K1.size()), &small) == GTOINT_ERR_INVALID_ARGUMENT);
+    CHECK(bite_build_jk(orb.h, 1, D.data(), static_cast<int64_t>(D.size()), J1.data(), static_cast<int64_t>(J1.size()),
+                          K1.data(), static_cast<int64_t>(K1.size()), &small) == BITE_ERR_INVALID_ARGUMENT);
   }
-  gtoint_fitter* bad = reinterpret_cast<gtoint_fitter*>(1);
+  bite_fitter* bad = reinterpret_cast<bite_fitter*>(1);
   fo.solver = 9;
-  CHECK(gtoint_fitter_create(&bad, aux.h, &fo) == GTOINT_ERR_INVALID_ARGUMENT);
+  CHECK(bite_fitter_create(&bad, aux.h, &fo) == BITE_ERR_INVALID_ARGUMENT);
   CHECK(bad == nullptr);
 }

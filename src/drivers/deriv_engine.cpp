@@ -3,10 +3,10 @@
 #include <utility>
 #include <vector>
 
-#include "gtoint/derivatives.hpp"
+#include "bite/derivatives.hpp"
 #include "integrals/deriv_kernels.hpp"
 
-namespace gtoint {
+namespace bite {
 
 namespace {
 constexpr unsigned kAll3 = kernel::kDerivA | kernel::kDerivB | kernel::kDerivC;
@@ -68,12 +68,12 @@ struct DerivEngine::Impl {
 
   static void check(const ShellView& s, const char* name) {
     if (s.l < 0 || s.l > kernel::deriv_max_l)
-      throw std::invalid_argument(std::string("gtoint::DerivEngine: shell ") + name + ": l = " + std::to_string(s.l) +
+      throw std::invalid_argument(std::string("bite::DerivEngine: shell ") + name + ": l = " + std::to_string(s.l) +
                                   " outside [0, " + std::to_string(kernel::deriv_max_l) + "]");
     if (s.nprim < 1 || s.ncontr < 1)
-      throw std::invalid_argument(std::string("gtoint::DerivEngine: shell ") + name + ": nprim and ncontr must be >= 1");
+      throw std::invalid_argument(std::string("bite::DerivEngine: shell ") + name + ": nprim and ncontr must be >= 1");
     if (!s.center || !s.exps || !s.coefs)
-      throw std::invalid_argument(std::string("gtoint::DerivEngine: shell ") + name + ": null pointer in ShellView");
+      throw std::invalid_argument(std::string("bite::DerivEngine: shell ") + name + ": null pointer in ShellView");
   }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   double* prepare(std::size_t n) {
@@ -129,7 +129,7 @@ std::span<const double> DerivEngine::multipole(const ShellView& a, const ShellVi
                                                const std::array<double, 3>& origin, int order) {
   Impl::check(a, "a");
   Impl::check(b, "b");
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::DerivEngine::multipole: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::DerivEngine::multipole: order must be in [0, 4]");
   double* o = impl_->prepare(6 * static_cast<std::size_t>(kernel::multipole_ncomp(order)) * impl_->d(a) * impl_->d(b));
   kernel::multipole_deriv(a, b, origin.data(), order, impl_->ang, impl_->ws, o);
   return impl_->result();
@@ -178,4 +178,4 @@ std::span<const double> DerivEngine::overlap(const ShellView& a, const ShellView
   return impl_->result();
 }
 
-}  // namespace gtoint
+}  // namespace bite

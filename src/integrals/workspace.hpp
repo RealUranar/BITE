@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 class Workspace {
  public:
@@ -142,4 +142,4 @@ class Workspace {
   std::size_t used_ = 0;
 };
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

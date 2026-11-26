@@ -47,7 +47,7 @@
 #include "math/cart2sph.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -62,7 +62,7 @@ constexpr std::size_t kLaneAccMax = std::size_t{1} << 17;
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 inline vd vipow(vd a, int n) noexcept {
@@ -491,4 +491,4 @@ void overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c, Angu
   overlap_3c(ab, c, ws, out);
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

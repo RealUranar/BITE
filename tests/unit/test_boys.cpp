@@ -15,10 +15,10 @@
 #include <thread>
 #include <vector>
 
-using gtoint::math::boys;
-using gtoint::math::boys_batch;
-using gtoint::math::boys_max_m;
-using gtoint::math::boys_switch_T;
+using bite::math::boys;
+using bite::math::boys_batch;
+using bite::math::boys_max_m;
+using bite::math::boys_switch_T;
 
 namespace {
 
@@ -32,7 +32,7 @@ struct RefRow {
 };
 
 std::vector<RefRow> load_reference() {
-  const std::string path = std::string(GTOINT_SOURCE_DIR) + "/tests/unit/data/boys_ref.txt";
+  const std::string path = std::string(BITE_SOURCE_DIR) + "/tests/unit/data/boys_ref.txt";
   std::ifstream in(path);
   REQUIRE_MESSAGE(in.good(), "cannot open " << path);
   std::vector<RefRow> rows;

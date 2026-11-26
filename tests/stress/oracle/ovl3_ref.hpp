@@ -10,9 +10,9 @@
 #include <cstddef>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
-namespace gtoint::oracle {
+namespace bite::oracle {
 
 /// out[a][b][c] (cartesian contracted dims ncontr*ncart(l) per index), coefficients as given in the views
 inline void ovl3_ref(const ShellView& A, const ShellView& B, const ShellView& C, double* out) {
@@ -103,4 +103,4 @@ inline void ovl3_ref(const ShellView& A, const ShellView& B, const ShellView& C,
       }
 }
 
-}  // namespace gtoint::oracle
+}  // namespace bite::oracle

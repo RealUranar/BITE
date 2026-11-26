@@ -1,28 +1,28 @@
 # libcint accuracy notes (independent check, 2026-11-25)
 
-Scope: claims from gtoint's tests that libcint 6.1.3 (fork `D:\NoSpherA2_work\libcint`, PYPZPX=ON,
+Scope: claims from bite's tests that libcint 6.1.3 (fork `D:\NoSpherA2_work\libcint`, PYPZPX=ON,
 WITH_RANGE_COULOMB=ON) is inaccurate for `int3c1e_cart` (claim 1) and for `int1e_ovlp/kin_cart` (claim 2).
 4-centre ERIs were not checked.
 
-## Method (nothing from gtoint or its adapter is involved in the libcint side)
+## Method (nothing from bite or its adapter is involved in the libcint side)
 * `driver.c`: stand-alone C program, atm/bas/env set by hand (as `examples/c_call_spheric.c`), single-primitive
   shells, coefficient 1.0, `dims=NULL, opt=NULL, cache=NULL`, run with env[0]=0 (default cutoff 60) and
   env[PTR_EXPCUTOFF]=100. Linked to the NoSpherA2 build's `cint.lib` (clang-cl, /MD, lld). Re-linked against
-  gtoint's own `cint_ref` lib: all outputs bit-identical, so the two builds are the same code.
+  bite's own `cint_ref` lib: all outputs bit-identical, so the two builds are the same code.
 * `ref.py`: exact reference. 3-centre cartesian overlap factorises into 1-D integrals; each is
   e^-K * poly expanded exactly about the weighted centre W (Fractions) * Gaussian moments, with 60-digit Decimal for
   e^-K and sqrt(pi/s). Inputs are doubles converted exactly to Fractions (ladder uses dyadic values). Kinetic via exact
   d2/dx2 of the ket. libcint conventions found: cartesian shells carry fac_sp (s: sqrt(1/4pi), p: sqrt(3/4pi)),
   component order xx,xy,xz,yy,yz,zz, bra index fastest. Low L agrees to <= 2e-15, so the set-up is correct.
 * Error = max|libcint - exact| / max|exact| over the block.
-* `scan.py`: random stress scan in the style of gtoint's tests (exponents log-uniform 0.08..60, centres in
-  [-2,2]^3, 25 or 250 triples per class). gtoint (`overlap_3c`, Cartesian/Raw, `gt.cpp`) run on the same inputs.
+* `scan.py`: random stress scan in the style of bite's tests (exponents log-uniform 0.08..60, centres in
+  [-2,2]^3, 25 or 250 triples per class). bite (`overlap_3c`, Cartesian/Raw, `gt.cpp`) run on the same inputs.
 
 ## Claim 1: 3-centre overlap wrong for L = la+lb+lc > 7
 Ladder (4 geometries each: 3 random with exponents 0.5..3 and centres within +-1.5, one with exponents 1/16, 8, 1/2;
 worst of the four; default and cutoff=100 give identical numbers):
 
-| (la,lb,lc) | L | libcint | gtoint |   | (la,lb,lc) | L | libcint | gtoint |
+| (la,lb,lc) | L | libcint | bite |   | (la,lb,lc) | L | libcint | bite |
 |---|---|---|---|---|---|---|---|---|
 | (2,2,2) | 6 | 2.3e-15 | 1.1e-15 | | (6,6,0) | 12 | 6.1e-13 | 1.6e-14 |
 | (3,2,2) | 7 | 2.8e-14 | 6.8e-16 | | (4,4,4) | 12 | 1.3e-11 | 1.4e-15 |
@@ -34,8 +34,8 @@ worst of the four; default and cutoff=100 give identical numbers):
 Random scan (worst relative error, blocks with max|exact| > 1e-8; worst absolute error in brackets):
 (4,4,4) 2.1e-9 [6e-10]; (5,5,5) 3.8e-9 [4e-11]; (6,6,2) 2.7e-8; (6,6,6) 5.9e-8 [1.8e-6];
 (6,1,7) 5.1e-4 [6e-7, 250 samples: 5.3e-4]; (4,0,8) 5.2e-5; (0,0,12) 1.1e-5; (3,3,2) 4.5e-10.
-gtoint on the same scan: <= 1e-13 relative everywhere except (7,7,0) 2.6e-10 [abs 3.6e-10] and (6,6,6) 7.9e-13
-[abs 2.2e-9]; i.e. gtoint is not perfect either for the most extreme random shells (not investigated).
+bite on the same scan: <= 1e-13 relative everywhere except (7,7,0) 2.6e-10 [abs 3.6e-10] and (6,6,6) 7.9e-13
+[abs 2.2e-9]; i.e. bite is not perfect either for the most extreme random shells (not investigated).
 
 Verdict: PARTLY CONFIRMED, but the description is wrong.
 * There is no cliff at L = 7. Error grows smoothly with L (about x10 per unit L at generic geometry) and with
@@ -82,4 +82,4 @@ conventions). The only usage-related finding is that PTR_EXPCUTOFF does not cont
 `py -3.11 ref.py gen` -> cases.txt; `build.bat`; `driver.exe cases.txt out 0` and `... out 100`;
 `py -3.11 ref.py compare out` (+ table.py, scratch only). Scan: `py -3.11 scan.py gen; driver.exe scan_cases.txt
 out_scan 0; py -3.11 scan.py compare` (env SCAN_CLASSES/SCAN_N/SCAN_SEED/SCAN_DIR, scan_sum.py, scratch only).
-gtoint side: `gt.cpp`/`build_gt.bat` (scratch only; links gtoint.lib, includes src/integrals/kernels.hpp).
+bite side: `gt.cpp`/`build_gt.bat` (scratch only; links bite.lib, includes src/integrals/kernels.hpp).

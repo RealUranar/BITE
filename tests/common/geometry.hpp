@@ -20,10 +20,10 @@
 #include <vector>
 
 #include "common/random_shells.hpp"
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint::testing {
+namespace bite::testing {
 
 using DVec = std::vector<double>;
 using Vec3 = std::array<double, 3>;
@@ -396,4 +396,4 @@ inline void expect_close_scalar(const std::string& group, const std::string& wha
   CHECK(d <= tol * std::abs(ref) + abs_tol);
 }
 
-}  // namespace gtoint::testing
+}  // namespace bite::testing

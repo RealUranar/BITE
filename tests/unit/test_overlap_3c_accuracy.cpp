@@ -36,12 +36,12 @@
 #include <string>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/simd_exp.hpp"
 #include "math/cart2sph.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 

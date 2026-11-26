@@ -1,4 +1,4 @@
-# gtoint – implementation notes
+# bite – implementation notes
 
 Speed-ups, screening and special techniques, explained with the formulas and the code that implements them.
 
@@ -56,7 +56,7 @@ $\omega^2$ far above the exponents at high angular momentum, and elements far be
 of their block when a centre is obtained from translational invariance.
 
 Results are bit-identical for any number of threads within one build. They are not bit-identical
-between builds with a different compiler, `GTOINT_ARCH`, vector width or BLAS library.
+between builds with a different compiler, `BITE_ARCH`, vector width or BLAS library.
 
 ## Contents
 
@@ -92,7 +92,7 @@ between builds with a different compiler, `GTOINT_ARCH`, vector width or BLAS li
 
 ### 1. Basis data as the kernels see it
 
-**Problem.** Every kernel needs the same meaning for a "coefficient". If normalisation were applied inside the kernels, each kernel would repeat it, and spherical and cartesian output would need different code paths. gtoint folds all normalisation into one stored coefficient when the basis is built. The kernels then integrate plain polynomials times Gaussians.
+**Problem.** Every kernel needs the same meaning for a "coefficient". If normalisation were applied inside the kernels, each kernel would repeat it, and spherical and cartesian output would need different code paths. bite folds all normalisation into one stored coefficient when the basis is built. The kernels then integrate plain polynomials times Gaussians.
 
 **Mathematics.** A cartesian primitive on centre $\mathbf A$ with exponent $a$ is
 
@@ -132,7 +132,7 @@ The kernels receive a `ShellView` (centre, exponents, coefficients `coefs[k*npri
 
 #### Scalar algorithm
 
-**Problem.** Every Coulomb-type integral needs $F_m(T)$ for $m = 0..L$, where $L$ is the total angular momentum of the class. A per-order evaluation with `exp` and a recursion chain is slow and, depending on the direction, unstable. gtoint uses a table with a Taylor step for small and moderate $T$ and an asymptotic form plus upward recursion for large $T$.
+**Problem.** Every Coulomb-type integral needs $F_m(T)$ for $m = 0..L$, where $L$ is the total angular momentum of the class. A per-order evaluation with `exp` and a recursion chain is slow and, depending on the direction, unstable. bite uses a table with a Taylor step for small and moderate $T$ and an asymptotic form plus upward recursion for large $T$.
 
 **Mathematics.** $F_m(T) = \int_0^1 t^{2m} e^{-T t^2}\,dt$, with $dF_m/dT = -F_{m+1}$. Grid branch, $T < T_\mathrm{sw}$: the nearest grid point is $T_0 = i h$ with $h = 1/8$, $i = \lfloor T/h + 1/2 \rfloor$, and $d = T - T_0$, $|d| \le 1/16$ (computed exactly). Then
 
@@ -227,7 +227,7 @@ The batch is processed in groups of 4 vectors (`kGroup`; independent dependency 
 
 #### Why a separate function (defect D6)
 
-**Problem.** For the attenuated operator $\mathrm{erfc}(\omega r)/r$, the library (like libcint) used to form every Hermite integral as "$1/r$ minus erf". That subtraction leaves an absolute error of about $10^{-16}$ of the $1/r$ integral. `verification.md` (D6) records up to 3e-7 of the block's own Schwarz scale for $\omega^2 \gg \alpha$, and no relative accuracy where erfc is exponentially small (exact $10^{-300}$, computed $10^{-266}$). gtoint now evaluates the erfc seeds directly.
+**Problem.** For the attenuated operator $\mathrm{erfc}(\omega r)/r$, the library (like libcint) used to form every Hermite integral as "$1/r$ minus erf". That subtraction leaves an absolute error of about $10^{-16}$ of the $1/r$ integral. `verification.md` (D6) records up to 3e-7 of the block's own Schwarz scale for $\omega^2 \gg \alpha$, and no relative accuracy where erfc is exponentially small (exact $10^{-300}$, computed $10^{-266}$). bite now evaluates the erfc seeds directly.
 
 **Mathematics.** Write $\alpha$ for the reduced exponent of the class ($\alpha = pq/(p+q)$), $R$ for the centre distance, $T = \alpha R^2$. With $1/r = (2/\sqrt\pi)\int_0^\infty e^{-s^2 r^2}ds$ and the substitution $\tau^2 = s^2/(\alpha + s^2)$, the erf operator gives the attenuated seeds (standard result, `md/hermite.hpp`)
 
@@ -513,7 +513,7 @@ For each ket primitive `kk`, the Boys values of all bra primitive pairs are comp
 
 #### $(ab|P)$
 
-**Problem.** A primitive-level scheme evaluates and transforms every primitive triple and then contracts and transforms to spherical form. gtoint contracts as early as possible: ket primitives in the seeds, bra primitives and the bra cart→sph inside one final matrix product.
+**Problem.** A primitive-level scheme evaluates and transforms every primitive triple and then contracts and transforms to spherical form. bite contracts as early as possible: ket primitives in the seeds, bra primitives and the bra cart→sph inside one final matrix product.
 
 **Mathematics.** With $k$ over the stored bra primitive pairs (with $\mathbf P_k$), $h \in \mathrm{box}(L_{ab})$:
 
@@ -603,15 +603,15 @@ Three forms of the inner step exist. (i) `ys1`: an $s$-type inner pair with one 
 
 Source: `src/math/simd.hpp` lines 144–149
 ```cpp
-GTOINT_SIMD_INLINE vd fmadd(vd a, vd b, vd c) noexcept {
-#if GTOINT_SIMD_HW_FMA
+BITE_SIMD_INLINE vd fmadd(vd a, vd b, vd c) noexcept {
+#if BITE_SIMD_HW_FMA
   return fma_exact(a, b, c);
 #else
   return a * b + c;
 #endif
 ```
 
-The width $W$ is chosen at compile time (lines 28–38): 4 with AVX, 2 with SSE2 or NEON, 1 otherwise or when forced by `GTOINT_SIMD_WIDTH`. `vd` is a GNU vector-extension type of $W$ doubles (plain `double` for $W = 1$), so every routine compiles to scalar code in the width-1 build. Width 8 exists only when forced. AVX-512 is not used. The only raw intrinsic is the AVX2 gather.
+The width $W$ is chosen at compile time (lines 28–38): 4 with AVX, 2 with SSE2 or NEON, 1 otherwise or when forced by `BITE_SIMD_WIDTH`. `vd` is a GNU vector-extension type of $W$ doubles (plain `double` for $W = 1$), so every routine compiles to scalar code in the width-1 build. Width 8 exists only when forced. AVX-512 is not used. The only raw intrinsic is the AVX2 gather.
 
 #### Batched Hermite integrals (`hermite_batch`, `hermite_scaled_batch`)
 
@@ -937,7 +937,7 @@ Source: `src/integrals/one_body_gh.cpp` lines 160–167
 
 **Error.** All formulas are exact. A centre obtained by translational invariance carries the absolute rounding of the computed centres (about $10^{-16}(|\partial_A| + |\partial_C|)$ elementwise, never amplified); elements far below the natural scale have no relative accuracy (`verification.md`, limitations). Measured: first derivatives, one-electron at most 2e-11; Coulomb and int abc at most 1e-11 (`verification.md` table).
 
-**Effect.** `benchmarks.md` "d/E" (derivative time over energy time, same library): gtoint 1.7 (`int1e_ipovlp`), 2.0 (`int2e_ip1` water/cc-pVTZ), 1.8–1.9 (`int3c2e_ip1`/`ip2`), against libcint 1.7, 2.2, 2.2. gtoint's d/E is higher than libcint's for `ipkin` (3.8 vs 1.9) and `ipnuc` (3.9 vs 2.2), which use the auxiliary-shell method.
+**Effect.** `benchmarks.md` "d/E" (derivative time over energy time, same library): bite 1.7 (`int1e_ipovlp`), 2.0 (`int2e_ip1` water/cc-pVTZ), 1.8–1.9 (`int3c2e_ip1`/`ip2`), against libcint 1.7, 2.2, 2.2. bite's d/E is higher than libcint's for `ipkin` (3.8 vs 1.9) and `ipnuc` (3.9 vs 2.2), which use the auxiliary-shell method.
 
 ### 12. Workspaces and memory layout inside the kernels
 
@@ -981,7 +981,7 @@ Source: `src/integrals/pair_data.cpp` lines 405–409
   // row counts are int (derivative views use 6 * nrows): refuse pairs whose function-pair count cannot be
   // represented instead of wrapping around (huge general contractions)
   if (static_cast<long long>(d.ncontr_a) * d.nfa * d.ncontr_b * d.nfb > std::numeric_limits<int>::max() / 8)
-    throw std::length_error("gtoint::kernel::make_shell_pair_data: shell pair has too many function pairs");
+    throw std::length_error("bite::kernel::make_shell_pair_data: shell pair has too many function pairs");
   d.nrows = d.ncontr_a * d.nfa * d.ncontr_b * d.nfb;
 ```
 
@@ -1001,7 +1001,7 @@ Source: `src/integrals/pair_data.cpp` lines 405–409
 
 $$ (\mu\nu|P) = (\nu\mu|P), \qquad (\mu\nu|\lambda\sigma) = (\nu\mu|\lambda\sigma) = (\mu\nu|\sigma\lambda) = (\lambda\sigma|\mu\nu) = \dots $$
 
-(eight images for $(ab|cd)$, two for $(ab|P)$, two for symmetric two-index operators). The unique pair index of the packed layouts is $\mathrm{pair}(\mu,\nu) = \mu(\mu+1)/2 + \nu$ for $\mu \ge \nu$ (`packed_pair_index` in `include/gtoint/drivers.hpp`).
+(eight images for $(ab|cd)$, two for $(ab|P)$, two for symmetric two-index operators). The unique pair index of the packed layouts is $\mathrm{pair}(\mu,\nu) = \mu(\mu+1)/2 + \nu$ for $\mu \ge \nu$ (`packed_pair_index` in `include/bite/drivers.hpp`).
 
 Every driver follows the same steps: build shell tables (`Shells`: views, block dimensions, offsets); build the shell-pair data (part 1) or one-centre data once per call, in parallel (`PairTable`, `OneCentreTable`), with the Schwarz factors if screening is on; decide per block "compute" or "exact zero" (section 2); cut the unique tuples into cost-balanced tasks (section 6); let each task write its block and all symmetric images straight into the output, so every output element is written once.
 
@@ -1214,7 +1214,7 @@ A group is a run of consecutive auxiliary shells on the same centre. Its Coulomb
 
 #### 2.3 Threshold and guarantee
 
-The threshold is `Screening::threshold`, default `1e-14` (`include/gtoint/drivers.hpp`), absolute, in the natural unit of the integral. The effective value is computed by `screen_threshold` in `drivers.cpp` (and the copies in `contracted_detail.hpp` and `deriv_drivers.cpp`): it is 0, meaning "off", if `enabled` is false, the threshold is $\le 0$ or not finite. `Screening::off()` sets `enabled = false`; every unique tuple is then computed.
+The threshold is `Screening::threshold`, default `1e-14` (`include/bite/drivers.hpp`), absolute, in the natural unit of the integral. The effective value is computed by `screen_threshold` in `drivers.cpp` (and the copies in `contracted_detail.hpp` and `deriv_drivers.cpp`): it is 0, meaning "off", if `enabled` is false, the threshold is $\le 0$ or not finite. `Screening::off()` sets `enabled = false`; every unique tuple is then computed.
 
 **Error.** Thresholded. A skipped block satisfies (bound) $< \tau$, and the bound holds for every element, so
 
@@ -1675,7 +1675,7 @@ Source: `src/drivers/density_fit.cpp` lines 183–200
       V = M;
       std::vector<double> w(n);
       if (la::eigh(ni, V.data(), w.data(), nt) != 0)
-        throw std::runtime_error("gtoint::DensityFitter: eigen-decomposition of the metric did not converge");
+        throw std::runtime_error("bite::DensityFitter: eigen-decomposition of the metric did not converge");
       info.method = FitInfo::Method::EigenPseudoInverse;
       info.lambda_min = w.front();
       info.lambda_max = w.back();
@@ -1710,7 +1710,7 @@ Source: `src/drivers/density_fit.cpp` lines 241–249
 
 $M^{+}n$ and $n^T M^{+} n$ are computed once in the constructor; a zero $n^T M^{+} n$ (no $s$ functions) throws. In `fit`, $N$ is $\sum_{\mu\nu} D_{\mu\nu}S_{\mu\nu}$ with $S$ from the `overlap` driver.
 
-**BLAS/LAPACK use** (`src/drivers/linalg.hpp/.cpp`). With `GTOINT_BLAS=MKL`: Cholesky `LAPACKE_dpotrf`, the condition estimator's solves `LAPACKE_dpotrs`, eigen-decomposition `LAPACKE_dsyevd`, and `cblas_dgemv` for the residual diagnostics in `FitResult`. The thread count is set with `mkl_set_num_threads_local` for the call only. Without MKL the built-in routines are used: Cholesky, Householder tridiagonalisation plus implicit QL (EISPACK tred2/tql2 lineage), cache-blocked gemm. The integral contractions themselves use no BLAS. `linalg.cpp` tests only `GTOINT_HAVE_MKL`; with `GTOINT_BLAS=ACCELERATE` or `OPENBLAS` CMake links that library, but the linear-algebra layer uses the built-in routines.
+**BLAS/LAPACK use** (`src/drivers/linalg.hpp/.cpp`). With `BITE_BLAS=MKL`: Cholesky `LAPACKE_dpotrf`, the condition estimator's solves `LAPACKE_dpotrs`, eigen-decomposition `LAPACKE_dsyevd`, and `cblas_dgemv` for the residual diagnostics in `FitResult`. The thread count is set with `mkl_set_num_threads_local` for the call only. Without MKL the built-in routines are used: Cholesky, Householder tridiagonalisation plus implicit QL (EISPACK tred2/tql2 lineage), cache-blocked gemm. The integral contractions themselves use no BLAS. `linalg.cpp` tests only `BITE_HAVE_MKL`; with `BITE_BLAS=ACCELERATE` or `OPENBLAS` CMake links that library, but the linear-algebra layer uses the built-in routines.
 
 `coulomb_matrix_ri(orb, aux, D, J, opt)` builds a `DensityFitter` with the Coulomb metric and the Auto solver, fits $c$ for every density, and computes $J = \sum_P c_P (\mu\nu|P)$ with `contract_3c_coefficients` (Coulomb, same `omega`). `DensityFitter::coulomb_matrix` always uses the Coulomb three-index integrals, whatever the metric.
 
@@ -1868,13 +1868,13 @@ Source: `cmake/Options.cmake` lines 118–131
 ```cpp
 # Warnings, arch and fp-contract on every target; runtime + BLAS on the library
 # (PUBLIC, so test executables inherit them). Never -ffast-math.
-function(gtoint_apply_options tgt)
+function(bite_apply_options tgt)
   get_target_property(_type ${tgt} TYPE)
-  if(GTOINT_CLANG_CL)
+  if(BITE_CLANG_CL)
     target_compile_options(${tgt} PRIVATE /W4 /clang:-ffp-contract=off)
-    if(GTOINT_ARCH STREQUAL "x86-64-v3")
+    if(BITE_ARCH STREQUAL "x86-64-v3")
       target_compile_options(${tgt} PRIVATE /clang:-march=x86-64-v3)
-    elseif(GTOINT_ARCH STREQUAL "native")
+    elseif(BITE_ARCH STREQUAL "native")
       target_compile_options(${tgt} PRIVATE /clang:-march=native)
     endif()
     target_compile_definitions(${tgt} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -1884,10 +1884,10 @@ function(gtoint_apply_options tgt)
 
 - **`-ffp-contract=off`** on every target. The compiler may not fuse `a*b + c` on its own. Fused operations appear only where the code asks for them (`simd.hpp`: `fmadd` is fused where the target has hardware FMA, with the same rule as the scalar Boys code so that scalar and batched results can match bit for bit; `fma_exact` is always fused, for error-free transformations). The batched kernels rely on this when they state that every element is the same FMA chain regardless of the list (section 6.3).
 - **No `-ffast-math`** (comment above). No reassociation, so fixed summation orders (`dot4`, four partial sums in `hermite_density`, fixed horizontal sums in `jp_tile`) stay fixed.
-- **`GTOINT_ARCH`**: `portable` (no `-march`), `x86-64-v3` (AVX2 + FMA; default on x86-64 except Apple) or `native`. With AVX the SIMD width is 4 doubles, with SSE2 or NEON 2, else 1 (`simd.hpp`); AVX-512 is not used unless the width is forced.
-- **OpenMP runtime** (`GTOINT_OPENMP`): `IOMP` (Intel runtime from the project environment; default on Windows), `SYSTEM` (the compiler's own; default on Linux), `LLVM`, or `OFF` (default on macOS; drivers run serially and ignore `nthreads`). One interface target carries the single runtime to link. MKL uses `intel_thread` threading with IOMP and the sequential variant with `LLVM` or `OFF`, to keep a single OpenMP runtime in the process.
+- **`BITE_ARCH`**: `portable` (no `-march`), `x86-64-v3` (AVX2 + FMA; default on x86-64 except Apple) or `native`. With AVX the SIMD width is 4 doubles, with SSE2 or NEON 2, else 1 (`simd.hpp`); AVX-512 is not used unless the width is forced.
+- **OpenMP runtime** (`BITE_OPENMP`): `IOMP` (Intel runtime from the project environment; default on Windows), `SYSTEM` (the compiler's own; default on Linux), `LLVM`, or `OFF` (default on macOS; drivers run serially and ignore `nthreads`). One interface target carries the single runtime to link. MKL uses `intel_thread` threading with IOMP and the sequential variant with `LLVM` or `OFF`, to keep a single OpenMP runtime in the process.
 - **Aliasing.** Hot loops keep bounds in locals and use `__restrict` because clang-cl compiles with `-fno-strict-aliasing` (comments in `coulomb_3c_batch.cpp` and other kernels).
 
-**Error.** Bit-identical results are claimed for different thread counts of one build, not between builds with different compiler, `GTOINT_ARCH` or OpenMP setting (`docs/guide.md` §7).
+**Error.** Bit-identical results are claimed for different thread counts of one build, not between builds with different compiler, `BITE_ARCH` or OpenMP setting (`docs/guide.md` §7).
 
 **Effect.** All numbers in `docs/benchmarks.md` were measured with clang-cl 22.1.8, RelWithDebInfo, `x86-64-v3`, `-ffp-contract=off`, Intel OpenMP. No comparison against other settings is recorded.

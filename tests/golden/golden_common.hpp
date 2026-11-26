@@ -9,7 +9,7 @@
 
 #include "common/golden_io.hpp"
 
-namespace gtoint::testing::golden {
+namespace bite::testing::golden {
 
 inline void run_group(const char* what, const std::function<bool(const Dataset&)>& select, std::size_t min_count) {
   const fs::path dir = golden_dir();
@@ -34,4 +34,4 @@ inline void run_group(const char* what, const std::function<bool(const Dataset&)
   CHECK(n >= min_count);
 }
 
-}  // namespace gtoint::testing::golden
+}  // namespace bite::testing::golden

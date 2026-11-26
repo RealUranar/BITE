@@ -1,4 +1,4 @@
-// Density-contracted four-centre J/K nuclear gradient (gtoint/derivatives.hpp, coulomb_4c_gradient).
+// Density-contracted four-centre J/K nuclear gradient (bite/derivatives.hpp, coulomb_4c_gradient).
 //
 // Quartet enumeration, fixed chunks and screening follow jk_direct.cpp: unique shell quartets (P|Q),
 // P = (I,J) >= Q = (K,L) over the kept shell pairs, linear order p(p+1)/2 + q, cut into fixed chunks of about
@@ -23,11 +23,11 @@
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/derivatives.hpp"
+#include "bite/derivatives.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using namespace drv::ctr;
@@ -62,17 +62,17 @@ double view_schwarz(const kernel::ShellPairData& v, double omega, Workspace& ws)
 }
 
 void check_atoms(const Shells& S, int natom) {
-  if (natom < 0) throw std::invalid_argument("gtoint: natom must be >= 0");
+  if (natom < 0) throw std::invalid_argument("bite: natom must be >= 0");
   for (size_t i = 0; i < S.size(); ++i) {
     const int a = S.v[i].atom;
     if (a < 0)
-      throw std::invalid_argument("gtoint: coulomb_4c gradient: shell " + std::to_string(i) +
+      throw std::invalid_argument("bite: coulomb_4c gradient: shell " + std::to_string(i) +
                                   " has no atom (Shell::atom < 0)");
     if (a >= natom)
-      throw std::invalid_argument("gtoint: coulomb_4c gradient: shell " + std::to_string(i) + " atom index " +
+      throw std::invalid_argument("bite: coulomb_4c gradient: shell " + std::to_string(i) + " atom index " +
                                   std::to_string(a) + " >= natom");
     if (S.v[i].l > kernel::deriv_max_l)
-      throw std::invalid_argument("gtoint: derivatives need shells with l <= " + std::to_string(kernel::deriv_max_l));
+      throw std::invalid_argument("bite: derivatives need shells with l <= " + std::to_string(kernel::deriv_max_l));
   }
 }
 
@@ -320,15 +320,15 @@ std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double
                                         const ExecOptions& opt) {
   const size_t n2 = orb.nbf() * orb.nbf();
   if (n2 == 0 ? !Da.empty() : Da.size() % n2 != 0)
-    throw std::invalid_argument("gtoint::coulomb_4c_gradient: Da.size() is not a multiple of nbf^2");
+    throw std::invalid_argument("bite::coulomb_4c_gradient: Da.size() is not a multiple of nbf^2");
   const size_t nterm = n2 == 0 ? 0 : Da.size() / n2;
-  if (Db.size() != Da.size()) throw std::invalid_argument("gtoint::coulomb_4c_gradient: Db and Da differ in size");
+  if (Db.size() != Da.size()) throw std::invalid_argument("bite::coulomb_4c_gradient: Db and Da differ in size");
   if ((!cj.empty() && cj.size() != nterm) || (!ck.empty() && ck.size() != nterm))
-    throw std::invalid_argument("gtoint::coulomb_4c_gradient: cj / ck must be empty or have one entry per term");
+    throw std::invalid_argument("bite::coulomb_4c_gradient: cj / ck must be empty or have one entry per term");
   int m = -1;
   for (size_t i = 0; i < orb.nshell(); ++i) {
     const int a = orb.shell(i).atom;
-    if (a < 0) throw std::invalid_argument("gtoint: gradient helpers need Shell::atom >= 0 on every shell");
+    if (a < 0) throw std::invalid_argument("bite: gradient helpers need Shell::atom >= 0 on every shell");
     m = std::max(m, a);
   }
   std::vector<double> r(3 * static_cast<size_t>(m + 1));
@@ -337,4 +337,4 @@ std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double
   return r;
 }
 
-}  // namespace gtoint
+}  // namespace bite

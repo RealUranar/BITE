@@ -1,4 +1,4 @@
-// gtoint - basis-set types. This header is the single source of truth for the
+// bite - basis-set types. This header is the single source of truth for the
 // basis-function conventions used by every integral kernel.
 //
 // ============================================================================
@@ -56,7 +56,7 @@
 #include <span>
 #include <vector>
 
-namespace gtoint {
+namespace bite {
 
 /// Highest supported angular momentum.
 inline constexpr int max_angular_momentum = 10;
@@ -141,4 +141,4 @@ class Basis {
   int max_l_ = 0, max_nprim_ = 0, max_ncontr_ = 0, max_nfunc_ = 0;
 };
 
-}  // namespace gtoint
+}  // namespace bite

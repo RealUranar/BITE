@@ -1,4 +1,4 @@
-// gtoint_stress: whole-tensor drivers (dense, packed, pair list), screening on/off/estimate, thread counts,
+// bite_stress: whole-tensor drivers (dense, packed, pair list), screening on/off/estimate, thread counts,
 // C ABI, density-contracted drivers, derivative drivers and gradient helpers - every element / block
 // against the ShellView-level routes (Engine / DerivEngine), which the kernel classes check against the
 // oracles.
@@ -8,12 +8,12 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/density_fitting.hpp"
-#include "gtoint/derivatives.hpp"
-#include "gtoint/drivers.hpp"
-#include "gtoint/engine.hpp"
-#include "gtoint/fock.hpp"
-#include "gtoint/gtoint.h"
+#include "bite/density_fitting.hpp"
+#include "bite/derivatives.hpp"
+#include "bite/drivers.hpp"
+#include "bite/engine.hpp"
+#include "bite/fock.hpp"
+#include "bite/bite.h"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
@@ -32,10 +32,10 @@ struct BasisSet {
   Angular ang = Angular::Spherical;
   Normalization norm = Normalization::Unit;
   std::unique_ptr<Basis> b;
-  gtoint_basis* cb = nullptr;
+  bite_basis* cb = nullptr;
   BasisSet() = default;
   BasisSet(const BasisSet&) = delete;
-  ~BasisSet() { gtoint_basis_destroy(cb); }
+  ~BasisSet() { bite_basis_destroy(cb); }
   void build() {
     b = std::make_unique<Basis>(sh, ang, norm);
     std::vector<int> l, np, nc;
@@ -48,12 +48,12 @@ struct BasisSet {
       ex.insert(ex.end(), s.exponents.begin(), s.exponents.end());
       co.insert(co.end(), s.coefficients.begin(), s.coefficients.end());
     }
-    const int normc = norm == Normalization::Unit ? GTOINT_NORM_UNIT
-                      : norm == Normalization::Primitive ? GTOINT_NORM_PRIMITIVE : GTOINT_NORM_RAW;
-    if (gtoint_basis_create(&cb, static_cast<int64_t>(sh.size()), l.data(), ctr.data(), np.data(), nc.data(), ex.data(),
+    const int normc = norm == Normalization::Unit ? BITE_NORM_UNIT
+                      : norm == Normalization::Primitive ? BITE_NORM_PRIMITIVE : BITE_NORM_RAW;
+    if (bite_basis_create(&cb, static_cast<int64_t>(sh.size()), l.data(), ctr.data(), np.data(), nc.data(), ex.data(),
                             static_cast<int64_t>(ex.size()), co.data(), static_cast<int64_t>(co.size()),
                             ang == Angular::Spherical ? 1 : 0, normc) != 0)
-      throw std::runtime_error(std::string("gtoint_basis_create failed: ") + gtoint_last_error());
+      throw std::runtime_error(std::string("bite_basis_create failed: ") + bite_last_error());
   }
   std::vector<int> atoms() const {
     std::vector<int> a;
@@ -122,14 +122,14 @@ ExecOptions exec(int nt, double w, const Screening& s) {
   o.screening = s;
   return o;
 }
-gtoint_exec_options cexec(const ExecOptions& o) {
-  gtoint_exec_options c;
-  gtoint_exec_options_init(&c);
+bite_exec_options cexec(const ExecOptions& o) {
+  bite_exec_options c;
+  bite_exec_options_init(&c);
   c.nthreads = o.nthreads;
   c.omega = o.omega;
   c.screening = !o.screening.enabled || !(o.screening.threshold > 0)
-                    ? GTOINT_SCREEN_OFF
-                    : (o.screening.mode == Screening::Mode::Estimate ? GTOINT_SCREEN_ESTIMATE : GTOINT_SCREEN_RIGOROUS);
+                    ? BITE_SCREEN_OFF
+                    : (o.screening.mode == Screening::Mode::Estimate ? BITE_SCREEN_ESTIMATE : BITE_SCREEN_RIGOROUS);
   c.threshold = o.screening.threshold;
   return c;
 }
@@ -202,15 +202,15 @@ void case_drv1e(Ctx& cx, Rng& r) {
     std::vector<double> d1(nc * n * n), dk(nc * n * n), ref(nc * n * n), cv(nc * n * n);
     const ExecOptions o1 = exec(1, 0, {}), ok = exec(nt, 0, {});
     int rc = 0;
-    const gtoint_exec_options cok = cexec(ok);
+    const bite_exec_options cok = cexec(ok);
     if (kind == 0) {
       overlap(B, d1.data(), o1);
       overlap(B, dk.data(), ok);
-      rc = gtoint_overlap(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
+      rc = bite_overlap(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     } else if (kind == 1) {
       kinetic(B, d1.data(), o1);
       kinetic(B, dk.data(), ok);
-      rc = gtoint_kinetic(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
+      rc = bite_kinetic(bs.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     } else if (kind == 2) {
       nuclear(B, q, d1.data(), o1);
       nuclear(B, q, dk.data(), ok);
@@ -219,16 +219,16 @@ void case_drv1e(Ctx& cx, Rng& r) {
         qc.push_back(c.charge);
         qx.insert(qx.end(), c.position.begin(), c.position.end());
       }
-      rc = gtoint_nuclear(bs.cb, static_cast<int64_t>(q.size()), qc.data(), qx.data(), cv.data(),
+      rc = bite_nuclear(bs.cb, static_cast<int64_t>(q.size()), qc.data(), qx.data(), cv.data(),
                           static_cast<int64_t>(cv.size()), &cok);
     } else {
       multipole(B, O3, order, d1.data(), o1);
       multipole(B, O3, order, dk.data(), ok);
-      rc = gtoint_multipole(bs.cb, O3.data(), order, cv.data(), static_cast<int64_t>(cv.size()), &cok);
+      rc = bite_multipole(bs.cb, O3.data(), order, cv.data(), static_cast<int64_t>(cv.size()), &cok);
     }
     static const char* names[4] = {"overlap", "kinetic", "nuclear", "multipole"};
     const std::string nm = names[kind];
-    cx.expect(nm + "-capi-rc", rc == 0, std::string("C ABI failed: ") + gtoint_last_error());
+    cx.expect(nm + "-capi-rc", rc == 0, std::string("C ABI failed: ") + bite_last_error());
     // reference: Engine blocks
     for (std::size_t i = 0; i < B.nshell(); ++i)
       for (std::size_t j = 0; j < B.nshell(); ++j) {
@@ -275,9 +275,9 @@ void case_drv1e(Ctx& cx, Rng& r) {
           for (int y = 0; y < nb; ++y) ref[(a.offset + x) * n2 + b.offset + y] = blk[static_cast<std::size_t>(x) * nb + y];
       }
     cx.check("overlap-mixed", L, m.data(), ref.data(), m.size(), max_abs(ref.data(), ref.size()));
-    const gtoint_exec_options cok = cexec(exec(nt, 0, {}));
-    const int rc = gtoint_overlap_mixed(bs.cb, b2.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
-    cx.expect("overlap-mixed-capi-rc", rc == 0, gtoint_last_error());
+    const bite_exec_options cok = cexec(exec(nt, 0, {}));
+    const int rc = bite_overlap_mixed(bs.cb, b2.cb, cv.data(), static_cast<int64_t>(cv.size()), &cok);
+    cx.expect("overlap-mixed-capi-rc", rc == 0, bite_last_error());
     if (rc == 0) cx.check("overlap-mixed-capi", L, cv.data(), m.data(), m.size(), 1.0, 0.0);
   }
 }
@@ -332,9 +332,9 @@ void case_drv3c(Ctx& cx, Rng& r) {
     cx.check("2c-dense", L, off.data(), ref.data(), ref.size(), sc);
     check_screened(cx, "2c-screen", L, s1, off, allowed);
     cx.check("2c-threads", L, sk.data(), s1.data(), ref.size(), sc, 0.0);
-    const gtoint_exec_options co = cexec(exec(nt, w, scr));
-    const int rc = gtoint_coulomb_2c(aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co);
-    cx.expect("2c-capi-rc", rc == 0, gtoint_last_error());
+    const bite_exec_options co = cexec(exec(nt, w, scr));
+    const int rc = bite_coulomb_2c(aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co);
+    cx.expect("2c-capi-rc", rc == 0, bite_last_error());
     if (rc == 0) cx.check("2c-capi", L, cv.data(), s1.data(), cv.size(), sc, 0.0);
   }
   for (int cls = 0; cls < 2; ++cls) {  // 0 Coulomb, 1 overlap
@@ -388,10 +388,10 @@ void case_drv3c(Ctx& cx, Rng& r) {
     cx.check(nm + "-dense", L, off.data(), ref.data(), ref.size(), sc);
     check_screened(cx, nm + "-screen", L, s1, off, allowed);
     cx.check(nm + "-threads", L, sk.data(), s1.data(), ref.size(), sc, 0.0);
-    const gtoint_exec_options co = cexec(exec(nt, ww, scr));
-    int rc = cls == 0 ? gtoint_coulomb_3c(orb.cb, aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co)
-                      : gtoint_overlap_3c(orb.cb, aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co);
-    cx.expect(nm + "-capi-rc", rc == 0, gtoint_last_error());
+    const bite_exec_options co = cexec(exec(nt, ww, scr));
+    int rc = cls == 0 ? bite_coulomb_3c(orb.cb, aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co)
+                      : bite_overlap_3c(orb.cb, aux.cb, cv.data(), static_cast<int64_t>(cv.size()), &co);
+    cx.expect(nm + "-capi-rc", rc == 0, bite_last_error());
     if (rc == 0) cx.check(nm + "-capi", L, cv.data(), s1.data(), cv.size(), sc, 0.0);
     // packed
     const std::size_t np = n * (n + 1) / 2;
@@ -403,9 +403,9 @@ void case_drv3c(Ctx& cx, Rng& r) {
       for (std::size_t nu = 0; nu <= mu; ++nu)
         for (std::size_t P = 0; P < m; ++P) pref[packed_pair_index(mu, nu) * m + P] = s1[(mu * n + nu) * m + P];
     cx.check(nm + "-packed", L, pk.data(), pref.data(), pk.size(), sc, 0.0);
-    rc = cls == 0 ? gtoint_coulomb_3c_packed(orb.cb, aux.cb, pkc.data(), static_cast<int64_t>(pkc.size()), &co)
-                  : gtoint_overlap_3c_packed(orb.cb, aux.cb, pkc.data(), static_cast<int64_t>(pkc.size()), &co);
-    cx.expect(nm + "-packed-capi-rc", rc == 0, gtoint_last_error());
+    rc = cls == 0 ? bite_coulomb_3c_packed(orb.cb, aux.cb, pkc.data(), static_cast<int64_t>(pkc.size()), &co)
+                  : bite_overlap_3c_packed(orb.cb, aux.cb, pkc.data(), static_cast<int64_t>(pkc.size()), &co);
+    cx.expect(nm + "-packed-capi-rc", rc == 0, bite_last_error());
     if (rc == 0) cx.check(nm + "-packed-capi", L, pkc.data(), pk.data(), pk.size(), sc, 0.0);
     // significant pairs and pair-list layout (random order, duplicates allowed)
     const std::vector<ShellPair> sig = cls == 0 ? coulomb_3c_significant_pairs(Bo, Ba, exec(nt, ww, scr))
@@ -455,11 +455,11 @@ void case_drv3c(Ctx& cx, Rng& r) {
       cpairs.push_back(static_cast<int64_t>(p.j));
     }
     std::vector<double> plc(need);
-    rc = cls == 0 ? gtoint_coulomb_3c_pairs(orb.cb, aux.cb, cpairs.data(), static_cast<int64_t>(list.size()),
+    rc = cls == 0 ? bite_coulomb_3c_pairs(orb.cb, aux.cb, cpairs.data(), static_cast<int64_t>(list.size()),
                                             plc.data(), static_cast<int64_t>(need), &co)
-                  : gtoint_overlap_3c_pairs(orb.cb, aux.cb, cpairs.data(), static_cast<int64_t>(list.size()),
+                  : bite_overlap_3c_pairs(orb.cb, aux.cb, cpairs.data(), static_cast<int64_t>(list.size()),
                                             plc.data(), static_cast<int64_t>(need), &co);
-    cx.expect(nm + "-pairs-capi-rc", rc == 0 || list.empty(), gtoint_last_error());
+    cx.expect(nm + "-pairs-capi-rc", rc == 0 || list.empty(), bite_last_error());
     if (rc == 0 && need > 0) cx.check(nm + "-pairs-capi", L, plc.data(), pl.data(), need, sc, 0.0);
   }
 }
@@ -509,9 +509,9 @@ void case_drv4c(Ctx& cx, Rng& r) {
   cx.check("4c-dense", L, off.data(), ref.data(), n4, sc);
   check_screened(cx, "4c-screen", L, s1, off, allowed_error(scr));
   cx.check("4c-threads", L, sk.data(), s1.data(), n4, sc, 0.0);
-  const gtoint_exec_options co = cexec(exec(nt, w, scr));
-  const int rc = gtoint_coulomb_4c(orb.cb, cv.data(), static_cast<int64_t>(n4), &co);
-  cx.expect("4c-capi-rc", rc == 0, gtoint_last_error());
+  const bite_exec_options co = cexec(exec(nt, w, scr));
+  const int rc = bite_coulomb_4c(orb.cb, cv.data(), static_cast<int64_t>(n4), &co);
+  cx.expect("4c-capi-rc", rc == 0, bite_last_error());
   if (rc == 0) cx.check("4c-capi", L, cv.data(), s1.data(), n4, sc, 0.0);
   // exact 8-fold symmetry of the output
   bool sym = true;
@@ -684,19 +684,19 @@ void case_drvcontr(Ctx& cx, Rng& r) {
   cx.check("Jcoef-threads", L, Jk.data(), J.data(), J.size(), 1.0, 0.0);
   // C ABI equivalence
   {
-    const gtoint_exec_options co = cexec(exec(nt, ww, scr));
+    const bite_exec_options co = cexec(exec(nt, ww, scr));
     std::vector<double> gc(nd * m), Jc(nd * n * n);
-    int rc = gtoint_contract_3c_density(orb.cb, aux.cb, metric == FitMetric::Coulomb ? GTOINT_METRIC_COULOMB
-                                                                                     : GTOINT_METRIC_OVERLAP,
+    int rc = bite_contract_3c_density(orb.cb, aux.cb, metric == FitMetric::Coulomb ? BITE_METRIC_COULOMB
+                                                                                     : BITE_METRIC_OVERLAP,
                                         static_cast<int64_t>(nd), D.data(), static_cast<int64_t>(D.size()), gc.data(),
                                         static_cast<int64_t>(gc.size()), &co);
-    cx.expect("gamma-capi-rc", rc == 0, gtoint_last_error());
+    cx.expect("gamma-capi-rc", rc == 0, bite_last_error());
     if (rc == 0) cx.check("gamma-capi", L, gc.data(), g.data(), g.size(), 1.0, 0.0);
-    rc = gtoint_contract_3c_coefficients(orb.cb, aux.cb, metric == FitMetric::Coulomb ? GTOINT_METRIC_COULOMB
-                                                                                       : GTOINT_METRIC_OVERLAP,
+    rc = bite_contract_3c_coefficients(orb.cb, aux.cb, metric == FitMetric::Coulomb ? BITE_METRIC_COULOMB
+                                                                                       : BITE_METRIC_OVERLAP,
                                          static_cast<int64_t>(nd), c.data(), static_cast<int64_t>(c.size()), Jc.data(),
                                          static_cast<int64_t>(Jc.size()), &co);
-    cx.expect("Jcoef-capi-rc", rc == 0, gtoint_last_error());
+    cx.expect("Jcoef-capi-rc", rc == 0, bite_last_error());
     if (rc == 0) cx.check("Jcoef-capi", L, Jc.data(), J.data(), J.size(), 1.0, 0.0);
   }
   // density fitter: M c = gamma (Cholesky path when well conditioned)
@@ -745,20 +745,20 @@ void case_drvcontr(Ctx& cx, Rng& r) {
       const std::size_t nc = static_cast<std::size_t>(ndim(c, ang));
       for (std::size_t x = 0; x < nc; ++x) qcmax = std::max(qcmax, std::sqrt(std::abs(d2[x * nc + x])));
     }
-    gtoint::kernel::Workspace kw;
-    std::vector<gtoint::kernel::ShellPairData> cd;
-    std::vector<const gtoint::kernel::ShellPairData*> list;
+    bite::kernel::Workspace kw;
+    std::vector<bite::kernel::ShellPairData> cd;
+    std::vector<const bite::kernel::ShellPairData*> list;
     std::vector<std::size_t> off;
-    for (std::size_t k = 0; k < Bh.nshell(); ++k) cd.push_back(gtoint::kernel::make_one_centre_data(Bh.shell(k), ang, kw));
+    for (std::size_t k = 0; k < Bh.nshell(); ++k) cd.push_back(bite::kernel::make_one_centre_data(Bh.shell(k), ang, kw));
     for (std::size_t k = 0; k < Bh.nshell(); ++k) {
       list.push_back(&cd[k]);
       off.push_back(Bh.shell(k).offset);
     }
     for (std::size_t i = 0; i < Bo.nshell(); ++i)
       for (std::size_t j = 0; j <= i; ++j) {
-        gtoint::kernel::Workspace::Scope scope(kw);
+        bite::kernel::Workspace::Scope scope(kw);
         const ShellView a = Bo.shell(i), b = Bo.shell(j);
-        const gtoint::kernel::ShellPairData pd = gtoint::kernel::make_shell_pair_data(a, b, ang, kw);
+        const bite::kernel::ShellPairData pd = bite::kernel::make_shell_pair_data(a, b, ang, kw);
         const std::size_t nr = static_cast<std::size_t>(pd.nrows);
         std::vector<double> Dp(nr), cv(mh), gr(mh, 0.0), ga(mh, 0.0), jr(nr, 0.0), ja(nr, 0.0);
         double dsum1 = 0.0, csum1 = 0.0, qab = 0.0;
@@ -784,10 +784,10 @@ void case_drvcontr(Ctx& cx, Rng& r) {
         }
         const std::size_t ldh = static_cast<std::size_t>(pd.nprim) * static_cast<std::size_t>(pd.nherm);
         std::vector<double> Dh(ldh + 1), Vh(ldh + 1, 0.0), g(mh, 0.0), J(nr, 0.0);
-        gtoint::kernel::hermite_density(pd, 1, Dp.data(), ldh, Dh.data());
-        gtoint::kernel::coulomb_3c_jdens(pd, 1, Dh.data(), ldh, Dp.data(), list, off.data(), mh, w, kw, g.data());
-        gtoint::kernel::coulomb_3c_jpot(pd, 1, cv.data(), mh, list, off.data(), w, kw, Vh.data(), ldh, J.data());
-        gtoint::kernel::hermite_apply(pd, 1, Vh.data(), ldh, J.data());
+        bite::kernel::hermite_density(pd, 1, Dp.data(), ldh, Dh.data());
+        bite::kernel::coulomb_3c_jdens(pd, 1, Dh.data(), ldh, Dp.data(), list, off.data(), mh, w, kw, g.data());
+        bite::kernel::coulomb_3c_jpot(pd, 1, cv.data(), mh, list, off.data(), w, kw, Vh.data(), ldh, J.data());
+        bite::kernel::hermite_apply(pd, 1, Vh.data(), ldh, J.data());
         cx.check("jengine-gamma", Lh, g.data(), gr.data(), mh,
                  std::max({max_abs(ga.data(), mh), dsum1 * qab * qcmax, 1e-300}));
         cx.check("jengine-J", Lh, J.data(), jr.data(), nr, std::max({max_abs(ja.data(), nr), csum1 * qab * qcmax, 1e-300}));
@@ -1069,19 +1069,19 @@ void case_drvderiv(Ctx& cx, Rng& r) {
           for (std::size_t j = 0; j <= i; ++j)
             for (std::size_t k = 0; k < Ba.nshell(); ++k) {
               const ShellView sa = Bo.shell(i), sb = Bo.shell(j), sc = Ba.shell(k);
-              gtoint::kernel::Workspace kw;
-              const gtoint::kernel::DerivPair pd =
-                  gtoint::kernel::make_deriv_pair(sa, sb, ang, gtoint::kernel::kPairNeedA, kw);
+              bite::kernel::Workspace kw;
+              const bite::kernel::DerivPair pd =
+                  bite::kernel::make_deriv_pair(sa, sb, ang, bite::kernel::kPairNeedA, kw);
               const std::size_t di = ndim(sa, ang), dj = ndim(sb, ang), dk = ndim(sc, ang);
               std::vector<double> wv(di * dj);
               for (std::size_t x = 0; x < di; ++x)
                 for (std::size_t y = 0; y < dj; ++y)
                   wv[x * dj + y] = i == j ? D[(sa.offset + x) * n + sb.offset + y]
                                           : D[(sa.offset + x) * n + sb.offset + y] + D[(sb.offset + y) * n + sa.offset + x];
-              const gtoint::kernel::ContractedBra cbr = gtoint::kernel::contract_deriv_bra(pd, wv.data(), kw);
-              const gtoint::kernel::ShellPairData c1 = gtoint::kernel::make_one_centre_data(sc, ang, kw);
+              const bite::kernel::ContractedBra cbr = bite::kernel::contract_deriv_bra(pd, wv.data(), kw);
+              const bite::kernel::ShellPairData c1 = bite::kernel::make_one_centre_data(sc, ang, kw);
               double gk[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
-              gtoint::kernel::coulomb_3c_deriv_contracted(cbr, c1, c.data() + sc.offset, w, kw, gk);
+              bite::kernel::coulomb_3c_deriv_contracted(cbr, c1, c.data() + sc.offset, w, kw, gk);
               auto blk = de.coulomb(sa, sb, sc, w);
               const std::size_t bs = di * dj * dk;
               double hand[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};

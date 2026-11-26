@@ -1,4 +1,4 @@
-// Basis-function values and derivatives on grid points (gtoint/grid.hpp).
+// Basis-function values and derivatives on grid points (bite/grid.hpp).
 //
 // chi = S(x,y,z) g(r^2): S = angular polynomial (monomial or solid harmonic), g = sum_p c_p exp(-a_p r^2).
 // With R0 = g, R1 = sum_p c_p (-2 a_p) e_p, R2 = sum_p c_p (4 a_p^2) e_p (so dg/dx = x R1):
@@ -21,12 +21,12 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "gtoint/grid.hpp"
+#include "bite/grid.hpp"
 #include "integrals/simd_exp.hpp"
 #include "math/cart2sph.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using simd::vd;
@@ -170,7 +170,7 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
     case 0: return eval<0>(basis, shells, nsh, nbf_out, npts, pts, out);
     case 1: return eval<1>(basis, shells, nsh, nbf_out, npts, pts, out);
     case 2: return eval<2>(basis, shells, nsh, nbf_out, npts, pts, out);
-    default: throw std::invalid_argument("gtoint::ao_values: deriv must be 0, 1 or 2");
+    default: throw std::invalid_argument("bite::ao_values: deriv must be 0, 1 or 2");
   }
 }
 
@@ -179,7 +179,7 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
 std::size_t ao_nbf(const Basis& basis, std::span<const std::size_t> shells) {
   std::size_t n = 0;
   for (std::size_t s : shells) {
-    if (s >= basis.nshell()) throw std::out_of_range("gtoint::ao_nbf: shell index out of range");
+    if (s >= basis.nshell()) throw std::out_of_range("bite::ao_nbf: shell index out of range");
     n += static_cast<std::size_t>(basis.shell(s).nfunc);
   }
   return n;
@@ -236,4 +236,4 @@ std::vector<double> ao_shell_radii(const Basis& basis, double threshold) {
   return radii;
 }
 
-}  // namespace gtoint
+}  // namespace bite

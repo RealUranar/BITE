@@ -15,11 +15,11 @@
 
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 
@@ -145,7 +145,7 @@ TEST_CASE("Estimate screening of erfc (ab|P): skipped blocks below 10 x threshol
   CHECK(d <= 10 * 1e-14);
 }
 
-// Manual timing (skipped by default; run: gtoint_tests_unit --source-file=*test_numerics_fixes* --no-skip
+// Manual timing (skipped by default; run: bite_tests_unit --source-file=*test_numerics_fixes* --no-skip
 // -tc="timing*"): single-thread drivers with 1/r, erf and erfc for the same basis.
 TEST_CASE("timing: erfc vs erf vs 1/r drivers" * doctest::skip()) {
   const auto at = testing::benzene();

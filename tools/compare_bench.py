@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""Compact table of a gtoint_bench JSON run.
+"""Compact table of a bite_bench JSON run.
 
 usage: py -3.11 tools/compare_bench.py new.json [old.json]
 
-Columns: case, gtoint ms, libcint ms, ratio (= gtoint/libcint, min times); with old.json also the
-speed-up of gtoint vs the old run (old gtoint min time / new gtoint min time). Micro cases are
+Columns: case, bite ms, libcint ms, ratio (= bite/libcint, min times); with old.json also the
+speed-up of bite vs the old run (old bite min time / new bite min time). Micro cases are
 times per single shell tuple (reported in ms as well, hence the small numbers); a trailing '*' marks
 sampled (extrapolated) cases.
 """
@@ -33,7 +33,7 @@ def main(argv):
     if m.get("quick"):
         head += "  QUICK"
     lines = [head]
-    hdr = f"{'case':<50}{'gtoint ms':>11}{'libcint ms':>11}{'ratio':>8}"
+    hdr = f"{'case':<50}{'bite ms':>11}{'libcint ms':>11}{'ratio':>8}"
     if old is not None:
         hdr += f"{'speedup':>9}"
     lines.append(hdr)
@@ -41,10 +41,10 @@ def main(argv):
         name = f"{c['suite']}: {c['name']}" + ("*" if c.get("sampled") else "")
         if len(name) > 49:
             name = name[:48] + "~"
-        row = f"{name:<50}{fmt(c['gtoint_s_min'] * 1e3):>11}{fmt(c['libcint_s_min'] * 1e3):>11}{c['ratio']:>8.2f}"
+        row = f"{name:<50}{fmt(c['bite_s_min'] * 1e3):>11}{fmt(c['libcint_s_min'] * 1e3):>11}{c['ratio']:>8.2f}"
         if old is not None:
             o = old.get(key)
-            row += f"{o['gtoint_s_min'] / c['gtoint_s_min']:>8.2f}x" if o else f"{'-':>9}"
+            row += f"{o['bite_s_min'] / c['bite_s_min']:>8.2f}x" if o else f"{'-':>9}"
         lines.append(row)
     failed = m.get("failed_cases") or []
     if failed:

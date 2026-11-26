@@ -1,10 +1,10 @@
-// gtoint_refgen <output dir>: writes the golden regression data in data/golden (deterministic).
+// bite_refgen <output dir>: writes the golden regression data in data/golden (deterministic).
 //
-// For every data set the gtoint result (public API, same code as the golden tests) is computed too and
+// For every data set the bite result (public API, same code as the golden tests) is computed too and
 // compared with libcint; if they disagree beyond the documented criterion nothing is written and the
 // program exits with status 1, so golden data never bakes in an unexplained discrepancy.
-//   source libcint      : stored = libcint, criterion |gtoint - libcint| <= 1e-12 + 1e-10 |libcint|
-//   source gtoint-self  : stored = gtoint,  sanity    |gtoint - libcint| <= 1e-6 max|block|
+//   source libcint      : stored = libcint, criterion |bite - libcint| <= 1e-12 + 1e-10 |libcint|
+//   source bite-self  : stored = bite,  sanity    |bite - libcint| <= 1e-6 max|block|
 // libcint is used for omega < 0 as libcint(0) - libcint(|omega|) (its own erfc kernels are less accurate).
 #include <algorithm>
 #include <array>
@@ -24,9 +24,9 @@
 #include "common/random_shells.hpp"
 #include "libcint_adapter.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
-using namespace gtoint::testing::golden;
+using namespace bite;
+using namespace bite::testing;
+using namespace bite::testing::golden;
 namespace fs = std::filesystem;
 
 namespace {
@@ -74,7 +74,7 @@ std::string gen_dev_string(const Stats& s) {
   return b;
 }
 
-// Check one pair (gtoint g, libcint c) against the criterion of the data set; returns ratio.
+// Check one pair (bite g, libcint c) against the criterion of the data set; returns ratio.
 double criterion_ratio(const Dataset& d, double g, double c, double block_max) {
   const double dev = std::abs(g - c);
   if (!std::isfinite(dev)) return std::numeric_limits<double>::infinity();
@@ -146,7 +146,7 @@ Vec libcint_full(const Dataset& d, const Setup& s) {
   throw std::runtime_error("unknown op " + d.op);
 }
 
-// libcint block (gtoint layout) for shells given as (basis number, shell) pairs
+// libcint block (bite layout) for shells given as (basis number, shell) pairs
 Vec libcint_block(ref::CintEnv& env, const Dataset& d, const std::pair<int, std::size_t>* sh, std::span<const PointCharge> q) {
   const std::size_t n = static_cast<std::size_t>(arity_of(d.op));
   if (d.op == "nuclear") return env.nuclear_block(sh[0], sh[1], q);
@@ -217,7 +217,7 @@ void add_full(Dataset d) {
   Pending p;
   const Vec gt = compute_full(d, s);
   const Vec ci = libcint_full(d, s);
-  if (gt.size() != ci.size()) { fail(d.name + ": size mismatch gtoint vs libcint"); return; }
+  if (gt.size() != ci.size()) { fail(d.name + ": size mismatch bite vs libcint"); return; }
   const std::size_t nb = s.orb->nbf();
   if (d.op == "overlap" || d.op == "kinetic" || d.op == "nuclear") d.shape = {nb, nb};
   else if (d.op == "dipole") d.shape = {3, nb, nb};
@@ -230,7 +230,7 @@ void add_full(Dataset d) {
     const double r = criterion_ratio(d, gt[i], ci[i], 0.0);
     st.add(std::abs(gt[i] - ci[i]), r, std::to_string(i));
     if (r > 1.0 && g_fail.size() < 20)
-      fail(d.name + ": element " + std::to_string(i) + " gtoint=" + fmt_g(gt[i]) + " libcint=" + fmt_g(ci[i]));
+      fail(d.name + ": element " + std::to_string(i) + " bite=" + fmt_g(gt[i]) + " libcint=" + fmt_g(ci[i]));
   }
   p.values = ci;
   p.vshape = d.shape;
@@ -239,7 +239,7 @@ void add_full(Dataset d) {
 }
 
 // ---- sampled elements of molecule-based data sets ----
-// source libcint: stored = libcint; gtoint-self: stored = gtoint (+ scale), libcint as sanity check.
+// source libcint: stored = libcint; bite-self: stored = bite (+ scale), libcint as sanity check.
 void add_sampled(Dataset d, const std::vector<std::int64_t>& index, const std::string& index_name, bool write_index) {
   d.storage = "sampled";
   const Setup s = make_setup(d);
@@ -248,7 +248,7 @@ void add_sampled(Dataset d, const std::vector<std::int64_t>& index, const std::s
   for (int k = 0; k < n; ++k) d.shape.push_back(bases[k]->nbf());
   d.index_file = index_name;
   d.nsamples = index.size();
-  const bool self = d.source == "gtoint-self";
+  const bool self = d.source == "bite-self";
 
   // libcint environment: basis numbers 0 (orb) and 1 (aux) for 3c
   std::optional<ref::CintEnv> env;
@@ -277,7 +277,7 @@ void add_sampled(Dataset d, const std::vector<std::int64_t>& index, const std::s
       const double r = criterion_ratio(d, gb[pos], cb[pos], mx);
       st.add(std::abs(gb[pos] - cb[pos]), r, std::to_string(index[id]));
       if (r > 1.0 && g_fail.size() < 20)
-        fail(d.name + ": index " + std::to_string(index[id]) + " gtoint=" + fmt_g(gb[pos]) + " libcint=" + fmt_g(cb[pos]) +
+        fail(d.name + ": index " + std::to_string(index[id]) + " bite=" + fmt_g(gb[pos]) + " libcint=" + fmt_g(cb[pos]) +
              " block max " + fmt_g(mx));
     }
   }
@@ -292,7 +292,7 @@ void add_sampled(Dataset d, const std::vector<std::int64_t>& index, const std::s
   finish(std::move(p), st);
 }
 
-// ---- random-shell blocks (gtoint-self) ----
+// ---- random-shell blocks (bite-self) ----
 Shell make_random_shell(std::mt19937_64& rng, int l) {
   const int nprim = l <= 1 ? 3 : 2;
   const int ncontr = l <= 1 ? 2 : 1;
@@ -301,7 +301,7 @@ Shell make_random_shell(std::mt19937_64& rng, int l) {
 
 void add_blocks(const std::string& name, const std::string& op, Angular ang, const std::vector<std::vector<int>>& classes,
                 std::uint64_t seed) {
-  Dataset d = make_ds(name, "random shells", {}, "-", "-", ang, op, "gtoint-self");
+  Dataset d = make_ds(name, "random shells", {}, "-", "-", ang, op, "bite-self");
   d.storage = "blocks";
   d.samples_per_block = 500;
   d.classes = classes;
@@ -361,7 +361,7 @@ void add_blocks(const std::string& name, const std::string& op, Angular ang, con
   finish(std::move(p), st);
 }
 
-// quartets containing a shell with l >= lmin, nsamples_per_quartet elements each (4c, gtoint-self)
+// quartets containing a shell with l >= lmin, nsamples_per_quartet elements each (4c, bite-self)
 std::vector<std::int64_t> high_l_quartet_index(const Basis& b, std::size_t nquartets, std::size_t per, int lmin, std::uint64_t seed) {
   SplitMix r{seed};
   std::set<std::array<std::size_t, 4>> seen;
@@ -391,7 +391,7 @@ std::vector<std::int64_t> high_l_quartet_index(const Basis& b, std::size_t nquar
 
 int main(int argc, char** argv) {
   if (argc != 2) {
-    std::fprintf(stderr, "usage: gtoint_refgen <output dir>\n");
+    std::fprintf(stderr, "usage: bite_refgen <output dir>\n");
     return 2;
   }
   const fs::path outdir = argv[1];
@@ -402,7 +402,7 @@ int main(int argc, char** argv) {
     const std::array<double, 3> origin{0.25, -0.5, 0.75};
     const Angular SPH = Angular::Spherical, CART = Angular::Cartesian;
     const char* LC = "libcint";
-    const char* SELF = "gtoint-self";
+    const char* SELF = "bite-self";
 
     // ---------------------------------------------------------------- libcint, strict
     std::printf("== libcint sources, full tensors\n");
@@ -475,8 +475,8 @@ int main(int argc, char** argv) {
       add_sampled(d, idx, d.name + ".idx.npy", true);
     }
 
-    // ---------------------------------------------------------------- gtoint-self, high angular momentum
-    std::printf("== gtoint-self sources (libcint sanity bound 1e-6 max|block|)\n");
+    // ---------------------------------------------------------------- bite-self, high angular momentum
+    std::printf("== bite-self sources (libcint sanity bound 1e-6 max|block|)\n");
     {
       Dataset base = make_ds("water_pv6z_sph_overlap_samp", "water", water, "cc-pv6z", "-", SPH, "overlap", SELF);
       const Setup s = make_setup(base);
@@ -524,16 +524,16 @@ int main(int argc, char** argv) {
       }
     }
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "gtoint_refgen: exception: %s\n", e.what());
+    std::fprintf(stderr, "bite_refgen: exception: %s\n", e.what());
     return 1;
   }
 
-  std::printf("\n== agreement gtoint vs libcint at generation time (per group)\n");
+  std::printf("\n== agreement bite vs libcint at generation time (per group)\n");
   for (const auto& [k, s] : g_group)
     std::printf("  %-24s n=%-9zu max_abs_dev=%.3e worst criterion ratio=%.3e (%s)\n", k.c_str(), s.n, s.max_abs,
                 s.worst_ratio, s.worst_desc.c_str());
   if (!g_fail.empty()) {
-    std::fprintf(stderr, "\ngtoint_refgen: REFUSING to write golden data: gtoint and libcint disagree beyond the criterion "
+    std::fprintf(stderr, "\nbite_refgen: REFUSING to write golden data: bite and libcint disagree beyond the criterion "
                          "(%zu failure(s), first ones listed above)\n", g_fail.size());
     return 1;
   }

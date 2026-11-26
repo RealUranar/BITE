@@ -38,7 +38,7 @@
 #include "math/cart2sph.hpp"
 #include "math/simd.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -51,7 +51,7 @@ constexpr int kOverlap = 0, kKinetic = 1, kMultipole = 2, kOverlapDeriv = 3;
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 const gh::CartPowers kP1Sph = {3, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}};  // l = 1 in spherical order y, z, x
@@ -503,4 +503,4 @@ void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double*
   }
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

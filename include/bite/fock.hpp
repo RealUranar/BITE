@@ -1,4 +1,4 @@
-// gtoint - direct (integral-direct) Coulomb and exchange matrices from four-centre integrals.
+// bite - direct (integral-direct) Coulomb and exchange matrices from four-centre integrals.
 //
 //   J[d][mu][nu] = sum_{la si} (mu nu|la si) D[d][la][si]
 //   K[d][mu][nu] = sum_{la si} (mu la|nu si) D[d][la][si]
@@ -33,10 +33,10 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// J and/or K for ndens densities (D: ndens * nbf^2 doubles). J or K may be null (not computed); each
 /// non-null output receives ndens * nbf^2 doubles (overwritten).
@@ -49,4 +49,4 @@ struct JKResult {
 JKResult build_jk(const Basis& orb, std::span<const double> D, bool want_j = true, bool want_k = true,
                   const ExecOptions& opt = {});
 
-}  // namespace gtoint
+}  // namespace bite

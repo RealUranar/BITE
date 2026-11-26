@@ -1,12 +1,12 @@
-// Semi-local ECP integrals over cartesian primitives (internal; method in gtoint/ecp.hpp).
+// Semi-local ECP integrals over cartesian primitives (internal; method in bite/ecp.hpp).
 #pragma once
 
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/ecp.hpp"
+#include "bite/basis.hpp"
+#include "bite/ecp.hpp"
 
-namespace gtoint::ecpk {
+namespace bite::ecpk {
 
 inline constexpr int kMaxLmax = 5;   ///< EcpPotential::lmax limit (projectors l <= 4)
 inline constexpr int kMaxShellL = 11;  ///< cartesian l the kernel accepts (basis l <= 10, plus one for derivatives)
@@ -26,4 +26,4 @@ struct Scratch {
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s);
 
-}  // namespace gtoint::ecpk
+}  // namespace bite::ecpk

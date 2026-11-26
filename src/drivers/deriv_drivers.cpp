@@ -1,10 +1,10 @@
 // Whole-tensor derivative drivers (ip1 form) and density-contracted gradient helpers
-// (gtoint/derivatives.hpp). Parallelisation follows drivers.cpp: OpenMP `parallel` with num_threads from
+// (bite/derivatives.hpp). Parallelisation follows drivers.cpp: OpenMP `parallel` with num_threads from
 // ExecOptions, dynamic task hand-out through an atomic counter, one Workspace per thread. Every output
 // element (or per-task partial gradient) is produced by one deterministic kernel call sequence that does
 // not depend on the scheduling; per-task partial gradients are summed in task order afterwards, so all
 // results are bit-identical for every thread count.
-#include "gtoint/derivatives.hpp"
+#include "bite/derivatives.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,12 +17,12 @@
 
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/config.hpp"
+#include "bite/config.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "math/cart2sph.hpp"
 
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using kernel::Workspace;
@@ -56,15 +56,15 @@ struct Shells {
 
 void require_same_angular(const Shells& a, const Shells& b) {
   if (a.ang != b.ang)
-    throw std::invalid_argument("gtoint: bases combined in one call must have the same Angular (cartesian/spherical)");
+    throw std::invalid_argument("bite: bases combined in one call must have the same Angular (cartesian/spherical)");
 }
 void require_out(const void* out, size_t n) {
-  if (n != 0 && out == nullptr) throw std::invalid_argument("gtoint: output / input pointer is null");
+  if (n != 0 && out == nullptr) throw std::invalid_argument("bite: output / input pointer is null");
 }
 void require_deriv_l(const Shells& s) {
   for (const ShellView& v : s.v)
     if (v.l > kernel::deriv_max_l)
-      throw std::invalid_argument("gtoint: derivatives need shells with l <= " + std::to_string(kernel::deriv_max_l));
+      throw std::invalid_argument("bite: derivatives need shells with l <= " + std::to_string(kernel::deriv_max_l));
 }
 
 struct Pair {
@@ -425,7 +425,7 @@ void place4(double* out, size_t n, const double* blk, const size_t dim[4], const
 // carry mathematically identical values and are written once.
 void run4_ip1(const Shells& O, double* out, const ExecOptions& opt) {
   const size_t n = O.nbf;
-  if (n > 40000) throw std::length_error("gtoint::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
+  if (n > 40000) throw std::length_error("bite::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
   require_out(out, 3 * n * n * n * n);
   if (n == 0) return;
   require_deriv_l(O);
@@ -485,14 +485,14 @@ void run4_ip1(const Shells& O, double* out, const ExecOptions& opt) {
 // ---- gradient helpers -------------------------------------------------------------------------------------
 
 void check_atoms(const Shells& S, int natom, const char* what) {
-  if (natom < 0) throw std::invalid_argument("gtoint: natom must be >= 0");
+  if (natom < 0) throw std::invalid_argument("bite: natom must be >= 0");
   for (size_t i = 0; i < S.size(); ++i) {
     const int a = S.v[i].atom;
     if (a < 0)
-      throw std::invalid_argument(std::string("gtoint: ") + what + " gradient: shell " + std::to_string(i) +
+      throw std::invalid_argument(std::string("bite: ") + what + " gradient: shell " + std::to_string(i) +
                                   " has no atom (Shell::atom < 0)");
     if (a >= natom)
-      throw std::invalid_argument(std::string("gtoint: ") + what + " gradient: shell " + std::to_string(i) +
+      throw std::invalid_argument(std::string("bite: ") + what + " gradient: shell " + std::to_string(i) +
                                   " atom index " + std::to_string(a) + " >= natom");
   }
 }
@@ -500,7 +500,7 @@ void check_atoms(const Shells& S, int natom, const char* what) {
 int natom_of(const Shells& S) {
   int m = -1;
   for (const ShellView& v : S.v) {
-    if (v.atom < 0) throw std::invalid_argument("gtoint: gradient helpers need Shell::atom >= 0 on every shell");
+    if (v.atom < 0) throw std::invalid_argument("bite: gradient helpers need Shell::atom >= 0 on every shell");
     m = std::max(m, v.atom);
   }
   return m + 1;
@@ -616,7 +616,7 @@ void nuclear_deriv(const Basis& basis, std::span<const PointCharge> charges, dou
 
 void multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, int order, double* out,
                      const ExecOptions& opt) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::multipole_deriv: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::multipole_deriv: order must be in [0, 4]");
   const Shells S(basis);
   run2_ip1(S, kernel::multipole_ncomp(order), out, opt, [&](size_t i, size_t j, Workspace& ws, double* o) {
     kernel::multipole_deriv(S.v[i], S.v[j], origin.data(), order, S.ang, ws, o);
@@ -690,14 +690,14 @@ std::vector<double> nuclear_deriv(const Basis& basis, std::span<const PointCharg
 }
 std::vector<double> multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, int order,
                                     const ExecOptions& opt) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::multipole_deriv: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::multipole_deriv: order must be in [0, 4]");
   std::vector<double> r(3 * static_cast<size_t>(kernel::multipole_ncomp(order)) * basis.nbf() * basis.nbf());
   multipole_deriv(basis, origin, order, r.data(), opt);
   return r;
 }
 std::vector<double> nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charges,
                                          std::span<const double> D, const ExecOptions& opt) {
-  if (D.size() != basis.nbf() * basis.nbf()) throw std::invalid_argument("gtoint::nuclear_charge_deriv: D must be nbf x nbf");
+  if (D.size() != basis.nbf() * basis.nbf()) throw std::invalid_argument("bite::nuclear_charge_deriv: D must be nbf x nbf");
   std::vector<double> r(3 * charges.size());
   nuclear_charge_deriv(basis, charges, D.data(), r.data(), opt);
   return r;
@@ -729,7 +729,7 @@ std::vector<double> overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, con
 }
 std::vector<double> coulomb_4c_deriv(const Basis& orb, const ExecOptions& opt) {
   const size_t n = orb.nbf();
-  if (n > 40000) throw std::length_error("gtoint::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
+  if (n > 40000) throw std::length_error("bite::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
   std::vector<double> r(3 * n * n * n * n);
   coulomb_4c_deriv(orb, r.data(), opt);
   return r;
@@ -761,12 +761,12 @@ void nuclear_gradient(const Basis& basis, std::span<const PointCharge> charges, 
   check_atoms(S, natom, "nuclear");
   const size_t nq = charges.size();
   if (!charge_atom.empty() && charge_atom.size() != nq)
-    throw std::invalid_argument("gtoint::nuclear_gradient: charge_atom must be empty or have one entry per charge");
+    throw std::invalid_argument("bite::nuclear_gradient: charge_atom must be empty or have one entry per charge");
   std::vector<int> qa(nq);
   for (size_t k = 0; k < nq; ++k) {
     qa[k] = charge_atom.empty() ? static_cast<int>(k) : charge_atom[k];
     if (qa[k] < -1 || qa[k] >= natom)
-      throw std::invalid_argument("gtoint::nuclear_gradient: charge atom index of charge " + std::to_string(k) +
+      throw std::invalid_argument("bite::nuclear_gradient: charge atom index of charge " + std::to_string(k) +
                                   " outside [-1, natom)");
   }
   require_out(D, S.nbf * S.nbf);
@@ -921,7 +921,7 @@ void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, in
 
 namespace {
 void require_size(std::span<const double> v, size_t n, const char* what) {
-  if (v.size() != n) throw std::invalid_argument(std::string("gtoint: ") + what + " has the wrong size");
+  if (v.size() != n) throw std::invalid_argument(std::string("bite: ") + what + " has the wrong size");
 }
 }  // namespace
 
@@ -971,4 +971,4 @@ std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double
   return r;
 }
 
-}  // namespace gtoint
+}  // namespace bite

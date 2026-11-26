@@ -11,11 +11,11 @@
 #include <vector>
 
 #include "common/geometry.hpp"
-#include "gtoint/drivers.hpp"
-#include "gtoint/relativistic.hpp"
+#include "bite/drivers.hpp"
+#include "bite/relativistic.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 

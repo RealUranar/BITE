@@ -14,7 +14,7 @@
 #include "integrals/kernels.hpp"
 #include "math/cart2sph.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -23,7 +23,7 @@ constexpr int kMaxL = 10;
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
 void check_l(const ShellView& s) {
-  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("gtoint::kernel: shell angular momentum outside [0, 10]");
+  if (s.l < 0 || s.l > kMaxL) throw std::invalid_argument("bite::kernel: shell angular momentum outside [0, 10]");
 }
 
 // odometer-free recursive accumulation over shell indices
@@ -148,7 +148,7 @@ void kinetic(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws,
 
 void multipole(const ShellView& a, const ShellView& b, const double origin[3], int order, Angular ang,
                Workspace& ws, double* out) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::kernel::multipole: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::kernel::multipole: order must be in [0, 4]");
   if (order == 0) {
     one_body_gh(0, a, b, nullptr, 0, ang, ws, out);
     return;
@@ -168,4 +168,4 @@ void nuclear(const ShellView& a, const ShellView& b, std::span<const PointCharge
   nuclear_batched(a, b, q, ang, ws, out);
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

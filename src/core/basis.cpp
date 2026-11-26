@@ -1,4 +1,4 @@
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -8,7 +8,7 @@
 
 #include "core/indexing.hpp"
 
-namespace gtoint {
+namespace bite {
 
 int cart_index(int i, int j, int k) {
   (void)i;
@@ -26,7 +26,7 @@ void cart_powers(int l, int idx, int& i, int& j, int& k) {
 
 namespace {
 [[noreturn]] void fail(std::size_t s, const std::string& what) {
-  throw std::invalid_argument("gtoint::Basis: shell " + std::to_string(s) + ": " + what);
+  throw std::invalid_argument("bite::Basis: shell " + std::to_string(s) + ": " + what);
 }
 }  // namespace
 
@@ -126,4 +126,4 @@ std::size_t Basis::offset(std::size_t i) const {
   return meta_[i].bf_offset;
 }
 
-}  // namespace gtoint
+}  // namespace bite

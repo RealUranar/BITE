@@ -18,7 +18,7 @@
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 

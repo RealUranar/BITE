@@ -38,11 +38,11 @@
 #include <cstddef>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "integrals/pair_data.hpp"
 #include "integrals/workspace.hpp"
 
-namespace gtoint::drv {
+namespace bite::drv {
 
 /// |f(r)| <= M exp(-alpha |r - C|^2) for every function f of the shell.
 struct Envelope {
@@ -82,4 +82,4 @@ double schwarz_aux(const kernel::ShellPairData& p, double omega, kernel::Workspa
 double estimate_3c(const PairEnvelope& ab, double qab, const Envelope& p, double qp, double omega,
                    double threshold);
 
-}  // namespace gtoint::drv
+}  // namespace bite::drv

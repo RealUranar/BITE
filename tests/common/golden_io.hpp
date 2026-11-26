@@ -39,11 +39,11 @@
 #include <utility>
 #include <vector>
 
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.hpp"
 
 static_assert(std::endian::native == std::endian::little, "golden_io assumes a little-endian host");
 
-namespace gtoint::testing::golden {
+namespace bite::testing::golden {
 
 namespace fs = std::filesystem;
 
@@ -165,13 +165,13 @@ struct Dataset {
   std::string charges = "-";              ///< nuclear: "nuclei" (charges Z at the atoms)
   std::vector<std::size_t> shape;
   std::string storage;     ///< full | sampled | blocks
-  std::string source;      ///< libcint | gtoint-self
+  std::string source;      ///< libcint | bite-self
   std::string tol_mode;    ///< elementwise | blockmax
   double tol_abs = 0.0, tol_rel = 0.0;
   std::size_t nsamples = 0;           ///< sampled / blocks: number of stored values
   std::size_t samples_per_block = 0;  ///< blocks
   std::vector<std::vector<int>> classes;  ///< blocks: angular momenta of each block's shells
-  std::string gen_dev;                ///< informational: generation-time deviation gtoint vs libcint
+  std::string gen_dev;                ///< informational: generation-time deviation bite vs libcint
   std::string note;
 };
 
@@ -223,16 +223,16 @@ inline std::string join_sizes(const std::vector<std::size_t>& v) {
 
 inline std::string manifest_text(const std::vector<Dataset>& ds) {
   std::ostringstream o;
-  o << "# gtoint golden-data manifest (written by gtoint_refgen; do not edit by hand)\n"
+  o << "# bite golden-data manifest (written by bite_refgen; do not edit by hand)\n"
        "# Arrays are NumPy .npy v1 files next to this file (float64 values, int64 indices).\n"
        "# storage : full = complete tensor; sampled = elements `index` (flat, row-major) of the tensor of `shape`;\n"
        "#           blocks = random-shell blocks; index = (block, flat element inside the block) pairs, at most samples_per_block per block.\n"
-       "# source  : libcint (independent reference, strict tolerance) | gtoint-self (regression values of the\n"
+       "# source  : libcint (independent reference, strict tolerance) | bite-self (regression values of the\n"
        "#           validated prototype: self-consistency, NOT independent; checked against libcint only loosely at\n"
        "#           generation time).\n"
        "# tol     : elementwise  |d| <= tol_abs + tol_rel*|ref|;  blockmax  |d| <= tol_abs + tol_rel*scale,\n"
        "#           scale = max|block| of the shell block holding the element (file `scale`).\n"
-       "# units   : bohr (atoms, origin), exponents bohr^-2.  Operators: see include/gtoint/engine.hpp;\n"
+       "# units   : bohr (atoms, origin), exponents bohr^-2.  Operators: see include/bite/engine.hpp;\n"
        "#           dipole = <a|(r-O)|b> [x y z], second_moment = <a|(r-O)(r-O)|b> [xx xy xz yy yz zz],\n"
        "#           nuclear = -sum_C Z_C <a|1/|r-R_C||b>, omega>0 erf, omega<0 erfc range separation.\n"
        "format = 1\n"
@@ -364,15 +364,15 @@ inline std::vector<Dataset> parse_manifest(const std::string& text) {
 
 // ============================================================================ locations
 inline fs::path source_dir() {
-#ifdef GTOINT_SOURCE_DIR
-  return fs::path(GTOINT_SOURCE_DIR);
+#ifdef BITE_SOURCE_DIR
+  return fs::path(BITE_SOURCE_DIR);
 #else
   return fs::path(".");
 #endif
 }
-/// Golden data directory: $GTOINT_GOLDEN_DIR if set (negative controls, experiments), else <source>/data/golden.
+/// Golden data directory: $BITE_GOLDEN_DIR if set (negative controls, experiments), else <source>/data/golden.
 inline fs::path golden_dir() {
-  if (const char* e = std::getenv("GTOINT_GOLDEN_DIR"); e && *e) return fs::path(e);
+  if (const char* e = std::getenv("BITE_GOLDEN_DIR"); e && *e) return fs::path(e);
   return source_dir() / "data" / "golden";
 }
 inline BasisSet load_basis_set(const std::string& name) {
@@ -529,7 +529,7 @@ inline std::vector<std::vector<Shell>> unpack_blocks(const std::vector<double>& 
   return blocks;
 }
 
-/// gtoint values for every stored sample of a sampled/blocks data set. `block_max` (optional) receives the
+/// bite values for every stored sample of a sampled/blocks data set. `block_max` (optional) receives the
 /// max |element| of the shell block holding each sample.
 struct Loaded {
   std::vector<double> values;       // stored reference values
@@ -603,7 +603,7 @@ inline std::vector<double> compute_blocks(const Dataset& d, const std::vector<do
   return out;
 }
 
-/// Recompute a whole data set with the public gtoint API (values aligned with the stored values).
+/// Recompute a whole data set with the public bite API (values aligned with the stored values).
 inline std::vector<double> compute_dataset(const Dataset& d, const Loaded& l, std::vector<double>* block_max = nullptr) {
   if (d.storage == "blocks") return compute_blocks(d, l.shells, l.index, block_max);
   const Setup s = make_setup(d);
@@ -669,4 +669,4 @@ inline Verdict check_dataset(const fs::path& dir, const Dataset& d) {
   return compare_dataset(d, l, ours);
 }
 
-}  // namespace gtoint::testing::golden
+}  // namespace bite::testing::golden

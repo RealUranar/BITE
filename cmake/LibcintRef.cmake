@@ -1,4 +1,4 @@
-# libcint as a TEST-ONLY reference (never linked into the shipped gtoint library).
+# libcint as a TEST-ONLY reference (never linked into the shipped bite library).
 # Provides the static target `cint_ref`, built like NoSpherA2 does:
 #   PYPZPX=ON (p order y,z,x), WITH_RANGE_COULOMB=ON, no Fortran / cint2 interface / shared lib.
 # The 4 sources that need MSVC/clang-cl fixes are rewritten into OUR build tree; the libcint tree
@@ -10,7 +10,7 @@ if(LIBCINT_SOURCE_DIR AND EXISTS "${LIBCINT_SOURCE_DIR}/CMakeLists.txt")
   set(_lc_src "${LIBCINT_SOURCE_DIR}")
 else()
   # UNTESTED fallback: upstream libcint, same tag as the local fork's base version
-  message(STATUS "gtoint: LIBCINT_SOURCE_DIR='${LIBCINT_SOURCE_DIR}' not found; trying FetchContent (untested)")
+  message(STATUS "bite: LIBCINT_SOURCE_DIR='${LIBCINT_SOURCE_DIR}' not found; trying FetchContent (untested)")
   include(FetchContent)
   FetchContent_Declare(libcint_upstream
     GIT_REPOSITORY https://github.com/sunqm/libcint
@@ -26,7 +26,7 @@ else()
 endif()
 
 if(NOT _lc_src)
-  message(WARNING "gtoint: libcint sources unavailable -> no cint_ref target, ref tests are skipped")
+  message(WARNING "bite: libcint sources unavailable -> no cint_ref target, ref tests are skipped")
   return()
 endif()
 
@@ -94,17 +94,17 @@ target_include_directories(cint PUBLIC "$<BUILD_INTERFACE:${_lc_src}/include>")
 
 add_library(cint_ref INTERFACE)
 target_link_libraries(cint_ref INTERFACE cint)
-set(GTOINT_LIBCINT_GENERATED_INCLUDE "${CMAKE_BINARY_DIR}/_deps/libcint/include" CACHE INTERNAL "")
+set(BITE_LIBCINT_GENERATED_INCLUDE "${CMAKE_BINARY_DIR}/_deps/libcint/include" CACHE INTERNAL "")
 
 # ---- guard: libcint symbols must never end up in the shipped library ------------------------
-if(GTOINT_BUILD_TESTS)
+if(BITE_BUILD_TESTS)
   get_filename_component(_llvm_root "${CMAKE_CXX_COMPILER}/../.." ABSOLUTE)
-  find_program(GTOINT_LLVM_NM llvm-nm HINTS "${_llvm_root}/bin" "${CMAKE_SOURCE_DIR}/.mambaenv/llvm/Library/bin")
-  if(GTOINT_LLVM_NM)
+  find_program(BITE_LLVM_NM llvm-nm HINTS "${_llvm_root}/bin" "${CMAKE_SOURCE_DIR}/.mambaenv/llvm/Library/bin")
+  if(BITE_LLVM_NM)
     enable_testing()
     add_test(NAME ref.no_cint_symbols
       COMMAND ${CMAKE_COMMAND}
-        "-DNM=${GTOINT_LLVM_NM}" "-DLIB=$<TARGET_LINKER_FILE:gtoint>"  # static archive, or the import library of a shared build
+        "-DNM=${BITE_LLVM_NM}" "-DLIB=$<TARGET_LINKER_FILE:bite>"  # static archive, or the import library of a shared build
         -P "${CMAKE_CURRENT_LIST_DIR}/CheckNoCintSymbols.cmake")
     set_tests_properties(ref.no_cint_symbols PROPERTIES LABELS ref)
   else()

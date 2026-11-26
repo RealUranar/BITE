@@ -1,4 +1,4 @@
-// ECP integrals (gtoint/ecp.hpp): exact identities, an independent brute-force quadrature oracle, invariances,
+// ECP integrals (bite/ecp.hpp): exact identities, an independent brute-force quadrature oracle, invariances,
 // finite-difference gradients and thread-count reproducibility. No external ECP code is used (none available).
 //
 // Tolerances (relative to the largest |element| of the matrix / gradient):
@@ -21,17 +21,17 @@
 #include <vector>
 
 #include "common/geometry.hpp"
-#include "gtoint/basis_io.hpp"
-#include "gtoint/drivers.hpp"
-#include "gtoint/ecp.hpp"
-#include "gtoint/grid.hpp"
+#include "bite/basis_io.hpp"
+#include "bite/drivers.hpp"
+#include "bite/ecp.hpp"
+#include "bite/grid.hpp"
 #include "integrals/ecp_kernel.hpp"
 
-using namespace gtoint;
-using gtoint::testing::DVec;
-using gtoint::testing::kPi;
-using gtoint::testing::Mat3;
-using gtoint::testing::Vec3;
+using namespace bite;
+using bite::testing::DVec;
+using bite::testing::kPi;
+using bite::testing::Mat3;
+using bite::testing::Vec3;
 
 namespace {
 
@@ -496,7 +496,7 @@ struct Def2 {
   BasisSet basis;
   EcpSet ecps;
   Def2() {
-    const std::string root = GTOINT_SOURCE_DIR;
+    const std::string root = BITE_SOURCE_DIR;
     const BasisSet heavy = load_gaussian94(root + "/tests/unit/data/def2_svp_ecp_I_Rb.gbs");
     basis = load_gaussian94(root + "/data/basis/def2-svp.gbs");
     for (int z : heavy.elements()) {

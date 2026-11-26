@@ -1,17 +1,17 @@
 // Gaussian94 ECP reader (parse_gaussian94_ecp, make_ecp) and the basis reader on a combined basis + ECP file.
 #include "doctest.h"
-#include "gtoint/basis_io.hpp"
-#include "gtoint/ecp.hpp"
+#include "bite/basis_io.hpp"
+#include "bite/ecp.hpp"
 
 #include <filesystem>
 #include <stdexcept>
 #include <string>
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 
-std::filesystem::path data_file() { return std::filesystem::path(GTOINT_SOURCE_DIR) / "tests" / "unit" / "data" / "ecp_test.gbs"; }
+std::filesystem::path data_file() { return std::filesystem::path(BITE_SOURCE_DIR) / "tests" / "unit" / "data" / "ecp_test.gbs"; }
 
 std::string err_of(const std::string& text) {
   try {

@@ -53,7 +53,7 @@
 #include "md/hermite_box.hpp"
 #include "md/hermite_scaled_batch.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -67,25 +67,25 @@ inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 inline std::size_t r8(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}; }
 
 // ---- 4-wide tiles on top of math/simd.hpp ---------------------------------------------------------
-#if GTOINT_SIMD_WIDTH <= 4
+#if BITE_SIMD_WIDTH <= 4
 constexpr int kNV = 4 / simd::width;
 struct T4 {
   simd::vd v[kNV];
 };
-GTOINT_SIMD_INLINE T4 t4_load(const double* p) noexcept {
+BITE_SIMD_INLINE T4 t4_load(const double* p) noexcept {
   T4 r;
   for (int i = 0; i < kNV; ++i) r.v[i] = simd::load(p + i * simd::width);
   return r;
 }
-GTOINT_SIMD_INLINE void t4_store(double* p, const T4& x) noexcept {
+BITE_SIMD_INLINE void t4_store(double* p, const T4& x) noexcept {
   for (int i = 0; i < kNV; ++i) simd::store(p + i * simd::width, x.v[i]);
 }
-GTOINT_SIMD_INLINE T4 t4_zero() noexcept {
+BITE_SIMD_INLINE T4 t4_zero() noexcept {
   T4 r;
   for (int i = 0; i < kNV; ++i) r.v[i] = simd::set1(0.0);
   return r;
 }
-GTOINT_SIMD_INLINE void t4_fma(double a, const T4& b, T4& c) noexcept {
+BITE_SIMD_INLINE void t4_fma(double a, const T4& b, T4& c) noexcept {
   const simd::vd va = simd::set1(a);
   for (int i = 0; i < kNV; ++i) c.v[i] = simd::fmadd(va, b.v[i], c.v[i]);
 }
@@ -208,10 +208,10 @@ static_assert(sizeof(Seg) % sizeof(double) == 0 && alignof(Seg) <= 64);
 
 void check_pairs(const ShellPairData& ab, const ShellPairData& cd) {
   if (ab.one_centre || cd.one_centre)
-    throw std::invalid_argument("gtoint::kernel::coulomb_4c: expects two-centre pair data (make_shell_pair_data)");
-  if (ab.ang != cd.ang) throw std::invalid_argument("gtoint::kernel: pair data built for different Angular types");
+    throw std::invalid_argument("bite::kernel::coulomb_4c: expects two-centre pair data (make_shell_pair_data)");
+  if (ab.ang != cd.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
   if (ab.L + cd.L > kMaxLTotal)
-    throw std::invalid_argument("gtoint::kernel::coulomb_4c: la+lb+lc+ld exceeds the Boys function limit (40)");
+    throw std::invalid_argument("bite::kernel::coulomb_4c: la+lb+lc+ld exceeds the Boys function limit (40)");
 }
 
 // ---- primitive-quartet screening ----------------------------------------------------------------------
@@ -874,7 +874,7 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
 
 void check_l(const ShellView& s) {
   if (s.l < 0 || s.l > kMaxL)
-    throw std::invalid_argument("gtoint::kernel::coulomb_4c: shell angular momentum outside [0, 10]");
+    throw std::invalid_argument("bite::kernel::coulomb_4c: shell angular momentum outside [0, 10]");
 }
 
 }  // namespace
@@ -895,11 +895,11 @@ void coulomb_4c(const ShellView& a, const ShellView& b, const ShellView& c, cons
   check_l(c);
   check_l(d);
   if (a.l + b.l + c.l + d.l > kMaxLTotal)
-    throw std::invalid_argument("gtoint::kernel::coulomb_4c: la+lb+lc+ld exceeds the Boys function limit (40)");
+    throw std::invalid_argument("bite::kernel::coulomb_4c: la+lb+lc+ld exceeds the Boys function limit (40)");
   Workspace::Scope scope(ws);
   const ShellPairData ab = make_shell_pair_data(a, b, ang, ws);
   const ShellPairData cd = make_shell_pair_data(c, d, ang, ws);
   coulomb_4c_core(ab, cd, omega, kQuartetThreshold, ws, out);
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

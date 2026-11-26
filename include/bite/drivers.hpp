@@ -1,4 +1,4 @@
-// gtoint - whole-tensor drivers (OpenMP parallel).
+// bite - whole-tensor drivers (OpenMP parallel).
 //
 // Every driver computes a complete integral tensor over the basis function indices and writes it to
 // caller memory (`double* out`, row-major, last index fastest, operator components first), or
@@ -17,7 +17,7 @@
 //   coulomb_3c_pairs, overlap_3c_pairs   blocks [mu][nu][P] of a shell-pair list (see below)
 //
 // `out` must point to at least that many doubles; it is completely overwritten. Operator
-// definitions, component order and the omega convention are those of gtoint/engine.hpp.
+// definitions, component order and the omega convention are those of bite/engine.hpp.
 // The Coulomb / three-centre drivers are SCREENED by default (ExecOptions::screening, rigorous
 // Schwarz, threshold 1e-14: every element differs from the unscreened value by less than 1e-14);
 // Screening::off() gives the unscreened tensors.
@@ -44,7 +44,7 @@
 //     values are the same bits.
 //   * The vector-returning overloads value-initialise their result serially; for very large tensors
 //     prefer the pointer API with a buffer the caller allocated (and touched) once.
-//   * Without OpenMP (GTOINT_OPENMP=OFF) the drivers run serially and ignore nthreads.
+//   * Without OpenMP (BITE_OPENMP=OFF) the drivers run serially and ignore nthreads.
 //   * Bases combined in one call must have the same Angular, else std::invalid_argument is thrown.
 //   * Other exceptions: std::bad_alloc (the vector overloads; or workspace growth), and
 //     std::invalid_argument for bad arguments (null `out` with a non-empty tensor, multipole
@@ -57,9 +57,9 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// Integral screening of the Coulomb and three-centre drivers.
 ///
@@ -195,4 +195,4 @@ std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt = {});
 /// running (a buffer in use by a concurrent call is skipped and kept).
 void release_memory();
 
-}  // namespace gtoint
+}  // namespace bite

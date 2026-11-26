@@ -1,4 +1,4 @@
-// gtoint_stress: maximum angular momentum (class "lmax"): one l = 10 block of every class against the oracle.
+// bite_stress: maximum angular momentum (class "lmax"): one l = 10 block of every class against the oracle.
 //
 // Case k selects the class (k % 9): overlap, kinetic, nuclear, (10|10), (10 10|10), (10 10|10 0) with 1/r,
 // erf (omega 0.3) and erfc (omega -0.3), int abc (10,10,10). Single primitives, random exponents 0.3..3 and
@@ -7,7 +7,7 @@
 #include <cmath>
 #include <vector>
 
-#include "gtoint/engine.hpp"
+#include "bite/engine.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 #include "oracle/kernels.hpp"
@@ -18,8 +18,8 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
-namespace O = gtoint::oracle;
+namespace K = bite::kernel;
+namespace O = bite::oracle;
 
 Shell one(Rng& r, int l) {
   Shell s;

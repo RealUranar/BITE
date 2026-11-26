@@ -10,21 +10,21 @@
 #include <stdexcept>
 #include <vector>
 
-#include "gtoint/config.hpp"
+#include "bite/config.hpp"
 
-#if GTOINT_HAVE_MKL
+#if BITE_HAVE_MKL
 #include <mkl_cblas.h>
 #include <mkl_lapacke.h>
 #include <mkl_service.h>
 #endif
 
-namespace gtoint::la {
+namespace bite::la {
 namespace {
 
 using std::size_t;
 
 void require_size(int n) {
-  if (n < 0) throw std::invalid_argument("gtoint::la: negative matrix dimension");
+  if (n < 0) throw std::invalid_argument("bite::la: negative matrix dimension");
 }
 
 inline size_t at(int i, int j, int ld) { return static_cast<size_t>(i) * static_cast<size_t>(ld) + static_cast<size_t>(j); }
@@ -43,7 +43,7 @@ inline double dot(const double* x, const double* y, int n) {
   return (s0 + s1) + (s2 + s3);
 }
 
-#if GTOINT_HAVE_MKL
+#if BITE_HAVE_MKL
 /// MKL threads for the current thread during one call (thread-local setting, restored afterwards).
 struct MklThreads {
   int old = -1;
@@ -350,7 +350,7 @@ void trmm_right_upper(int m, int n, const double* U, double* B) {
 // dispatching front end
 // =================================================================================================
 
-bool have_mkl() noexcept { return GTOINT_HAVE_MKL != 0; }
+bool have_mkl() noexcept { return BITE_HAVE_MKL != 0; }
 
 void trsv_lower(int n, const double* L, bool trans, double* b) {
   require_size(n);
@@ -376,7 +376,7 @@ double norm1(int n, const double* A) {
   return m;
 }
 
-#if GTOINT_HAVE_MKL
+#if BITE_HAVE_MKL
 
 int cholesky(int n, double* A, int nthreads) {
   require_size(n);
@@ -386,7 +386,7 @@ int cholesky(int n, double* A, int nthreads) {
     if (!std::isfinite(A[at(i, i, n)])) return i + 1;
   MklThreads g(nthreads);
   const lapack_int info = LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', n, A, n);
-  if (info < 0) throw std::invalid_argument("gtoint::la::cholesky: invalid argument to dpotrf");
+  if (info < 0) throw std::invalid_argument("bite::la::cholesky: invalid argument to dpotrf");
   if (info > 0) return static_cast<int>(info);
   for (int i = 0; i < n; ++i) {
     if (!std::isfinite(A[at(i, i, n)])) return i + 1;
@@ -402,7 +402,7 @@ void cholesky_solve(int n, int nrhs, const double* L, double* B, int nthreads) {
   MklThreads g(nthreads);
   // row-major lower L == column-major upper U = L^T; B = column-major n x nrhs
   const lapack_int info = LAPACKE_dpotrs(LAPACK_COL_MAJOR, 'U', n, nrhs, L, n, B, n);
-  if (info != 0) throw std::invalid_argument("gtoint::la::cholesky_solve: dpotrs failed");
+  if (info != 0) throw std::invalid_argument("bite::la::cholesky_solve: dpotrs failed");
 }
 
 void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const double* A, int lda, const double* B,
@@ -441,7 +441,7 @@ int eigh(int n, double* A, double* w, int nthreads) {
   if (n == 0) return 0;
   MklThreads g(nthreads);
   const lapack_int info = LAPACKE_dsyevd(LAPACK_ROW_MAJOR, 'V', 'L', n, A, n, w);
-  if (info < 0) throw std::invalid_argument("gtoint::la::eigh: invalid argument to dsyevd");
+  if (info < 0) throw std::invalid_argument("bite::la::eigh: invalid argument to dsyevd");
   return static_cast<int>(info);
 }
 
@@ -470,4 +470,4 @@ double cholesky_condition(int n, const double* L, double anorm1, int) {
 
 #endif
 
-}  // namespace gtoint::la
+}  // namespace bite::la

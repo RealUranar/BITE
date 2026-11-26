@@ -1,4 +1,4 @@
-<title>gtoint Findings Report</title>
+<title>bite Findings Report</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Spectral:wght@500;600&display=swap">
 <style>
@@ -123,7 +123,7 @@ footer p { margin: 0; max-width: 44rem; }
 <div class="page">
   <header>
     <div class="eyebrow">Project report · Gaussian molecular integrals</div>
-    <h1>gtoint: findings and results</h1>
+    <h1>bite: findings and results</h1>
     <p class="dek">A new C++20 integral library, built with clang and CMake, checked and timed against libcint 6.1.3. This page records what was built, how it was verified, how fast it is, and what is still untested.</p>
     <dl class="facts">
       <div><dt>State</dt><dd>tag speed-4</dd></div>
@@ -136,12 +136,12 @@ footer p { margin: 0; max-width: 44rem; }
   <figure>
     <figcaption>
       <h2>Run time relative to libcint, one thread</h2>
-      <p>Each bar is gtoint time divided by libcint time (libcint with its optimiser) over the benchmark cases of that class. Left of the line at 1.0, gtoint is faster. Where a class has several cases the bar spans the range.</p>
+      <p>Each bar is bite time divided by libcint time (libcint with its optimiser) over the benchmark cases of that class. Left of the line at 1.0, bite is faster. Where a class has several cases the bar spans the range.</p>
     </figcaption>
     <div class="chart">
 {{CHART}}
     </div>
-    <div class="legend"><span><i class="f"></i>gtoint faster</span><span><i class="s"></i>gtoint slower</span><span>Source: bench/results/speed-4-*.json, idle machine</span></div>
+    <div class="legend"><span><i class="f"></i>bite faster</span><span><i class="s"></i>bite slower</span><span>Source: bench/results/speed-4-*.json, idle machine</span></div>
   </figure>
 
   <nav aria-label="Contents">

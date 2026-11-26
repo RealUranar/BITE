@@ -1,4 +1,4 @@
-// gtoint - batched point potentials (semi-numerical exchange, COSX / chain-of-spheres).
+// bite - batched point potentials (semi-numerical exchange, COSX / chain-of-spheres).
 //
 //   A[g][mu][nu] = (mu nu | 1/|r - r_g|) = int chi_mu(r) chi_nu(r) w(|r - r_g|) d^3r
 // for grid points r_g (bohr), POSITIVE sign (= -nuclear() for a unit charge at r_g). The operator w is that of
@@ -39,10 +39,10 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// out[g][mu][nu] = A[g][mu][nu] (npts * nbf^2 doubles, overwritten).
 void point_potential(const Basis& basis, std::size_t npts, const double* points, double* out,
@@ -59,4 +59,4 @@ std::vector<double> point_potential(const Basis& basis, std::span<const double> 
 std::vector<double> contract_point_potential(const Basis& basis, std::span<const double> points,
                                              std::span<const double> F, const ExecOptions& opt = {});
 
-}  // namespace gtoint
+}  // namespace bite

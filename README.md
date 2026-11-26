@@ -1,6 +1,6 @@
-# gtoint
+# BITE – Basis-function Integral Engine
 
-C++20 library for Gaussian molecular integrals (static library `gtoint`, CMake target `gtoint::gtoint`) with a
+C++20 library for Gaussian molecular integrals (static library `bite`, CMake target `bite::bite`) with a
 C ABI usable from C, Fortran, Python. Aimed at quantum-chemistry and quantum-crystallography codes
 (including codes that now call libcint: see the migration guide).
 
@@ -12,7 +12,7 @@ C ABI usable from C, Fortran, Python. Aimed at quantum-chemistry and quantum-cry
 - First derivatives of all classes with respect to centre coordinates, with density-contracted gradient helpers.
 - Density fitting and J/K drivers: density-contracted three-index drivers, `DensityFitter` (Coulomb or overlap
   metric, exact charge conservation), RI-J, integral-direct `build_jk`; packed and shell-pair-list three-centre outputs.
-- Shell-block `Engine` / `DerivEngine` for your own loops; C++ API (`gtoint/gtoint.hpp`) and C ABI (`gtoint/gtoint.h`).
+- Shell-block `Engine` / `DerivEngine` for your own loops; C++ API (`bite/bite.hpp`) and C ABI (`bite/bite.h`).
 
 **Requirements.** CMake >= 3.25, C++20 compiler. Tested toolchain: Windows 11, clang-cl 22 with the MSVC STL
 (Visual Studio 2022), MKL (static) and Intel OpenMP (`libiomp5md.dll`), x86-64 with AVX2/FMA (`x86-64-v3`).
@@ -20,24 +20,24 @@ C ABI usable from C, Fortran, Python. Aimed at quantum-chemistry and quantum-cry
 ## Quick start (Windows)
     cmake -P cmake/Bootstrap.cmake                                       # once: clang, MKL, Intel OpenMP, ninja in .mambaenv
     powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
-    cmake --install build\win-clang-release --prefix D:\gtoint
+    cmake --install build\win-clang-release --prefix D:\bite
 
 `tools\build.ps1` options: `-BuildDir`, `-Target`, `-Test -Label unit|properties|ref|golden|install -Filter <regex>`,
-`-Clean`, `-CMakeArgs '-DGTOINT_OPENMP=OFF'`; logs in `<builddir>\logs\`. Options (`cmake/Options.cmake`):
-`GTOINT_OPENMP` (OFF|LLVM|IOMP), `GTOINT_BLAS` (NONE|MKL|ACCELERATE|OPENBLAS), `GTOINT_ARCH`
-(portable|x86-64-v3|native), `GTOINT_BUILD_SHARED` (default OFF, see the guide), `GTOINT_BUILD_TESTS`, `GTOINT_BUILD_BENCH`, `GTOINT_WITH_LIBCINT_REF` (libcint is used for tests and
+`-Clean`, `-CMakeArgs '-DBITE_OPENMP=OFF'`; logs in `<builddir>\logs\`. Options (`cmake/Options.cmake`):
+`BITE_OPENMP` (OFF|LLVM|IOMP), `BITE_BLAS` (NONE|MKL|ACCELERATE|OPENBLAS), `BITE_ARCH`
+(portable|x86-64-v3|native), `BITE_BUILD_SHARED` (default OFF, see the guide), `BITE_BUILD_TESTS`, `BITE_BUILD_BENCH`, `BITE_WITH_LIBCINT_REF` (libcint is used for tests and
 benchmarks only). Consume it:
 
-    find_package(gtoint CONFIG REQUIRED)                  # cmake -DCMAKE_PREFIX_PATH=D:\gtoint
-    target_link_libraries(app PRIVATE gtoint::gtoint)     # copy ${gtoint_OPENMP_RUNTIME} next to app.exe on Windows
+    find_package(bite CONFIG REQUIRED)                  # cmake -DCMAKE_PREFIX_PATH=D:\bite
+    target_link_libraries(app PRIVATE bite::bite)     # copy ${bite_OPENMP_RUNTIME} next to app.exe on Windows
 
 ## C++ (water / def2-SVP, spherical; geometry in bohr)
 ```cpp
 #include <cstdio>
 #include <vector>
-#include <gtoint/gtoint.hpp>
+#include <bite/bite.hpp>
 int main() {
-  using namespace gtoint;
+  using namespace bite;
   const double f = bohr_per_angstrom;
   const std::vector<Atom> water = {{8, {0, 0, 0.1173 * f}}, {1, {0, 0.7572 * f, -0.4692 * f}}, {1, {0, -0.7572 * f, -0.4692 * f}}};
   const Basis basis = make_basis(water, load_gaussian94("data/basis/def2-svp.gbs"), Angular::Spherical);
@@ -56,26 +56,26 @@ int main() {
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <gtoint/gtoint.h>
+#include <bite/bite.h>
 int main(void) {
   const int Z[3] = {8, 1, 1};
   const double f = 1.8897261246257702, xyz[9] = {0, 0, 0.1173 * f, 0, 0.7572 * f, -0.4692 * f, 0, -0.7572 * f, -0.4692 * f};
-  gtoint_basis* basis = NULL;
+  bite_basis* basis = NULL;
   int64_t n = 0;
-  if (gtoint_basis_from_gaussian94(&basis, "data/basis/def2-svp.gbs", 3, Z, xyz, /*spherical=*/1, GTOINT_NORM_UNIT) ||
-      gtoint_basis_nbf(basis, &n)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
+  if (bite_basis_from_gaussian94(&basis, "data/basis/def2-svp.gbs", 3, Z, xyz, /*spherical=*/1, BITE_NORM_UNIT) ||
+      bite_basis_nbf(basis, &n)) { fprintf(stderr, "bite: %s\n", bite_last_error()); return 1; }
   double* S = malloc((size_t)(n * n) * sizeof *S);
-  if (gtoint_overlap(basis, S, n * n, /*opts=*/NULL)) { fprintf(stderr, "gtoint: %s\n", gtoint_last_error()); return 1; }
+  if (bite_overlap(basis, S, n * n, /*opts=*/NULL)) { fprintf(stderr, "bite: %s\n", bite_last_error()); return 1; }
   double tr = 0;
   for (int64_t i = 0; i < n; ++i) tr += S[i * n + i];
   printf("nbf=%lld  Tr S=%.6f\n", (long long)n, tr);  /* nbf=24  Tr S=24.000000 */
-  free(S); gtoint_basis_destroy(basis);
+  free(S); bite_basis_destroy(basis);
 }
 ```
 
 ## Performance
-Against libcint 6.1.3 (CINTOpt, spherical) on an i9-13900, clang-cl 22, AVX2; ratio = gtoint time / libcint time
-(below 1 = gtoint faster), from `bench/results/speed-4-*.json`:
+Against libcint 6.1.3 (CINTOpt, spherical) on an i9-13900, clang-cl 22, AVX2; ratio = bite time / libcint time
+(below 1 = bite faster), from `bench/results/speed-4-*.json`:
 
 | single thread | ratio | 8 threads (drivers) | ratio |
 |---|---:|---|---:|
@@ -96,7 +96,7 @@ single-use first-derivative (ff|g) K=1 (1.97). Details, history and caveats: [do
 - Examples (`examples/`): `cpp_overlap`, `c_api`, `df_fit` (density fitting + RI-J), `gradient` (finite-difference check), `c_df`
   (C ABI) are built and run against the installed tree by the ctest entry `install.consumer`;
   `fortran_overlap` (not compiled here) and `python_ctypes` (run by the ctest entry `examples.python_ctypes` in a
-  `-DGTOINT_BUILD_SHARED=ON` build).
+  `-DBITE_BUILD_SHARED=ON` build).
 - Accuracy notes vs libcint: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md); timings: [docs/benchmarks.md](docs/benchmarks.md);
   design literature: [docs/literature.md](docs/literature.md).
 - Before the first use: [docs/pitfalls.md](docs/pitfalls.md) (normalisation, ordering, signs, screening and other
@@ -107,7 +107,7 @@ single-use first-derivative (ff|g) K=1 (1.97). Details, history and caveats: [do
 - Developed and tested on Windows 11 only (see the platform table below for anything else); Linux/macOS presets are untested placeholders.
 - Maximum angular momentum 10 (derivatives 9); first derivatives only; no relativistic, spinor, spin-orbit or magnetic-field
   integrals, no F12/Yukawa kernels, no ECPs, no grid integrals, no complex-valued integrals.
-- Static by default; `-DGTOINT_BUILD_SHARED=ON` builds a shared library (C ABI and C++ API exported; guide section 1.1).
+- Static by default; `-DBITE_BUILD_SHARED=ON` builds a shared library (C ABI and C++ API exported; guide section 1.1).
 - Bundled basis sets (`data/basis`, from the Basis Set Exchange) are not installed with the library.
 
 ## Licence
@@ -121,9 +121,9 @@ actually run; "untested" means no machine was available, not that it is known to
 |---|---|
 | Windows x64, clang-cl, `win-clang-release` (IOMP + MKL, AVX2) | built, full suite (unit, properties, golden, ref vs libcint, install consumers, stress) |
 | Windows x64, `win-clang-debug` | built, full suite |
-| Windows x64, `GTOINT_OPENMP=OFF`, `GTOINT_BLAS=NONE`, both, `GTOINT_OPENMP=LLVM` (libomp), `GTOINT_ARCH=portable` / `native`, SIMD width 1 / 2 | built, full suite |
-| Windows x64, `GTOINT_WITH_LIBCINT_REF=OFF` (golden + unit + properties) | built, tested |
-| Windows x64, `GTOINT_BUILD_TESTS=OFF` (library + install + all `examples/` consumers) | built, install and examples run |
+| Windows x64, `BITE_OPENMP=OFF`, `BITE_BLAS=NONE`, both, `BITE_OPENMP=LLVM` (libomp), `BITE_ARCH=portable` / `native`, SIMD width 1 / 2 | built, full suite |
+| Windows x64, `BITE_WITH_LIBCINT_REF=OFF` (golden + unit + properties) | built, tested |
+| Windows x64, `BITE_BUILD_TESTS=OFF` (library + install + all `examples/` consumers) | built, install and examples run |
 | Windows x64, AddressSanitizer (`win-clang-asan`) | built; unit, properties, golden, ref run (`install.consumer` is not meaningful there) |
 | Windows x64, UndefinedBehaviorSanitizer (clang-cl, standalone runtime) | built; unit, properties, golden run, no reports |
 | Linux x86-64, g++ 11.4, `-O2`, portable (SSE2, width 2), `-march=native` (AVX2, width 4), widths 1 and 2, `-fopenmp`; no BLAS | built by a direct `g++` command line (WSL Ubuntu 22.04); unit, properties, golden run |
@@ -132,4 +132,4 @@ actually run; "untested" means no machine was available, not that it is known to
 | Linux, libcint reference tests | untested (not built outside Windows) |
 | macOS (AppleClang, `macos-clang-release`, Accelerate / optional libomp) | untested |
 | ARM64 (Windows `aarch64-pc-windows-msvc`, also the NEON width-2 path) | every library source compiles with `clang-cl --target=aarch64-pc-windows-msvc -fsyntax-only`; nothing linked or run |
-| `GTOINT_BLAS=OPENBLAS`, `GTOINT_BLAS=ACCELERATE` | untested; the library is linked, but the linear algebra (`src/drivers/linalg.cpp`) calls only MKL or the built-in routines |
+| `BITE_BLAS=OPENBLAS`, `BITE_BLAS=ACCELERATE` | untested; the library is linked, but the linear algebra (`src/drivers/linalg.cpp`) calls only MKL or the built-in routines |

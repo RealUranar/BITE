@@ -1,4 +1,4 @@
-// gtoint - basis-function values and derivatives on grid points (for numerical integration, DFT).
+// bite - basis-function values and derivatives on grid points (for numerical integration, DFT).
 //
 //   ao_values(basis, npts, points, deriv, out)            all basis functions
 //   ao_values(basis, shells, npts, points, deriv, out)    only the listed shells, compact columns
@@ -13,7 +13,7 @@
 // centre derivative is the negative. The Laplacian is dxx + dyy + dzz.
 //
 // Basis functions, their order and normalisation are exactly those of the integral drivers
-// (gtoint/basis.hpp): chi_mu(r) such that overlap(basis)[mu][nu] = int chi_mu chi_nu d^3r.
+// (bite/basis.hpp): chi_mu(r) such that overlap(basis)[mu][nu] = int chi_mu chi_nu d^3r.
 // With a shell list, column = running sum of nfunc over the list in list order (ao_nbf(basis, shells)
 // columns); inside a shell the order is the usual one (contraction slow, angular component fast).
 //
@@ -26,9 +26,9 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// Number of components written for derivative order deriv (0, 1, 2): 1, 4, 10.
 constexpr int ao_ncomp(int deriv) { return deriv == 0 ? 1 : deriv == 1 ? 4 : 10; }
@@ -52,4 +52,4 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
 /// derivatives are needed. A shell that is below threshold everywhere gets radius 0.
 std::vector<double> ao_shell_radii(const Basis& basis, double threshold);
 
-}  // namespace gtoint
+}  // namespace bite

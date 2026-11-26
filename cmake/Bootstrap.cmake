@@ -45,7 +45,7 @@ if(NOT EXISTS "${MM_EXE}")
 endif()
 
 # Install (idempotent: micromamba re-solves and is a no-op when satisfied).
-function(gtoint_mamba_env PREFIX FILE)
+function(bite_mamba_env PREFIX FILE)
   message(STATUS "Populating ${PREFIX} from ${FILE}")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "MAMBA_ROOT_PREFIX=${MM_ROOT}"
@@ -54,10 +54,10 @@ function(gtoint_mamba_env PREFIX FILE)
 endfunction()
 
 if(NOT EXISTS "${MM_DIR}/env/conda-meta/history")
-  gtoint_mamba_env("${MM_DIR}/env" environment.yaml)
+  bite_mamba_env("${MM_DIR}/env" environment.yaml)
 endif()
 if(CMAKE_HOST_WIN32 AND NOT EXISTS "${MM_DIR}/llvm/conda-meta/history")
-  gtoint_mamba_env("${MM_DIR}/llvm" environment-llvm-win.yaml)
+  bite_mamba_env("${MM_DIR}/llvm" environment-llvm-win.yaml)
 elseif(NOT CMAKE_HOST_WIN32 AND NOT EXISTS "${MM_DIR}/llvm/conda-meta/history")
   message(STATUS "Non-Windows: install clang yourself or adapt environment-llvm-win.yaml (placeholder)")
 endif()

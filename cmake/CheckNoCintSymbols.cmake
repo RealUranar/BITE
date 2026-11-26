@@ -1,4 +1,4 @@
-# Usage: cmake -DNM=<llvm-nm> -DLIB=<libgtoint.lib> -P CheckNoCintSymbols.cmake
+# Usage: cmake -DNM=<llvm-nm> -DLIB=<libbite.lib> -P CheckNoCintSymbols.cmake
 # Fails if the library defines any libcint symbol (CINT* or int<N>c<M>e... entry points).
 if(NOT EXISTS "${LIB}")
   message(FATAL_ERROR "library not found: ${LIB}")

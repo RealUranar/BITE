@@ -1,18 +1,18 @@
 // suite "scf" (included by bench/main.cpp inside its anonymous namespace; runs only when named):
 // the SCF / DFT building blocks that had no benchmark.
-//   part 1 (single thread, pinned): ao_values (gtoint/grid.hpp) against a verbatim copy of the scalar
+//   part 1 (single thread, pinned): ao_values (bite/grid.hpp) against a verbatim copy of the scalar
 //          implementation it replaced (ao_ref_eval below), same inputs, timed interleaved in this one binary
 //          (same-sitting A/B); every block is checked: |new - ref| <= 1e-13 max|ref| per component.
 //   part 2 (pin released, 1 and 8 threads): contract_point_potential, DensityFitter::b_tensor_packed,
 //          coulomb_4c_gradient, build_jk with nonsymmetric_k, pnucp, each against a reference route.
-// JSON: "gtoint" fields = the case, "libcint" fields = the alternative named after "vs" (ratio case / alt).
+// JSON: "bite" fields = the case, "libcint" fields = the alternative named after "vs" (ratio case / alt).
 
 // ---- reference: the scalar ao_values of src/core/ao_grid.cpp as of 3cfeb0f, unchanged ---------------------
 constexpr int kAoRefMaxCart = ncart(max_angular_momentum);
 
 void ao_ref_eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
                  const double* pts, int deriv, double* out) {
-  if (deriv < 0 || deriv > 2) throw std::invalid_argument("gtoint::ao_values: deriv must be 0, 1 or 2");
+  if (deriv < 0 || deriv > 2) throw std::invalid_argument("bite::ao_values: deriv must be 0, 1 or 2");
   const int nc = ao_ncomp(deriv);
   const bool sph = basis.angular() == Angular::Spherical;
   const std::size_t plane = npts * nbf_out;
@@ -403,7 +403,7 @@ void suite_scf_threaded(Ctx& c) {
                           coulomb_4c_deriv(o, T.data(), opt_nt(nt));
                           // all four slots contribute equally for Da = Db = D symmetric: 4 x the d/dA_mu slot
                           std::vector<double> part(3 * nb, 0.0);
-#if GTOINT_HAVE_OPENMP
+#if BITE_HAVE_OPENMP
 #pragma omp parallel for schedule(dynamic) num_threads(nt)
 #endif
                           for (long xm = 0; xm < static_cast<long>(3 * nb); ++xm) {

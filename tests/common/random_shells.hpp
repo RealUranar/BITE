@@ -8,9 +8,9 @@
 #include <random>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
-namespace gtoint::testing {
+namespace bite::testing {
 
 struct ShellSpec {
   int l;
@@ -49,4 +49,4 @@ inline Basis random_basis(std::mt19937_64& rng, const std::vector<ShellSpec>& sp
   return Basis(std::move(shells), angular, norm);
 }
 
-}  // namespace gtoint::testing
+}  // namespace bite::testing

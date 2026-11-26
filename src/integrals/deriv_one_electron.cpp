@@ -7,7 +7,7 @@
 #include "integrals/deriv_detail.hpp"
 #include "integrals/overlap_pair.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -50,7 +50,7 @@ void two_index(const ShellView& a, const ShellView& b, int ncomp, bool invariant
 // d/dB = -d/dA (translational invariance)
 void overlap_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out) {
   if (a.l > deriv_max_l || b.l > deriv_max_l || a.l < 0 || b.l < 0)
-    throw std::invalid_argument("gtoint::kernel::overlap_deriv: shell l outside [0, deriv_max_l]");
+    throw std::invalid_argument("bite::kernel::overlap_deriv: shell l outside [0, deriv_max_l]");
   one_body_gh(3, a, b, nullptr, 0, ang, ws, out);
   const std::size_t n = 3 * static_cast<std::size_t>(block_dim(a, ang)) * static_cast<std::size_t>(block_dim(b, ang));
   for (std::size_t e = 0; e < n; ++e) out[n + e] = -out[e];
@@ -105,7 +105,7 @@ void nuclear_deriv_all(const ShellView& a, const ShellView& b, std::span<const P
 
 void multipole_deriv(const ShellView& a, const ShellView& b, const double origin[3], int order, Angular ang,
                      Workspace& ws, double* out) {
-  if (order < 0 || order > 4) throw std::invalid_argument("gtoint::kernel::multipole_deriv: order must be in [0, 4]");
+  if (order < 0 || order > 4) throw std::invalid_argument("bite::kernel::multipole_deriv: order must be in [0, 4]");
   two_index(a, b, multipole_ncomp(order), false, ang, ws, out, [&](const ShellView& x, const ShellView& y, double* o) {
     multipole(x, y, origin, order, Angular::Cartesian, ws, o);
   });
@@ -119,4 +119,4 @@ void deriv_ref::coulomb_2c_deriv(const ShellView& a, const ShellView& b, double 
   });
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

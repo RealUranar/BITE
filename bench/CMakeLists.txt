@@ -1,27 +1,27 @@
-# gtoint_bench: gtoint kernels vs libcint (needs the libcint reference target).
+# bite_bench: bite kernels vs libcint (needs the libcint reference target).
 if(NOT TARGET cint_ref)
-  message(STATUS "gtoint_bench: cint_ref not available (GTOINT_WITH_LIBCINT_REF=OFF?) - bench skipped")
+  message(STATUS "bite_bench: cint_ref not available (BITE_WITH_LIBCINT_REF=OFF?) - bench skipped")
   return()
 endif()
 
-add_executable(gtoint_bench
+add_executable(bite_bench
   main.cpp
   harness.hpp
   "${CMAKE_SOURCE_DIR}/reference/libcint_adapter.cpp")
-target_link_libraries(gtoint_bench PRIVATE gtoint::gtoint cint_ref)
-target_include_directories(gtoint_bench PRIVATE
+target_link_libraries(bite_bench PRIVATE bite::bite cint_ref)
+target_include_directories(bite_bench PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_SOURCE_DIR}/src"
   "${CMAKE_SOURCE_DIR}/tests"
   "${CMAKE_SOURCE_DIR}/reference")
-target_compile_definitions(gtoint_bench PRIVATE
-  GTOINT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-  GTOINT_BENCH_ARCH="${GTOINT_ARCH}"
-  GTOINT_BENCH_BUILD_TYPE="$<CONFIG>")
-gtoint_apply_options(gtoint_bench)
+target_compile_definitions(bite_bench PRIVATE
+  BITE_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+  BITE_BENCH_ARCH="${BITE_ARCH}"
+  BITE_BENCH_BUILD_TYPE="$<CONFIG>")
+bite_apply_options(bite_bench)
 
-if(WIN32 AND GTOINT_OPENMP STREQUAL "IOMP")
-  add_custom_command(TARGET gtoint_bench POST_BUILD
+if(WIN32 AND BITE_OPENMP STREQUAL "IOMP")
+  add_custom_command(TARGET bite_bench POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      "${GTOINT_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:gtoint_bench>")
+      "${BITE_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:bite_bench>")
 endif()

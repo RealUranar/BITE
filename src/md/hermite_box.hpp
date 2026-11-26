@@ -19,7 +19,7 @@
 
 #include "md/hermite.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 
 /// Offset of the (t,u) run in box(L) (0 <= t, u; t + u <= L).
 constexpr int box_off(int L, int t, int u) noexcept {
@@ -54,4 +54,4 @@ void hermite_seeds_scaled(int L, double alpha, double R2, double omega, double s
 void hermite_seeds_scaled_erfc_batch(int L, std::size_t n, const double* alpha, const double* R2, double omega,
                                      const double* scale, double* g, std::size_t ldg) noexcept;
 
-}  // namespace gtoint::md
+}  // namespace bite::md

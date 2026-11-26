@@ -1,10 +1,10 @@
-// gtoint_stress - differential stress tool for gtoint (see docs/verification.md).
+// bite_stress - differential stress tool for bite (see docs/verification.md).
 //
-//   gtoint_stress [--class NAME|all|list] [--seed S] [--count N] [--first K] [--case K] [--maxl L]
+//   bite_stress [--class NAME|all|list] [--seed S] [--count N] [--first K] [--case K] [--maxl L]
 //                 [--tol T] [--max-print N] [--verbose] [--smoke]
 //
 // Every case k of a class is generated from (seed, class, k) alone, so the line
-//   gtoint_stress --class C --seed S --case K --maxl L
+//   bite_stress --class C --seed S --case K --maxl L
 // printed with every failure reproduces it exactly. Exit code: 0 = no failure, 1 = failures, 2 = usage.
 #include <chrono>
 #include <cstdio>
@@ -28,7 +28,7 @@ namespace {
 
 void usage() {
   std::printf(
-      "usage: gtoint_stress [--class NAME|all|list] [--seed S] [--count N] [--first K] [--case K] [--maxl L]\n"
+      "usage: bite_stress [--class NAME|all|list] [--seed S] [--count N] [--first K] [--case K] [--maxl L]\n"
       "                     [--tol T] [--max-print N] [--verbose] [--smoke] [--dump FILE (with --case)] [--omega W (class erfc)]\n");
 }
 

@@ -2,7 +2,7 @@
 
 #include <vector>
 
-namespace gtoint::math {
+namespace bite::math {
 namespace {
 
 constexpr double kDense[] = {
@@ -116,4 +116,4 @@ void cart2sph_block(int la, int lb, const double* in, double* out, double* scrat
   cart2sph_transform_last(lb, static_cast<std::size_t>(nsph(la)), scratch, out);
 }
 
-}  // namespace gtoint::math
+}  // namespace bite::math

@@ -1,6 +1,6 @@
 #include "doctest.h"
-#include "gtoint/basis.hpp"
-#include "gtoint/gtoint.hpp"
+#include "bite/basis.hpp"
+#include "bite/bite.hpp"
 #include "core/indexing.hpp"
 
 #include <cmath>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 

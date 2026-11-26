@@ -1,6 +1,6 @@
-"""High-precision (Decimal, 50 digits) McMurchie-Davidson reference for gtoint_stress case dumps.
+"""High-precision (Decimal, 50 digits) McMurchie-Davidson reference for bite_stress case dumps.
 
-usage:  gtoint_stress --class C --seed S --case K --maxl L --dump case.txt
+usage:  bite_stress --class C --seed S --case K --maxl L --dump case.txt
         py -3.11 hp_ref.py case.txt
 
 Recomputes the CARTESIAN contracted block of the dumped case with the dumped (internal) coefficients and

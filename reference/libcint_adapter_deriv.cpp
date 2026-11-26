@@ -5,7 +5,7 @@
 
 #include "ref/libcint_api.hpp"
 
-namespace gtoint::ref {
+namespace bite::ref {
 
 namespace {
 
@@ -32,7 +32,7 @@ std::size_t nfunc(const CintEnv& env, ShellRef s) {
   return static_cast<std::size_t>(env.basis(s.first).shell(s.second).nfunc);
 }
 
-// libcint ip block -> gtoint layout [3][d0]...[d_{n-1}], converted to d/d(centre of the first shell) (sign).
+// libcint ip block -> bite layout [3][d0]...[d_{n-1}], converted to d/d(centre of the first shell) (sign).
 Vec raw(CintEnv& env, Ip op, const ShellRef* sh, std::size_t n) {
   int shls[4] = {0, 0, 0, 0};
   std::size_t dim[4] = {1, 1, 1, 1}, total = 1;
@@ -290,4 +290,4 @@ Vec coulomb_4c_deriv(const Basis& orb, double omega) {
   return assemble3(e, {0, 0, 0, 0}, [&](const ShellRef* s) { return raw_omega(e, Ip::C4ip1, s, 4, omega); });
 }
 
-}  // namespace gtoint::ref
+}  // namespace bite::ref

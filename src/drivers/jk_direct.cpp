@@ -1,4 +1,4 @@
-// Integral-direct J / K builds (gtoint/fock.hpp).
+// Integral-direct J / K builds (bite/fock.hpp).
 //
 // Unique shell quartets (P|Q), P = (I,J) >= Q = (K,L) over the shell pairs that survive screening, are
 // enumerated in the linear order p(p+1)/2 + q and cut into fixed chunks of about equal estimated cost
@@ -25,10 +25,10 @@
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
-#include "gtoint/fock.hpp"
+#include "bite/fock.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint {
+namespace bite {
 namespace {
 
 using namespace drv::ctr;
@@ -293,7 +293,7 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
 JKResult build_jk(const Basis& orb, std::span<const double> D, bool want_j, bool want_k, const ExecOptions& opt) {
   const size_t n2 = orb.nbf() * orb.nbf();
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
-    throw std::invalid_argument("gtoint::build_jk: D.size() is not a multiple of nbf^2");
+    throw std::invalid_argument("bite::build_jk: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
   JKResult r;
   if (want_j) r.J.assign(nd * n2, 0.0);
@@ -302,4 +302,4 @@ JKResult build_jk(const Basis& orb, std::span<const double> D, bool want_j, bool
   return r;
 }
 
-}  // namespace gtoint
+}  // namespace bite

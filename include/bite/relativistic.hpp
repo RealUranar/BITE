@@ -1,4 +1,4 @@
-// gtoint - integrals for relativistic (spin-free X2C-1e) Hamiltonians.
+// bite - integrals for relativistic (spin-free X2C-1e) Hamiltonians.
 //
 //   W[mu][nu] = sum_{x,y,z} < d chi_mu/dx | V | d chi_nu/dx >,   V(r) = - sum_C q_C / |r - R_C|
 //
@@ -27,13 +27,13 @@
 #include <span>
 #include <vector>
 
-#include "gtoint/basis.hpp"
-#include "gtoint/drivers.hpp"
+#include "bite/basis.hpp"
+#include "bite/drivers.hpp"
 
-namespace gtoint {
+namespace bite {
 
 /// W[mu][nu] = sum_x <d_x mu| V_nuc |d_x nu>, nbf^2 doubles, exactly symmetric (see above).
 void pnucp(const Basis& basis, std::span<const PointCharge> charges, double* out, const ExecOptions& opt = {});
 std::vector<double> pnucp(const Basis& basis, std::span<const PointCharge> charges, const ExecOptions& opt = {});
 
-}  // namespace gtoint
+}  // namespace bite

@@ -1,9 +1,9 @@
-// gtoint_stress: one-electron classes (overlap, kinetic, nuclear attraction, multipoles).
+// bite_stress: one-electron classes (overlap, kinetic, nuclear attraction, multipoles).
 #include <array>
 #include <span>
 #include <vector>
 
-#include "gtoint/engine.hpp"
+#include "bite/engine.hpp"
 #include "integrals/kernels.hpp"
 #include "oracle/kernels.hpp"
 #include "stress_common.hpp"
@@ -13,8 +13,8 @@
 namespace stress {
 namespace {
 
-namespace K = gtoint::kernel;
-namespace O = gtoint::oracle;
+namespace K = bite::kernel;
+namespace O = bite::oracle;
 
 /// Two random shells (a, b) in a random centre pattern; desc filled.
 struct Pair2 {

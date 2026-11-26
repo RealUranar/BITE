@@ -1,4 +1,4 @@
-// gtoint_stress - differential stress tool: shared infrastructure (random nasty shells, error metric,
+// bite_stress - differential stress tool: shared infrastructure (random nasty shells, error metric,
 // statistics, failure reporting). Not part of the library; see docs/verification.md.
 #pragma once
 
@@ -17,11 +17,11 @@
 #include <string>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 
 namespace stress {
 
-using namespace gtoint;
+using namespace bite;
 
 // ---------------------------------------------------------------------------------------------
 // options
@@ -314,7 +314,7 @@ struct Ctx {
 
   std::string recipe() const {
     std::ostringstream os;
-    os << "gtoint_stress --class " << cls << " --seed " << opt->seed << " --case " << k << " --maxl " << opt->maxl;
+    os << "bite_stress --class " << cls << " --seed " << opt->seed << " --case " << k << " --maxl " << opt->maxl;
     return os.str();
   }
   void fail_msg(const std::string& route, const std::string& msg) {

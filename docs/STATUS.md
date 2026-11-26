@@ -1,4 +1,4 @@
-# gtoint — coordinator status
+# bite — coordinator status
 
 Resume file for the coordinating session. Plan: `C:\Users\Daniel\.claude\plans\i-want-you-to-smooth-dolphin.md`.
 Rules: coordinator only briefs/checks/commits; subagents implement (haiku = mechanical, sonnet =
@@ -6,7 +6,7 @@ build/IO/tests/drivers, opus = numerics). Budget: stop launching above 65% of ei
 Build/test: `tools\build.ps1 -Preset win-clang-release [-BuildDir ..] -Test [-Filter ..] [-CMakeArgs ..]`
 (each agent uses its own `-BuildDir build\t-<name>`; ctest entries are `<kind>.<test file stem>`).
 Benchmark: `tools\run_bench.ps1 [-BuildDir ..] -Label <name> [-Suite ..] [-Pin <cpu>]` (ratio =
-gtoint/libcint, compares against `bench/results/baseline-prototype.json`); table in `docs/benchmarks.md`.
+bite/libcint, compares against `bench/results/baseline-prototype.json`); table in `docs/benchmarks.md`.
 
 ## Done (all committed on `main`, tag `prototype-v0`; full suite green: unit, ref, properties, golden, install)
 - Step 0: NoSpherA2 builds (`D:\NoSpherA2_work\build_win.cmd configure|build`); 32 libcint tests pass.
@@ -14,7 +14,7 @@ gtoint/libcint, compares against `bench/results/baseline-prototype.json`); table
 - `docs/literature.md`; `docs/libcint_accuracy_notes.md` (independent libcint accuracy check).
 - Core: `basis.hpp`, `basis_io.hpp`, `data/basis/*.gbs`, Boys, cart→sph, MD primitives.
 - Kernels (generic MD prototype): S, T, V, multipoles ≤ 4, (a|b), (ab|c), ∫abc, (ab|cd), erf/erfc.
-- Public API: `engine.hpp`, `drivers.hpp` (OpenMP), C ABI `gtoint.h`, install + `find_package`,
+- Public API: `engine.hpp`, `drivers.hpp` (OpenMP), C ABI `bite.h`, install + `find_package`,
   examples (C and C++), `install.consumer` test.
 - Tests: libcint reference tests, property tests, golden data (38 sets; run without libcint).
 - Benchmark harness + baseline: prototype is 4–6× slower than libcint (single thread), 47× for
@@ -33,7 +33,7 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 - Screened multithreaded drivers (`src/drivers/screening.*`, `parallel.hpp`): rigorous Schwarz,
   default threshold 1e-14, `Screening::off()` exact, optional Estimate mode; packed and pair-list
   3c outputs; bit-identical for any thread count. `mt` benchmark suite.
-- First derivatives, all classes (`include/gtoint/derivatives.hpp`): DerivEngine, ip1-style
+- First derivatives, all classes (`include/bite/derivatives.hpp`): DerivEngine, ip1-style
   drivers, per-atom gradient helpers, C ABI; then sped up (aux-centre derivative as Hermite
   shift, translational invariance, contracted RI-J gradient). `deriv` benchmark suite.
 - Density-contracted drivers (`density_fitting.hpp`, `fock.hpp`): `contract_3c_density`,
@@ -46,19 +46,19 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 ## Second test/fix round, part 1 (commits 5a86244 docs, 53267a2 fixes; 53/53 tests)
 - Docs: `README.md`, `docs/guide.md`, `docs/conventions.md`, `docs/migrating_from_libcint.md`,
   examples `df_fit`, `gradient`, `c_df` (in the install test), Fortran/ctypes sketches.
-- Stress tool `tests/stress` (`gtoint_stress`, oracle = `prototype-v0` kernels, `stress.smoke`),
+- Stress tool `tests/stress` (`bite_stress`, oracle = `prototype-v0` kernels, `stress.smoke`),
   `docs/verification.md`; 5 defects fixed (coincident-centre parity, deriv plan cache OOB at
   l=10, three size overflows).
 - Configuration matrix (debug, ASan, UBSan, OpenMP off/LLVM, BLAS none, arch, SIMD width 1/2,
   no libcint, tests off), GCC 11 fixes (WSL: unit/properties/golden 30/30 with plain g++),
   ARM64 syntax check, Linux/macOS presets (untested), `src/core/portability.hpp`.
 
-## Second test/fix round, part 2 (commit e5a71f2; default 55/55, `-DGTOINT_OPENMP=OFF` 55/55,
-## `-DGTOINT_BUILD_SHARED=ON` 56/56, all run by the coordinator)
-- C ABI clean-up: single `gtoint_last_error`, one driver form with trailing nullable
-  `const gtoint_exec_options*`, checked lengths + size queries (`out=NULL,nout=0`), int64 sizes,
+## Second test/fix round, part 2 (commit e5a71f2; default 55/55, `-DBITE_OPENMP=OFF` 55/55,
+## `-DBITE_BUILD_SHARED=ON` 56/56, all run by the coordinator)
+- C ABI clean-up: single `bite_last_error`, one driver form with trailing nullable
+  `const bite_exec_options*`, checked lengths + size queries (`out=NULL,nout=0`), int64 sizes,
   `fit_info.note`; `_ex` variants removed; `src/capi/capi_common.hpp`.
-- `GTOINT_BUILD_SHARED` (C and C++ exported), `examples.python_ctypes` ctest entry.
+- `BITE_BUILD_SHARED` (C and C++ exported), `examples.python_ctypes` ctest entry.
 - Direct erfc: `src/math/boys_erfc.*` in all R builders (1.8e-14 relative to G_m itself; erfc
   costs 1.3–1.6× erf); `ExecOptions::buffer_bytes` cap for `build_jk`; l=10 aux shells work;
   `ref.test_contracted_fit` tolerance = condition × u; stress class `lmax`.
@@ -67,7 +67,7 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 ## Speed pass 3 (commits c745dc1 driver scaling, 8632ad7 J-engine; tag `speed-4`;
 ## default 57/57, shared 58/58, OpenMP-off/BLAS-none 57/57, run by the coordinator)
 - Driver scaling: refitted task cost model, per-thread workspaces/arenas kept between calls
-  (`gtoint::release_memory()` frees them), dense (ab|cd) via packed buffer + streaming stores,
+  (`bite::release_memory()` frees them), dense (ab|cd) via packed buffer + streaming stores,
   overlap derivative as one Gauss–Hermite pass, screening in 3c/4c derivative drivers,
   `buffer_bytes` in the C options.
 - J-engine (Hermite density / Hermite potential per shell pair) for `contract_3c_density`,
@@ -108,10 +108,13 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 
 ## Name and remote (Lukas, 2026-11-26)
 
-- The library is now called BITE (Basis-function Integral Engine). The code still uses the placeholder
-  `gtoint` everywhere (namespace, `include/gtoint/`, C prefix `gtoint_`, CMake target and options `GTOINT_*`,
-  package name). How far the rename goes is NOT decided yet; it breaks the SCF library's includes and must be
-  coordinated with that session. Do not rename piecemeal.
+- The library is called BITE (Basis-function Integral Engine). Full rename from the placeholder `gtoint`
+  done on 2026-11-26 in one commit (Lukas: "Full rename"): namespace `bite`, headers `include/bite/`
+  (`bite/bite.hpp`, `bite/bite.h`), C prefix `bite_`, macros and CMake options `BITE_*`, CMake target and
+  package `bite` / `bite::bite`, executables `bite_bench`, `bite_tests_*`, `bite_stress`. Old build
+  directories carry `GTOINT_*` cache entries and stale generated headers: build with `-Clean` once. StoredJK
+  files written before the rename are rejected (new magic). Older commit messages, tags and the first
+  machine's notes still say gtoint. The SCF library has to switch its includes, namespace and CMake package.
 - GitHub: `https://github.com/RealUranar/BITE.git` (private), remote `origin`. `main` and the tags
   `prototype-v0`, `speed-2`, `speed-3`, `speed-4` were pushed on 2026-11-26 at commit 9ae8fb1. The agent
   worktree branches (`worktree-agent-*`, under `.claude/worktrees/`) are local only. Push only when Lukas asks.
@@ -121,13 +124,13 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
 
 Lukas decided that integrals the SCF library needs are implemented here. Agreed order: 1, 3, 2, 5, 4, 6.
 
-1. AO values on grid points: DONE. `include/gtoint/grid.hpp`, `src/core/ao_grid.cpp`,
+1. AO values on grid points: DONE. `include/bite/grid.hpp`, `src/core/ao_grid.cpp`,
    `tests/properties/test_ao_grid.cpp` (grid quadrature reproduces `overlap`/`kinetic` to 1e-11/1e-10, finite
    differences, subsets, radii). Default 58/58, shared 59/59 on the second machine; OpenMP-off build not run.
    Scalar code, no SIMD yet.
 2. B tensor for RI-JK: DONE. `DensityFitter::b_tensor_packed` (`[packed_pair_index][Q]`),
    `b_tensor_pairs` (shell-pair list, layout of `coulomb_3c_pairs`), `inverse_root`, `apply_inverse_root` in
-   `include/gtoint/density_fitting.hpp` / `src/drivers/density_fit.cpp`; test in
+   `include/bite/density_fitting.hpp` / `src/drivers/density_fit.cpp`; test in
    `tests/properties/test_contracted_identities.cpp`. Dropped columns are zero on the eigen path; the
    long-range metric (omega > 0) takes that path by nature (water/def2-svp-rifit, omega 0.3: 11 dropped).
    Transformation is a general gemm with the full X (a trmm would halve it on the Cholesky path).
@@ -136,9 +139,9 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
    `tests/properties/test_contracted_identities.cpp`; `docs/implementation.md` and `docs/pitfalls.md` updated.
    Default 58/58, shared 59/59, OpenMP-off/BLAS-none 58/58 with items 1 and 3. Not in the C ABI.
 4. Scope confirmed by Lukas on 2026-11-26 ("implement the other necessary integrals").
-   - pnucp for X2C: DONE. `include/gtoint/relativistic.hpp`, `src/drivers/pnucp.cpp`; `ref.test_pnucp`
+   - pnucp for X2C: DONE. `include/bite/relativistic.hpp`, `src/drivers/pnucp.cpp`; `ref.test_pnucp`
      (libcint `int1e_pnucp`, worst 9.7e-12 relative), `properties.test_pnucp`. l <= 9; l = 7..9 untested.
-   - ECP integrals with nuclear gradient and a Gaussian94 ECP reader: DONE. `include/gtoint/ecp.hpp`
+   - ECP integrals with nuclear gradient and a Gaussian94 ECP reader: DONE. `include/bite/ecp.hpp`
      (`EcpTerm`, `EcpPotential`, `EcpCenter`, `ecp`, `ecp_gradient`), `src/integrals/ecp_kernel.*`,
      `src/drivers/ecp.cpp`, reader in `basis_io` (`parse_gaussian94_ecp`, `load_gaussian94_ecp`, `make_ecp`;
      `parse_gaussian94` now skips ECP sections instead of throwing). Semi-numerical method (adaptive radial
@@ -153,10 +156,10 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
      session will also compare total energies against occ (HI, AgH, RbH, def2-SVP, 1e-7 Eh). Real def2
      parameters: `%USERPROFILE%\source\repos\NoSpherA2_TEST\occ\share\basis` (JSON, read-only); no ECP data
      files are bundled.
-5. Batched point potentials for COSX: DONE. `include/gtoint/point_potential.hpp`,
+5. Batched point potentials for COSX: DONE. `include/bite/point_potential.hpp`,
    `src/drivers/point_potential.cpp`, `properties.test_point_potential`. Positive sign, omega, rigorous
    envelope screening. Found on the way: `nuclear()` ignores `ExecOptions::omega` (it is never range separated).
-6. Density-contracted four-centre J/K gradient: DONE. `coulomb_4c_gradient` in `include/gtoint/derivatives.hpp`,
+6. Density-contracted four-centre J/K gradient: DONE. `coulomb_4c_gradient` in `include/bite/derivatives.hpp`,
    `src/drivers/jk_gradient.cpp`, `properties.test_jk_gradient` (dense tensor 2.5e-13, finite differences
    1.3e-11). Screening is an estimate for the summed gradient. Tested up to l = 3 only.
 
@@ -164,11 +167,11 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
      `cmake/LibecpintRef.cmake`, `reference/libecpint_adapter.*`, `tests/ref/test_ecp_libecpint.cpp`.
      Agent's result: agreement 7e-14 for one-centre and local-only cases; 2e-6 to 3e-6 relative for
      off-centre s, p functions (attributed to 6-digit constants in the vendored generated code); 1e-3 up to
-     several hartree for off-centre d, f, g functions, where gtoint matches the exact local identity and an
+     several hartree for off-centre d, f, g functions, where bite matches the exact local identity and an
      independent quadrature to 2e-13. The adapter calls libecpint as occ does (checked by the coordinator by
      reading both). RESOLVED end to end by the SCF session (its `tests\ref\ecp_threeway.json`): RHF/def2-SVP
-     total energies with gtoint's ECP agree with ORCA 6.1.1 to <= 7.9e-9 Eh for HI, AgH, RbH, AuH, I2, CH3I,
-     ICl, RbCl, and with occ to <= 7e-8 Eh. So gtoint's ECP values are right for real potentials, and occ's
+     total energies with bite's ECP agree with ORCA 6.1.1 to <= 7.9e-9 Eh for HI, AgH, RbH, AuH, I2, CH3I,
+     ICl, RbCl, and with occ to <= 7e-8 Eh. So bite's ECP values are right for real potentials, and occ's
      libecpint is too; the large deviations of the agent's comparison belong to its synthetic cases (random
      potentials, tight high-l functions) or to its adapter, not to libecpint in real use. The branch stays
      unmerged (a reference limited to 2e-6 by its constants adds little next to the ORCA check).
@@ -184,8 +187,8 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
      points on a reduced basis. NOT verified: the formerly failing tight-function pairs against the oracle
      (it cannot resolve them). `properties.test_ecp` now takes about 92 s. Default 65/65, shared 66/66,
      OpenMP-off/BLAS-none 65/65. Indicative timing (busy machine, RbH,
-     30 functions): gtoint 186 ms single thread, libecpint 47 ms.
-7. Stored-integral J/K: DONE. `include/gtoint/stored_jk.hpp` (`StoredJK::bytes_needed`, `create` returning
+     30 functions): bite 186 ms single thread, libecpint 47 ms.
+7. Stored-integral J/K: DONE. `include/bite/stored_jk.hpp` (`StoredJK::bytes_needed`, `create` returning
    `std::optional` with a reason when over budget, `contract` with `build_jk` semantics, `save`, `load`),
    `src/drivers/stored_jk.cpp`, `properties.test_stored_jk` (agreement with `build_jk` 2.2e-15 to 4.5e-15
    relative; file rejection cases), bench cases in the `scf` suite. Default 65/65, shared 66/66,
@@ -214,10 +217,10 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
 - `REPORT.md` (findings), `HANDOVER.md` (start here), `docs/implementation.md` (every speed-up, screening and
   special technique with formulas and verbatim code; check with `py -3.11 tools\report\check_excerpts.py <doc>`),
   `docs/pitfalls.md` (usage mistakes; numeric claims confirmed by runs against a shared build).
-- Found while writing them, not fixed (design decisions): a zero-initialised `gtoint_exec_options` is accepted and
-  means screening off (`GTOINT_SCREEN_OFF = 0`), any positive threshold is accepted unchecked;
-  `GTOINT_BLAS=OPENBLAS|ACCELERATE` link the library but `src/drivers/linalg.cpp` uses only MKL or the built-in code.
-- Stale comments fixed (derivative screening in `gtoint.h`/`guide.md`, J-engine in `density_fitting.hpp`, others).
+- Found while writing them, not fixed (design decisions): a zero-initialised `bite_exec_options` is accepted and
+  means screening off (`BITE_SCREEN_OFF = 0`), any positive threshold is accepted unchecked;
+  `BITE_BLAS=OPENBLAS|ACCELERATE` link the library but `src/drivers/linalg.cpp` uses only MKL or the built-in code.
+- Stale comments fixed (derivative screening in `bite.h`/`guide.md`, J-engine in `density_fitting.hpp`, others).
 
 ## Technical follow-ups (for the fix round)
 - One l=10 block per class agrees with the oracle (4e-13); the full (10,10|10,10) 4c block
@@ -229,6 +232,6 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   libcint reference tests never run off Windows; macOS, OpenBLAS, Accelerate untested.
 
 ## Open issues for Daniel
-- FYI (no action needed for gtoint): NoSpherA2 uses libcint `int3c1e_sph`; its accuracy degrades
+- FYI (no action needed for bite): NoSpherA2 uses libcint `int3c1e_sph`; its accuracy degrades
   with angular momentum (up to ~5e-4 relative on some (6,1,7) blocks in a random scan) — see
   `docs/libcint_accuracy_notes.md`.

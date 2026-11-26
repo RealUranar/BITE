@@ -7,7 +7,7 @@
 #include "integrals/workspace.hpp"
 #include "md/hermite_box.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 /// omega < 0: g[(k*nq + kk)*(L+1) + m] = md::hermite_seeds_scaled(L, p_k q_kk / (p_k + q_kk), R2_k, omega,
 /// pref / (p_k q_kk) sqrt(1/(p_k + q_kk)))[m] for all k < np, kk < nq (R2_k = R2k[k], or R2c if R2k is null),
@@ -35,4 +35,4 @@ inline const double* erfc_seeds_all(const double* p, int np, const double* q, in
   return g;
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

@@ -6,9 +6,9 @@
 #include <cstddef>
 #include <vector>
 
-#include "gtoint/basis_io.hpp"
+#include "bite/basis_io.hpp"
 
-namespace gtoint::testing {
+namespace bite::testing {
 
 namespace detail {
 inline Atom atom_ang(int Z, double x, double y, double z) {
@@ -118,4 +118,4 @@ inline std::vector<Atom> he_single() {  // one atom away from the origin (bohr)
   return {Atom{2, {0.3, -1.2, 2.5}}};
 }
 
-}  // namespace gtoint::testing
+}  // namespace bite::testing

@@ -48,13 +48,13 @@
 #include <cstddef>
 #include <span>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/overlap_pair.hpp"
 #include "integrals/pair_data.hpp"
 #include "integrals/workspace.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 /// Highest angular momentum of a differentiated shell.
 inline constexpr int deriv_max_l = max_angular_momentum - 1;
@@ -204,4 +204,4 @@ void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
                       Angular ang, unsigned mask, Workspace& ws, double* out);
 }  // namespace deriv_ref
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

@@ -21,7 +21,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_box.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -30,10 +30,10 @@ inline int round4(int n) noexcept { return (n + 3) & ~3; }
 
 void check_shell(const ShellView& s) {
   if (s.l < 0 || s.l > deriv_max_l)
-    throw std::invalid_argument("gtoint::kernel: differentiated shell has l = " + std::to_string(s.l) + " outside [0, " +
+    throw std::invalid_argument("bite::kernel: differentiated shell has l = " + std::to_string(s.l) + " outside [0, " +
                                 std::to_string(deriv_max_l) + "]");
   if (s.nprim < 1 || s.ncontr < 1 || !s.exps || !s.coefs || !s.center)
-    throw std::invalid_argument("gtoint::kernel: malformed ShellView");
+    throw std::invalid_argument("bite::kernel: malformed ShellView");
 }
 
 ShellPairData make_view(const ShellPairData& base, int mult, const double* E, int nrp) {
@@ -276,4 +276,4 @@ DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, u
   return p;
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

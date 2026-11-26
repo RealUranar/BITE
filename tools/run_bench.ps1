@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Builds gtoint_bench, runs it pinned to one P-core and prints the comparison table.
-  The one command to benchmark gtoint against libcint.
+  Builds bite_bench, runs it pinned to one P-core and prints the comparison table.
+  The one command to benchmark bite against libcint.
 .EXAMPLE
   tools\run_bench.ps1 -Label after-1e-opt
   tools\run_bench.ps1 -BuildDir build\t-bench -Label x -Compare baseline-prototype
@@ -27,26 +27,26 @@ function Invoke-Build {
   return [int]$LASTEXITCODE
 }
 
-# GTOINT_BUILD_BENCH defaults to OFF: make sure the build dir's cache has it ON (once per build dir).
+# BITE_BUILD_BENCH defaults to OFF: make sure the build dir's cache has it ON (once per build dir).
 $cache = Join-Path $BuildDir 'CMakeCache.txt'
-$hasBench = (Test-Path $cache) -and (Select-String -Path $cache -Pattern '^GTOINT_BUILD_BENCH:BOOL=ON' -Quiet)
+$hasBench = (Test-Path $cache) -and (Select-String -Path $cache -Pattern '^BITE_BUILD_BENCH:BOOL=ON' -Quiet)
 if (-not $hasBench) {
   if (-not (Test-Path $cache)) {
     Write-Output "configuring $BuildDir (library only first, to create the cache)"
-    if ((Invoke-Build -Target gtoint) -ne 0) { exit 1 }
+    if ((Invoke-Build -Target bite) -ne 0) { exit 1 }
   }
   $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
   if (-not $cmake) { $cmake = 'C:\Strawberry\c\bin\cmake.exe' }
   $envBin = Join-Path $Root '.mambaenv\env\Library\bin'
   $env:PATH = "$envBin;$(Join-Path $Root '.mambaenv\env');$env:PATH"
-  & $cmake -DGTOINT_BUILD_BENCH=ON -S $Root -B $BuildDir 2>&1 | Out-Null
-  if ($LASTEXITCODE -ne 0) { Write-Output "FAILED: could not enable GTOINT_BUILD_BENCH in $BuildDir"; exit 1 }
+  & $cmake -DBITE_BUILD_BENCH=ON -S $Root -B $BuildDir 2>&1 | Out-Null
+  if ($LASTEXITCODE -ne 0) { Write-Output "FAILED: could not enable BITE_BUILD_BENCH in $BuildDir"; exit 1 }
 }
 
-if ((Invoke-Build -Target gtoint_bench) -ne 0) { exit 1 }
-$exe = Join-Path $BuildDir 'bench\gtoint_bench.exe'
-if (-not (Test-Path $exe)) { $exe = Join-Path $BuildDir 'gtoint_bench.exe' }
-if (-not (Test-Path $exe)) { Write-Output "FAILED: $exe not built (is libcint available? GTOINT_WITH_LIBCINT_REF)"; exit 1 }
+if ((Invoke-Build -Target bite_bench) -ne 0) { exit 1 }
+$exe = Join-Path $BuildDir 'bench\bite_bench.exe'
+if (-not (Test-Path $exe)) { $exe = Join-Path $BuildDir 'bite_bench.exe' }
+if (-not (Test-Path $exe)) { Write-Output "FAILED: $exe not built (is libcint available? BITE_WITH_LIBCINT_REF)"; exit 1 }
 
 $resDir = Join-Path $Root 'bench\results'
 New-Item -ItemType Directory -Force $resDir 2>&1 | Out-Null

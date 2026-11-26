@@ -39,7 +39,7 @@
 
 #include "md/hermite.hpp"
 
-namespace gtoint::md {
+namespace bite::md {
 
 /// Lanes per internal block.
 inline constexpr int hermite_batch_lanes = 8;
@@ -67,4 +67,4 @@ void hermite_r_batch_common_alpha(int L, std::size_t n, double alpha, const doub
 void hermite_r_batch_sum(int L, double alpha, const double* P, std::size_t n, const double* Cx, const double* Cy,
                          const double* Cz, const double* w, double omega, double* Rsum, double* scratch) noexcept;
 
-}  // namespace gtoint::md
+}  // namespace bite::md

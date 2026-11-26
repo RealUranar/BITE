@@ -3,12 +3,12 @@
 A side-by-side mapping for code that currently builds `atm`/`bas`/`env` and calls libcint (directly, or
 through PySCF-style wrappers). The mapping is the one used and tested by the libcint adapter of the test
 suite (`reference/libcint_adapter.cpp`, `reference/libcint_adapter_deriv.cpp`; libcint 6.1.3 fork with
-`PYPZPX=ON`, `WITH_RANGE_COULOMB=ON`). Definitions of the gtoint side: [conventions.md](conventions.md),
+`PYPZPX=ON`, `WITH_RANGE_COULOMB=ON`). Definitions of the bite side: [conventions.md](conventions.md),
 usage: [guide.md](guide.md). The code in sections 1 and 2 was compiled and run (the results are printed below).
 
 ## 0. Checklist of the things that differ
 
-| topic | libcint | gtoint |
+| topic | libcint | bite |
 |---|---|---|
 | input | `atm`, `bas`, `env` int/double arrays, shell tuples `shls[]` | `Shell` / `Basis` objects, shells addressed by index or `ShellView` |
 | output layout | `out[comp][..][j][i]`, **first** shell index fastest (column-major) | `out[comp][i][j]..`, **last** index fastest (row-major) |
@@ -27,7 +27,7 @@ usage: [guide.md](guide.md). The code in sections 1 and 2 was compiled and run (
 
 A libcint shell is one row of `bas` (8 ints) plus data in `env`:
 
-| libcint | gtoint |
+| libcint | bite |
 |---|---|
 | `bas[ATOM_OF]` -> `atm[ATM_SLOTS*a + PTR_COORD]` -> 3 doubles in `env` | `Shell::center` (bohr); `Shell::atom = a` |
 | `bas[ANG_OF]` | `Shell::l` (0..10) |
@@ -46,35 +46,35 @@ internal factors for cartesian `s`, `p`). The usual recipe (PySCF `gto.mole`) st
 
 with `d` the basis-set-file coefficients (normalised primitives), `CINTgto_norm(l,a) = 1/sqrt(int_0^inf r^(2l+2) e^{-2ar^2} dr)
 = sqrt(2 (2a)^(l+3/2) / Gamma(l+3/2))` and `Nc_k = 1/sqrt(sum_pq d_kp d_kq (2 sqrt(a_p a_q)/(a_p+a_q))^(l+3/2))`.
-**This is exactly gtoint's `Normalization::Unit` for spherical shells**: `CINTgto_norm` equals gtoint's `N_rad`,
-and `Nc_k` is gtoint's contraction normalisation. So from *basis-file* coefficients just build the gtoint
-`Shell` with the file coefficients and the default `Unit`; gtoint's internal coefficient equals your
+**This is exactly bite's `Normalization::Unit` for spherical shells**: `CINTgto_norm` equals bite's `N_rad`,
+and `Nc_k` is bite's contraction normalisation. So from *basis-file* coefficients just build the bite
+`Shell` with the file coefficients and the default `Unit`; bite's internal coefficient equals your
 `env_coef` (`coefs = d * N_rad * Nc`).
 
 Spherical shells: no factor from the harmonics is needed on either side (libcint multiplies `s` by
-`sqrt(1/4pi)` and `p` by `sqrt(3/4pi)` internally, gtoint's cart-to-spherical matrix contains the same
+`sqrt(1/4pi)` and `p` by `sqrt(3/4pi)` internally, bite's cart-to-spherical matrix contains the same
 numbers; both give orthonormal real harmonics).
 
-**Cartesian shells differ.** gtoint (`Unit`/`Primitive`) uses `N_cart(l,a) = (2a/pi)^(3/4) (4a)^(l/2)/sqrt((2l-1)!!)`
+**Cartesian shells differ.** bite (`Unit`/`Primitive`) uses `N_cart(l,a) = (2a/pi)^(3/4) (4a)^(l/2)/sqrt((2l-1)!!)`
 for all components; libcint (with `CINTgto_norm` coefficients) uses `N_rad` times the internal `s`/`p` factor.
 For `l = 0, 1` the two agree (`N_cart = N_rad * fac_sp(l)`); for `l >= 2` they do not: with `CINTgto_norm`
 coefficients a libcint cartesian d shell has `xx` self-overlap `4pi/5 = 2.5133` (printed below),
-a gtoint `Unit` d shell has 1. The reference adapter shows the exact relation: libcint `env_coef` =
-gtoint internal coefficient / `fac_sp(l)`, with `fac_sp = sqrt(1/4pi)` (`l=0`), `sqrt(3/4pi)` (`l=1`), 1 (`l>=2`).
+a bite `Unit` d shell has 1. The reference adapter shows the exact relation: libcint `env_coef` =
+bite internal coefficient / `fac_sp(l)`, with `fac_sp = sqrt(1/4pi)` (`l=0`), `sqrt(3/4pi)` (`l=1`), 1 (`l>=2`).
 
 To reproduce **exactly the functions libcint evaluates for your `env`** (whatever normalisation you used),
 import with `Normalization::Raw`, which uses the coefficients as given:
 
 ```cpp
-inline gtoint::Basis basis_from_libcint(const int* atm, const int* bas, int nbas, const double* env, bool spherical) {
+inline bite::Basis basis_from_libcint(const int* atm, const int* bas, int nbas, const double* env, bool spherical) {
   constexpr int ATM_SLOTS = 6, PTR_COORD = 1;                                      // atm layout
   constexpr int BAS_SLOTS = 8, ATOM_OF = 0, ANG_OF = 1, NPRIM_OF = 2, NCTR_OF = 3,  // bas layout
       PTR_EXP = 5, PTR_COEFF = 6;
   constexpr double pi = 3.14159265358979323846;
-  std::vector<gtoint::Shell> shells;
+  std::vector<bite::Shell> shells;
   for (int i = 0; i < nbas; ++i) {
     const int* b = bas + BAS_SLOTS * i;
-    gtoint::Shell s;
+    bite::Shell s;
     s.l = b[ANG_OF];
     s.ncontr = b[NCTR_OF];
     s.atom = b[ATOM_OF];
@@ -89,13 +89,13 @@ inline gtoint::Basis basis_from_libcint(const int* atm, const int* bas, int nbas
     shells.push_back(std::move(s));
   }
   // Raw: the coefficients are used exactly as libcint uses them (no normalisation added)
-  return gtoint::Basis(std::move(shells), spherical ? gtoint::Angular::Spherical : gtoint::Angular::Cartesian,
-                       gtoint::Normalization::Raw);
+  return bite::Basis(std::move(shells), spherical ? bite::Angular::Spherical : bite::Angular::Cartesian,
+                       bite::Normalization::Raw);
 }
 ```
 
-(needs `<cmath>`, `<vector>`, `<gtoint/gtoint.hpp>`; no libcint header.) Check, with an `env` built by the recipe above
-for a contracted shell (2 primitives, 2 contracted functions), compared with a gtoint `Unit` basis built from the
+(needs `<cmath>`, `<vector>`, `<bite/bite.hpp>`; no libcint header.) Check, with an `env` built by the recipe above
+for a contracted shell (2 primitives, 2 contracted functions), compared with a bite `Unit` basis built from the
 file coefficients `d`:
 
     l=1 spherical: max |S(libcint env, Raw) - S(Unit)| = 4.4e-16
@@ -104,42 +104,42 @@ file coefficients `d`:
     l=2 cartesian: max |S(libcint env, Raw) - S(Unit)| = 1.5     (libcint's d shell: xx self-overlap 2.513274)
 
 `mol._atm`, `mol._bas`, `mol._env` of a PySCF molecule have exactly this layout, so the same function (or a
-transcription into `gtoint_basis_create` calls from Python) applies.
+transcription into `bite_basis_create` calls from Python) applies.
 
 ### Shell order and general contraction
 
 Within a shell both libraries put the contraction index slowest and the angular component fastest
 (`function = offset + k*nfunc_per_contr + c`); the adapter relies on this and the tests compare general
-contractions. gtoint numbers functions by the order of the shells in the `Basis`; with `make_basis` that is
+contractions. bite numbers functions by the order of the shells in the `Basis`; with `make_basis` that is
 atom by atom in basis-file order. If your `bas` order differs, build the `Basis` in your order (the
 `basis_from_libcint` above keeps `bas` order). The auxiliary basis of `int3c2e` (shells appended to `bas` in libcint) is a
-separate `Basis` in gtoint.
+separate `Basis` in bite.
 
 ### Spherical p order
 
-gtoint's spherical p shell is `(y, z, x)` = libcint built with `PYPZPX`. If your libcint is built without it
-(shells `x, y, z`), permute the p components when comparing: gtoint component `c` = libcint component
-`(c + 1) % 3` (y = 1, z = 2, x = 0), equivalently libcint `m` -> gtoint `(m + 2) % 3`. `l >= 2` need no change
+bite's spherical p shell is `(y, z, x)` = libcint built with `PYPZPX`. If your libcint is built without it
+(shells `x, y, z`), permute the p components when comparing: bite component `c` = libcint component
+`(c + 1) % 3` (y = 1, z = 2, x = 0), equivalently libcint `m` -> bite `(m + 2) % 3`. `l >= 2` need no change
 (same harmonics, same signs, same order `m = -l..l`). Cartesian order (`xx xy xz yy yz zz`, x power descending)
 is the same in both.
 
 ## 2. Output layout
 
 libcint writes a shell block with the **first** shell index fastest and the operator component slowest:
-`out[comp][k][j][i]` at flat index `comp*di*dj*dk + i + di*(j + dj*k)`. gtoint blocks and tensors are
+`out[comp][k][j][i]` at flat index `comp*di*dj*dk + i + di*(j + dj*k)`. bite blocks and tensors are
 row-major in argument order, component first: `out[comp][i][j][k]` at `((comp*di + i)*dj + j)*dk + k`. For two
 indices that is just a transpose; for symmetric matrices (overlap, kinetic, Coulomb metrics) the two coincide.
 
 ```cpp
-inline std::vector<double> libcint_to_gtoint(const double* buf, int ncomp, const std::vector<std::size_t>& dims) {
+inline std::vector<double> libcint_to_bite(const double* buf, int ncomp, const std::vector<std::size_t>& dims) {
   const std::size_t n = dims.size();
   std::size_t total = 1;
   for (std::size_t d : dims) total *= d;
-  std::vector<std::size_t> rm(n, 1), cm(n, 1);  // strides: row-major (gtoint), column-major (libcint)
+  std::vector<std::size_t> rm(n, 1), cm(n, 1);  // strides: row-major (bite), column-major (libcint)
   for (std::size_t i = n - 1; i-- > 0;) rm[i] = rm[i + 1] * dims[i + 1];
   for (std::size_t i = 1; i < n; ++i) cm[i] = cm[i - 1] * dims[i - 1];
   std::vector<double> out(static_cast<std::size_t>(ncomp) * total);
-  for (std::size_t f = 0; f < total; ++f) {  // f = gtoint flat index within one component
+  for (std::size_t f = 0; f < total; ++f) {  // f = bite flat index within one component
     std::size_t col = 0;
     for (std::size_t i = 0; i < n; ++i) col += ((f / rm[i]) % dims[i]) * cm[i];
     for (int c = 0; c < ncomp; ++c) out[c * total + f] = buf[c * total + col];
@@ -150,16 +150,16 @@ inline std::vector<double> libcint_to_gtoint(const double* buf, int ncomp, const
 
 (`dims` = shell extents in the argument order of the libcint call; tested on a 3x2x4 block.) The same conversion
 applies to whole tensors with `dims` = `{nbf, nbf, naux}` etc. Operator components that libcint orders
-differently: `int1e_rr` gives `xx xy xz yx yy yz zx zy zz` (9); gtoint order 2 has the six unique
-`xx xy xz yy yz zz`; likewise `rrr` (27) and `rrrr` (81) contain redundant permutations of gtoint's 10 and 15 components.
+differently: `int1e_rr` gives `xx xy xz yx yy yz zx zy zz` (9); bite order 2 has the six unique
+`xx xy xz yy yz zz`; likewise `rrr` (27) and `rrrr` (81) contain redundant permutations of bite's 10 and 15 components.
 
-## 3. Calls: libcint function -> gtoint
+## 3. Calls: libcint function -> bite
 
-`_sph`/`_cart` selects `Angular`. "driver" = whole tensor (`gtoint/drivers.hpp`), "engine" = shell block
-(`Engine` in `gtoint/engine.hpp`; C: `gtoint_engine_*`). The C whole-tensor drivers take a trailing
-`const gtoint_exec_options*` (NULL = defaults), see guide section 2.1.
+`_sph`/`_cart` selects `Angular`. "driver" = whole tensor (`bite/drivers.hpp`), "engine" = shell block
+(`Engine` in `bite/engine.hpp`; C: `bite_engine_*`). The C whole-tensor drivers take a trailing
+`const bite_exec_options*` (NULL = defaults), see guide section 2.1.
 
-| libcint | gtoint driver | gtoint engine | notes |
+| libcint | bite driver | bite engine | notes |
 |---|---|---|---|
 | `int1e_ovlp` | `overlap(basis)`, `overlap(bra, ket)` | `overlap(a,b)` | |
 | `int1e_kin` | `kinetic(basis)` | `kinetic(a,b)` | `<mu\|-1/2 nabla^2\|nu>` |
@@ -167,27 +167,27 @@ differently: `int1e_rr` gives `xx xy xz yx yy yz zx zy zz` (9); gtoint order 2 h
 | `int1e_rinv` | `nuclear(basis, {{-1.0, R}})` | same | libcint: `+1/\|r-R\|`, `R = env[PTR_RINV_ORIG]` |
 | `int1e_r` | `multipole(basis, O, 1)` | `multipole(a,b,O,1)` | `<\|r-O\|>`, origin `env[PTR_COMMON_ORIG]`; no electron-charge sign in either |
 | `int1e_rr` | `multipole(basis, O, 2)` | | 9 -> 6 components |
-| `int1e_rrr`, `int1e_rrrr` | `multipole(basis, O, 3)`, `(..., 4)` | | 27 -> 10, 81 -> 15 components; gtoint orders 3 and 4 are verified by identities, not by libcint |
+| `int1e_rrr`, `int1e_rrrr` | `multipole(basis, O, 3)`, `(..., 4)` | | 27 -> 10, 81 -> 15 components; bite orders 3 and 4 are verified by identities, not by libcint |
 | `int2c2e` | `coulomb_2c(aux)`, `coulomb_2c(bra, ket)` | `coulomb(a,b)` | |
 | `int3c2e` | `coulomb_3c(orb, aux)`, `*_packed`, `*_pairs` | `coulomb(a,b,c)` | `(ab\|P)`; layout `[mu][nu][P]` |
 | `int3c1e` | `overlap_3c(orb, aux)`, `*_packed`, `*_pairs` | `overlap(a,b,c)` | `int a b c d^3r` |
 | `int2e` | `coulomb_4c(orb)` | `coulomb(a,b,c,d)` | `(ab\|cd)`; dense `n^4`: use `build_jk` for real work |
-| `int2c2e`, `int3c2e`, `int2e` with `PTR_RANGE_OMEGA = w` | `ExecOptions::omega = w` (C: `gtoint_exec_options::omega`) | `omega` argument | `w > 0` erf, `w < 0` erfc(`\|w\|`), as in libcint (`erf + erfc = 1/r`) |
+| `int2c2e`, `int3c2e`, `int2e` with `PTR_RANGE_OMEGA = w` | `ExecOptions::omega = w` (C: `bite_exec_options::omega`) | `omega` argument | `w > 0` erf, `w < 0` erfc(`\|w\|`), as in libcint (`erf + erfc = 1/r`) |
 | (PySCF `get_jk`, `df.incore`, ...) | `build_jk`, `DensityFitter`, `coulomb_matrix_ri`, `contract_3c_*` | | not libcint calls; see the guide |
 
-`ncomp > 1` classes (`r`, `rr`, ...) have the component **first** in gtoint (`[comp][mu][nu]`), like libcint's slowest index.
+`ncomp > 1` classes (`r`, `rr`, ...) have the component **first** in bite (`[comp][mu][nu]`), like libcint's slowest index.
 
 ## 4. Derivatives
 
 libcint's `ip` integrals apply the gradient of the **electron coordinate** to the first function
 (`<nabla a|b>`), which equals **minus** the derivative with respect to the centre `A`:
 
-    gtoint d/dA  =  - libcint ip        (and likewise for every operator below)
+    bite d/dA  =  - libcint ip        (and likewise for every operator below)
 
 so every row of the following table also needs the layout conversion of section 2 (component `x,y,z` is
 the slowest index in both) and the sign flip.
 
-| libcint | gtoint (ip1 form, `[3][mu][nu]...`) | gtoint block (`DerivEngine`) |
+| libcint | bite (ip1 form, `[3][mu][nu]...`) | bite block (`DerivEngine`) |
 |---|---|---|
 | `int1e_ipovlp` | `overlap_deriv(basis) = -ipovlp` | `overlap(a,b)` -> `[2][3][a][b]` |
 | `int1e_ipkin` | `kinetic_deriv(basis) = -ipkin` | `kinetic(a,b)` |
@@ -201,25 +201,25 @@ the slowest index in both) and the sign flip.
 | `int2e_ip1` | `coulomb_4c_deriv(orb) = -int2e_ip1` | `coulomb(a,b,c,d)` -> `[4][3][a][b][c][d]` |
 | (multipole derivatives) | `multipole_deriv(basis, O, order)` | `multipole(a,b,O,order)` |
 
-Differences in scope: gtoint blocks contain **all** centres (A, B, C, D) in one call; libcint needs one integral
+Differences in scope: bite blocks contain **all** centres (A, B, C, D) in one call; libcint needs one integral
 per centre and none exists for some (e.g. the centre of the ket in `int2e_ip1`: you permute shells). The
 derivative with respect to the second index follows from the first by symmetry
 (`dS_{mu nu}/dB_nu = (dS/dA)[x][nu][mu]`). The density-contracted gradient helpers (`overlap_gradient`,
 `kinetic_gradient`, `nuclear_gradient`, `coulomb_3c_gradient`, `coulomb_2c_gradient`) have no libcint
 counterpart: they replace the contraction `einsum('xij,ij->x', ...)` over ip integrals. (For `omega < 0` the
-gtoint derivative tests build the erfc reference as `libcint(0) - libcint(erf)`.)
+bite derivative tests build the erfc reference as `libcint(0) - libcint(erf)`.)
 
 ## 5. What exists on one side only
 
-**libcint has, gtoint does not** (as of this writing): spinor (two-component) integrals and
+**libcint has, bite does not** (as of this writing): spinor (two-component) integrals and
 all `_spinor` functions; relativistic and spin-orbit operators (`sp`, `spsp`, `spnucsp`, Gaunt/Breit, ...); second and higher
 derivatives (`ipip`, `ipvip`, ...), mixed derivatives, derivatives of multipoles that libcint offers beyond the first;
 magnetic-field / GIAO / NMR / EFG operators (`ig`, `a01gp`, ...); F12, Slater/Yukawa-type two-electron operators and other
 non-Coulomb kernels (only `1/r`, erf and erfc here); `int1e_grids` (potential on a grid) and ECP integrals;
 complex-valued integrals. (libcint's README lists lower angular-momentum limits for derivatives and
-for the four-index classes than gtoint's `l <= 10` / `l <= 9` for derivatives.)
+for the four-index classes than bite's `l <= 10` / `l <= 9` for derivatives.)
 
-**gtoint has, libcint does not:** nuclear attraction for any number of arbitrary (also negative) point charges in one
+**bite has, libcint does not:** nuclear attraction for any number of arbitrary (also negative) point charges in one
 call (libcint: one `rinv` call per charge, or the nuclei of `atm`); density-fitting drivers (`DensityFitter`
 with Coulomb or overlap metric, charge-conserving fit, `coulomb_matrix_ri`, `contract_3c_density/_coefficients`);
 integral-direct `build_jk` with Schwarz and density-weighted screening (J, K, range-separated K); packed and
@@ -229,14 +229,14 @@ helpers; thread-count-independent (bit-identical) results; a C++ API without `at
 
 ## 6. Accuracy and numerical differences
 
-* gtoint has no `PTR_EXPCUTOFF`: primitive pairs are dropped by internal bounds, shell blocks by the
+* bite has no `PTR_EXPCUTOFF`: primitive pairs are dropped by internal bounds, shell blocks by the
   screening of [guide.md](guide.md#6-screening) (default `1e-14`, rigorous). libcint skips primitives by its
   cutoff (default 60 in the exponent, `env[PTR_EXPCUTOFF]`).
 * libcint loses digits for high total angular momentum: `int3c1e` for `la+lb+lc > 7` (relative error grows by
   about a decade per unit of `L`, up to 1e-9 at `L = 14..18` for moderate exponents; up to 5e-4 for the worst random
-  `(6,1,7)` blocks), `int1e_ovlp`/`kin` for `la+lb > 8` (up to ~1e-10 in the checks). gtoint is at about
+  `(6,1,7)` blocks), `int1e_ovlp`/`kin` for `la+lb > 8` (up to ~1e-10 in the checks). bite is at about
   1e-14 for these classes. Measurements, method and causes: [libcint_accuracy_notes.md](libcint_accuracy_notes.md).
   The `PTR_EXPCUTOFF` environment setting has no effect on `int3c1e` in libcint (the macro is used).
 * Where both are accurate they agree to the tolerances of the test suite (`tests/ref`; the multithreaded benchmark
-  cross-check uses `|gtoint - libcint| <= 1e-10 + 1e-8 |libcint|` and passes; golden data in `data/golden`).
+  cross-check uses `|bite - libcint| <= 1e-10 + 1e-8 |libcint|` and passes; golden data in `data/golden`).
 * Benchmarks against libcint (single-thread and OpenMP drivers): [benchmarks.md](benchmarks.md).

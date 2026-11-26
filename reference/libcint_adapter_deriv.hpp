@@ -1,9 +1,9 @@
-// libcint gradient-integral references in gtoint layout (TEST ONLY).
+// libcint gradient-integral references in bite layout (TEST ONLY).
 //
 // libcint's "ip" integrals apply the ELECTRON-coordinate gradient nabla_r to the first function:
 //     int1e_ipovlp = <nabla a|b>,  int2e_ip1 = (nabla a b|c d),  int3c2e_ip2 = (a b|nabla c), ...
 // and nabla_r of a function centred at A equals -d/dA. Everything returned here is converted to the
-// gtoint convention d/d(centre) (sign flipped) and to gtoint's layout: row-major, last index fastest,
+// bite convention d/d(centre) (sign flipped) and to bite's layout: row-major, last index fastest,
 // derivative components first ([3][a][b]..., or [centre][3][a][b]... for the *_all blocks).
 // Derivatives with respect to centres libcint has no integral for are obtained from libcint integrals by
 // permutation (e.g. d/dB (ab|c) = d/dA' of (b a|c) transposed) or, where no permutation helps (three-centre
@@ -16,14 +16,14 @@
 #include <utility>
 #include <vector>
 
-#include "gtoint/basis.hpp"
+#include "bite/basis.hpp"
 #include "libcint_adapter.hpp"
 
-namespace gtoint::ref {
+namespace bite::ref {
 
 using ShellRef = std::pair<int, std::size_t>;  ///< (basis number in the CintEnv, shell index)
 
-// ---- shell blocks (all centres), gtoint layout --------------------------------------------------------
+// ---- shell blocks (all centres), bite layout --------------------------------------------------------
 std::vector<double> overlap_deriv_block(CintEnv& env, ShellRef a, ShellRef b);            ///< [2][3][a][b]
 std::vector<double> kinetic_deriv_block(CintEnv& env, ShellRef a, ShellRef b);            ///< [2][3][a][b]
 /// -sum q <a|1/|r-C||b>: A, B, then every charge position     [2+nq][3][a][b]
@@ -48,4 +48,4 @@ std::vector<double> overlap_3c_deriv_orb(const Basis& orb, const Basis& aux);   
 /// Memory 3 nbf^4; nshell^4 libcint calls.
 std::vector<double> coulomb_4c_deriv(const Basis& orb, double omega = 0.0);           ///< [3][mu][nu][lam][sig]
 
-}  // namespace gtoint::ref
+}  // namespace bite::ref

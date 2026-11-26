@@ -25,7 +25,7 @@ struct ErfcRef {
 };
 
 std::vector<ErfcRef> load_ref() {
-  const std::string path = std::string(GTOINT_SOURCE_DIR) + "/tests/unit/data/boys_erfc_ref.txt";
+  const std::string path = std::string(BITE_SOURCE_DIR) + "/tests/unit/data/boys_erfc_ref.txt";
   std::ifstream in(path);
   REQUIRE_MESSAGE(in.good(), "missing " << path);
   std::vector<ErfcRef> v;
@@ -59,7 +59,7 @@ TEST_CASE("boys_erfc: accuracy against the high-precision reference, every m <= 
     for (const auto& r : ref) {
       const double w = 1.0 - r.u;
       double G[41];
-      gtoint::math::boys_erfc(mmax, r.T, r.u, w, G);
+      bite::math::boys_erfc(mmax, r.T, r.u, w, G);
       for (int m = 0; m <= mmax; ++m) {
         const double e = rel_err(G[m], r.G[m]);
         if (e > worst) worst = e;
@@ -67,8 +67,8 @@ TEST_CASE("boys_erfc: accuracy against the high-precision reference, every m <= 
       }
       if (mmax == 40) {
         double F1[41], F2[41];
-        gtoint::math::boys(40, r.T, F1);
-        gtoint::math::boys(40, r.u * r.T, F2);
+        bite::math::boys(40, r.T, F1);
+        bite::math::boys(40, r.u * r.T, F2);
         double p = std::sqrt(r.u);
         for (int m = 0; m <= 40; ++m, p *= r.u) worst_old = std::max(worst_old, rel_err(F1[m] - p * F2[m], r.G[m]));
       }
@@ -94,10 +94,10 @@ TEST_CASE("boys_erfc: batch lanes are bit-identical to the scalar call (mixed re
       }
       const std::size_t ldg = n + 5;
       std::vector<double> Gb((mmax + 1) * ldg, -7.0);
-      gtoint::math::boys_erfc_batch(mmax, T.data(), u.data(), w.data(), n, Gb.data(), ldg);
+      bite::math::boys_erfc_batch(mmax, T.data(), u.data(), w.data(), n, Gb.data(), ldg);
       for (std::size_t i = 0; i < n; ++i) {
         double g[41];
-        gtoint::math::boys_erfc(mmax, T[i], u[i], w[i], g);
+        bite::math::boys_erfc(mmax, T[i], u[i], w[i], g);
         for (int m = 0; m <= mmax; ++m) REQUIRE(std::memcmp(&g[m], &Gb[m * ldg + i], sizeof(double)) == 0);
       }
       for (int m = 0; m <= mmax; ++m)
@@ -108,11 +108,11 @@ TEST_CASE("boys_erfc: batch lanes are bit-identical to the scalar call (mixed re
 
 TEST_CASE("boys_erfc: limits u -> 0 (plain Boys) and T = 0 (closed form)") {
   double G[41], F[41];
-  gtoint::math::boys(40, 3.7, F);
-  gtoint::math::boys_erfc(40, 3.7, 0.0, 1.0, G);
+  bite::math::boys(40, 3.7, F);
+  bite::math::boys_erfc(40, 3.7, 0.0, 1.0, G);
   for (int m = 0; m <= 40; ++m) CHECK(G[m] == F[m]);
   for (double u : {1e-8, 0.3, 0.9, 1.0 - 1e-10}) {
-    gtoint::math::boys_erfc(40, 0.0, u, 1.0 - u, G);
+    bite::math::boys_erfc(40, 0.0, u, 1.0 - u, G);
     const double s = std::sqrt(u);
     for (int m = 0; m <= 40; ++m) {
       // (1 - s^(2m+1)) / (2m+1) = (1 - s) sum_{k<=2m} s^k / (2m+1): no cancellation
@@ -125,7 +125,7 @@ TEST_CASE("boys_erfc: limits u -> 0 (plain Boys) and T = 0 (closed form)") {
 }
 
 TEST_CASE("erfc Hermite seeds: direct values, scalar == batch, erf + erfc = 1/r") {
-  using namespace gtoint::md;
+  using namespace bite::md;
   std::mt19937 rng(11);
   std::uniform_real_distribution<double> U(0.0, 1.0);
   const int L = 8;

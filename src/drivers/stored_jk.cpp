@@ -1,11 +1,11 @@
-// Stored four-centre integrals for repeated J / K builds (gtoint/stored_jk.hpp).
+// Stored four-centre integrals for repeated J / K builds (bite/stored_jk.hpp).
 //
 // Build: Schwarz factors of all shell pairs (PairTable), kept pairs sorted by decreasing Q, bra row p
 // stores the ket prefix 0 .. nq[p]-1 (Q_p Q_q >= tau_b); block (p, q) lives at rowoff[p] + f_p cum[q]
 // (layout of coulomb_4c's packed buffer) and holds deg * (ab|cd), deg the orbit size factor of build_jk.
 // Contraction: build_jk's quartet update over the stored blocks, chunks = fixed ranges of bra rows (from the
 // stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count.
-#include "gtoint/stored_jk.hpp"
+#include "bite/stored_jk.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +25,7 @@
 #include "drivers/parallel.hpp"
 #include "integrals/kernels.hpp"
 
-namespace gtoint {
+namespace bite {
 
 using namespace drv::ctr;
 using drv::parallel_for;
@@ -107,7 +107,7 @@ static std::unique_ptr<PairTable> plan_storage(StoredJK::Impl& m, const Shells& 
 namespace {
 
 // ---- file helpers -------------------------------------------------------------------------------------
-constexpr char kMagic[8] = {'G', 'T', 'O', 'I', 'N', 'T', 'J', 'K'};
+constexpr char kMagic[8] = {'B', 'I', 'T', 'E', 'J', 'K', '\0', '\0'};
 constexpr std::uint32_t kVersion = 1;
 
 std::uint64_t mix(std::uint64_t h, const void* data, size_t n) {
@@ -134,7 +134,7 @@ void put(std::string& s, const T& v) {
 /// Header fields that must equal those of (orb, opt), in file order: {what, bytes}.
 std::vector<std::pair<const char*, std::string>> expected_header(const Basis& orb, double omega, double tau) {
   std::vector<std::pair<const char*, std::string>> h;
-  h.push_back({"not a gtoint StoredJK file (magic)", std::string(kMagic, 8)});
+  h.push_back({"not a bite StoredJK file (magic)", std::string(kMagic, 8)});
   std::string s;
   put(s, kVersion);
   h.push_back({"format version differs", s});
@@ -418,7 +418,7 @@ void StoredJK::save(const std::filesystem::path& path) const {
   tmp += ".tmp";
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) throw std::runtime_error("gtoint::StoredJK::save: cannot open " + tmp.string());
+    if (!f) throw std::runtime_error("bite::StoredJK::save: cannot open " + tmp.string());
     std::uint64_t h = kSeed;
     auto w = [&](const void* data, size_t len) {
       h = mix(h, data, len);
@@ -437,7 +437,7 @@ void StoredJK::save(const std::filesystem::path& path) const {
     if (!f) {
       std::error_code ec;
       std::filesystem::remove(tmp, ec);
-      throw std::runtime_error("gtoint::StoredJK::save: write failed: " + tmp.string());
+      throw std::runtime_error("bite::StoredJK::save: write failed: " + tmp.string());
     }
   }
   std::filesystem::rename(tmp, path);  // throws std::filesystem_error (a std::runtime_error)
@@ -494,4 +494,4 @@ std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const 
   return StoredJK(std::move(m));
 }
 
-}  // namespace gtoint
+}  // namespace bite

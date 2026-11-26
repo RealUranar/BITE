@@ -6,7 +6,7 @@
 
 #include "ref/libcint_api.hpp"
 
-namespace gtoint::ref {
+namespace bite::ref {
 
 int ncomp(RefOp op) {
   switch (op) {
@@ -115,7 +115,7 @@ std::vector<double> CintEnv::block_n(RefOp op, const std::pair<int, std::size_t>
   std::vector<double> raw(nc * total, 0.0);  // libcint may skip writing screened-out blocks
   select_fn(op, angular_)(raw.data(), nullptr, shls, const_cast<int*>(atm_.data()), natm(),
                           const_cast<int*>(bas_.data()), nbas(), env_.data(), nullptr, nullptr);
-  // libcint: column-major (first shell fastest), component slowest -> gtoint row-major
+  // libcint: column-major (first shell fastest), component slowest -> bite row-major
   std::size_t rm[4] = {1, 1, 1, 1}, cm[4] = {1, 1, 1, 1};
   for (std::size_t i = n - 1; i-- > 0;) rm[i] = rm[i + 1] * dim[i + 1];
   for (std::size_t i = 1; i < n; ++i) cm[i] = cm[i - 1] * dim[i - 1];
@@ -278,4 +278,4 @@ std::vector<double> coulomb_4c(const Basis& orb, double omega) {
   return assemble_op(e, RefOp::Coulomb4c, {0, 0, 0, 0});
 }
 
-}  // namespace gtoint::ref
+}  // namespace bite::ref

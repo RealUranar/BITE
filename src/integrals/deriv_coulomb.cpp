@@ -5,7 +5,7 @@
 
 #include "integrals/deriv_detail.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 namespace {
 
@@ -51,7 +51,7 @@ DerivPairT<PairT> make_pair_t(const ShellView& a, const ShellView& b, Angular an
 template <class PairT>
 void require(const DerivPairT<PairT>& p, unsigned what) {
   if ((p.built & what) != what)
-    throw std::logic_error("gtoint::kernel: derivative pair data lacks the parts needed for the requested centres");
+    throw std::logic_error("bite::kernel: derivative pair data lacks the parts needed for the requested centres");
 }
 
 template <class PairT>
@@ -182,4 +182,4 @@ void coulomb_4c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
 
 }  // namespace deriv_ref
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

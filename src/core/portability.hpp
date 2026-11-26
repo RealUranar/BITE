@@ -12,26 +12,26 @@
 #endif
 
 // restrict qualifier: __restrict is accepted by GCC, Clang (incl. clang-cl, AppleClang) and MSVC.
-#define GTOINT_RESTRICT __restrict
+#define BITE_RESTRICT __restrict
 
 #if defined(__clang__) || defined(__GNUC__)
-#define GTOINT_ALWAYS_INLINE inline __attribute__((always_inline))
-#define GTOINT_NOINLINE __attribute__((noinline))
-#define GTOINT_LIKELY(x) __builtin_expect(!!(x), 1)
-#define GTOINT_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define BITE_ALWAYS_INLINE inline __attribute__((always_inline))
+#define BITE_NOINLINE __attribute__((noinline))
+#define BITE_LIKELY(x) __builtin_expect(!!(x), 1)
+#define BITE_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #elif defined(_MSC_VER)
-#define GTOINT_ALWAYS_INLINE __forceinline
-#define GTOINT_NOINLINE __declspec(noinline)
-#define GTOINT_LIKELY(x) (x)
-#define GTOINT_UNLIKELY(x) (x)
+#define BITE_ALWAYS_INLINE __forceinline
+#define BITE_NOINLINE __declspec(noinline)
+#define BITE_LIKELY(x) (x)
+#define BITE_UNLIKELY(x) (x)
 #else
-#define GTOINT_ALWAYS_INLINE inline
-#define GTOINT_NOINLINE
-#define GTOINT_LIKELY(x) (x)
-#define GTOINT_UNLIKELY(x) (x)
+#define BITE_ALWAYS_INLINE inline
+#define BITE_NOINLINE
+#define BITE_LIKELY(x) (x)
+#define BITE_UNLIKELY(x) (x)
 #endif
 
-namespace gtoint::detail {
+namespace bite::detail {
 
 /// Allocates `bytes` bytes aligned to `alignment` (a power of two, >= sizeof(void*)); nullptr on failure.
 /// Release with aligned_free. (std::aligned_alloc is unavailable on MSVC and needs size % alignment == 0.)
@@ -53,4 +53,4 @@ inline void aligned_free(void* p) noexcept {
 #endif
 }
 
-}  // namespace gtoint::detail
+}  // namespace bite::detail

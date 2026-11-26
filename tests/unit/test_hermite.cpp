@@ -13,7 +13,7 @@
 #include "math/boys.hpp"
 #include "md/hermite.hpp"
 
-using namespace gtoint;
+using namespace bite;
 
 namespace {
 

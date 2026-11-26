@@ -18,7 +18,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
 
-namespace gtoint::kernel {
+namespace bite::kernel {
 
 // Declared next to kernel::nuclear in one_electron.cpp; a, b already validated (l <= 10).
 void nuclear_batched(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang,
@@ -82,4 +82,4 @@ void nuclear_batched(const ShellView& a, const ShellView& b, std::span<const Poi
   finish_block(1, sh, ang, contr, out, ws);
 }
 
-}  // namespace gtoint::kernel
+}  // namespace bite::kernel

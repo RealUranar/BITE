@@ -1,4 +1,4 @@
-// Whole-tensor derivative drivers (gtoint/derivatives.hpp, ip1 form) and DerivEngine blocks on real molecules
+// Whole-tensor derivative drivers (bite/derivatives.hpp, ip1 form) and DerivEngine blocks on real molecules
 // vs libcint gradient integrals (reference/libcint_adapter_deriv.hpp, converted to d/d centre).
 // Criterion: |ours - ref| <= 1e-11 + 1e-9 |ref| element-wise (no loosening needed for these bases).
 #include <doctest.h>
@@ -12,19 +12,19 @@
 
 #include "common/compare.hpp"
 #include "common/molecules.hpp"
-#include "gtoint/gtoint.hpp"
+#include "bite/bite.hpp"
 #include "libcint_adapter.hpp"
 #include "libcint_adapter_deriv.hpp"
 
-using namespace gtoint;
-using namespace gtoint::testing;
+using namespace bite;
+using namespace bite::testing;
 
 namespace {
 
 using Vec = std::vector<double>;
 
 BasisSet load(const char* name) {
-  return load_gaussian94(std::filesystem::path(GTOINT_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
+  return load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / (std::string(name) + ".gbs"));
 }
 
 const char* an(Angular a) { return a == Angular::Spherical ? "sph" : "cart"; }
