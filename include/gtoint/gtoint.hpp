@@ -10,6 +10,8 @@
 #include "gtoint/density_fitting.hpp"
 #include "gtoint/fock.hpp"
 #include "gtoint/grid.hpp"
+#include "gtoint/point_potential.hpp"
+#include "gtoint/relativistic.hpp"
 
 namespace gtoint {
 

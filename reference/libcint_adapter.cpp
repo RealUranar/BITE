@@ -219,6 +219,35 @@ std::vector<double> nuclear(const Basis& b, std::span<const PointCharge> charges
     return e.nuclear_block(s[0], s[1], charges);
   });
 }
+std::vector<double> pnucp(const Basis& b, std::span<const PointCharge> charges) {
+  CintEnv e({&b});
+  std::vector<int> atm = (e.atm)();
+  std::vector<double> envv = (e.env)();
+  for (const PointCharge& c : charges) {
+    if (c.charge != std::round(c.charge)) throw std::invalid_argument("ref::pnucp: charges must be integers");
+    const std::size_t ia = atm.size() / ATM_SLOTS;
+    atm.resize(atm.size() + ATM_SLOTS, 0);
+    atm[ia * ATM_SLOTS + CHARGE_OF] = static_cast<int>(c.charge);
+    atm[ia * ATM_SLOTS + PTR_COORD] = static_cast<int>(envv.size());
+    envv.insert(envv.end(), c.position.begin(), c.position.end());
+  }
+  const std::size_t n = b.nbf();
+  std::vector<double> out(n * n, 0.0), raw;
+  auto* fn = b.angular() == Angular::Spherical ? int1e_pnucp_sph : int1e_pnucp_cart;
+  std::vector<int> bas = (e.bas)();
+  for (std::size_t i = 0; i < b.nshell(); ++i)
+    for (std::size_t j = 0; j < b.nshell(); ++j) {
+      const ShellView vi = b.shell(i), vj = b.shell(j);
+      int shls[2] = {static_cast<int>(i), static_cast<int>(j)};
+      const std::size_t di = static_cast<std::size_t>(vi.nfunc), dj = static_cast<std::size_t>(vj.nfunc);
+      raw.assign(di * dj, 0.0);
+      fn(raw.data(), nullptr, shls, atm.data(), static_cast<int>(atm.size() / ATM_SLOTS), bas.data(), e.nbas(),
+         envv.data(), nullptr, nullptr);
+      for (std::size_t x = 0; x < di; ++x)  // libcint block is column-major
+        for (std::size_t y = 0; y < dj; ++y) out[(vi.offset + x) * n + vj.offset + y] = raw[y * di + x];
+    }
+  return out;
+}
 std::vector<double> dipole(const Basis& b, const std::array<double, 3>& origin) {
   CintEnv e({&b});
   e.set_common_origin(origin);

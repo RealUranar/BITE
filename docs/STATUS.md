@@ -124,10 +124,22 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
    (antisymmetric parts carried as extra K densities in `src/drivers/jk_direct.cpp`); test in
    `tests/properties/test_contracted_identities.cpp`; `docs/implementation.md` and `docs/pitfalls.md` updated.
    Default 58/58, shared 59/59, OpenMP-off/BLAS-none 58/58 with items 1 and 3. Not in the C ABI.
-4. ECP integrals with first derivatives, and pnucp for X2C: scope confirmed by Lukas on 2026-11-26
-   ("implement the other necessary integrals"). In progress (agents, own worktrees).
-5. Batched point potentials for COSX, contracted on the fly. In progress.
-6. Density-contracted four-centre J/K gradient. In progress.
+4. Scope confirmed by Lukas on 2026-11-26 ("implement the other necessary integrals").
+   - pnucp for X2C: DONE. `include/gtoint/relativistic.hpp`, `src/drivers/pnucp.cpp`; `ref.test_pnucp`
+     (libcint `int1e_pnucp`, worst 9.7e-12 relative), `properties.test_pnucp`. l <= 9; l = 7..9 untested.
+   - ECP integrals with first derivatives and a Gaussian94 ECP reader: in progress (agent, own worktree
+     `.claude/worktrees/`). No external ECP reference here; the SCF session will compare total energies
+     against occ/libecpint (HI, AgH, RbH, def2-SVP, 1e-7 Eh). Real def2 parameters are readable in
+     `%USERPROFILE%\source\repos\NoSpherA2_TEST\occ\share\basis` (JSON, read-only); no ECP files are bundled.
+5. Batched point potentials for COSX: DONE. `include/gtoint/point_potential.hpp`,
+   `src/drivers/point_potential.cpp`, `properties.test_point_potential`. Positive sign, omega, rigorous
+   envelope screening. Found on the way: `nuclear()` ignores `ExecOptions::omega` (it is never range separated).
+6. Density-contracted four-centre J/K gradient: DONE. `coulomb_4c_gradient` in `include/gtoint/derivatives.hpp`,
+   `src/drivers/jk_gradient.cpp`, `properties.test_jk_gradient` (dense tensor 2.5e-13, finite differences
+   1.3e-11). Screening is an estimate for the summed gradient. Tested up to l = 3 only.
+
+pnucp, COSX and the J/K gradient together: default 62/62, shared 63/63, OpenMP-off/BLAS-none 62/62, 0 warning
+lines (second machine, coordinator run). None of the three has been benchmarked.
 
 Lukas, 2026-11-26: every piece of code that is not optimised or not benchmarked is tracked in
 `docs/optimization-backlog.md` (one entry per place, added in the same change as the code; the source carries

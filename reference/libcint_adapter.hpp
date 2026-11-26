@@ -83,6 +83,9 @@ std::vector<double> overlap(const Basis& b);                       // [mu][nu]
 std::vector<double> overlap(const Basis& b1, const Basis& b2);     // [mu in b1][nu in b2]
 std::vector<double> kinetic(const Basis& b);                       // [mu][nu]
 std::vector<double> nuclear(const Basis& b, std::span<const PointCharge> charges);  // [mu][nu]
+/// int1e_pnucp (<p mu| V_nuc dot p |nu>); libcint reads INTEGER charges from atm, so every charge must be an
+/// integer (std::invalid_argument otherwise). Layout [mu][nu].
+std::vector<double> pnucp(const Basis& b, std::span<const PointCharge> charges);
 std::vector<double> dipole(const Basis& b, const std::array<double, 3>& origin);        // [3][mu][nu]
 std::vector<double> second_moment(const Basis& b, const std::array<double, 3>& origin); // [9][mu][nu]
 std::vector<double> coulomb_2c(const Basis& aux, double omega = 0.0);                   // [P][Q]

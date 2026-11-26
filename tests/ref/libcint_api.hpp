@@ -28,6 +28,10 @@ extern CINTIntegralFunction int2c2e_ip1_sph;
 extern CINTIntegralFunction int3c2e_ip1_sph;
 extern CINTIntegralFunction int3c2e_ip2_sph;
 
+// not declared in cint_funcs.h of every libcint version; identical redeclarations are harmless
+extern CINTIntegralFunction int1e_pnucp_sph;
+extern CINTIntegralFunction int1e_pnucp_cart;
+
 // derivative references (reference/libcint_adapter_deriv.cpp): not declared in cint_funcs.h
 extern CINTIntegralFunction int3c1e_ip1_sph;
 extern CINTIntegralFunction int3c1e_ip1_cart;

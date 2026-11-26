@@ -1,0 +1,62 @@
+// gtoint - batched point potentials (semi-numerical exchange, COSX / chain-of-spheres).
+//
+//   A[g][mu][nu] = (mu nu | 1/|r - r_g|) = int chi_mu(r) chi_nu(r) w(|r - r_g|) d^3r
+// for grid points r_g (bohr), POSITIVE sign (= -nuclear() for a unit charge at r_g). The operator w is that of
+// ExecOptions::omega like every Coulomb class (0: 1/r; > 0: erf(w r)/r; < 0: erfc(|w| r)/r; nuclear() itself
+// is never range separated).
+//   point_potential           out[g][mu][nu] = A[g][mu][nu]                   npts * nbf^2 doubles (small cases, tests)
+//   contract_point_potential  G[g][mu] = sum_nu A[g][mu][nu] F[g][nu]          F, G: npts x nbf row-major
+// The contracted form never stores A (production entry: 1e4..1e6 points). points = 3 * npts doubles (x y z per
+// point). Outputs are OVERWRITTEN. A is exactly symmetric in mu <-> nu (point_potential mirror elements are
+// bit-identical).
+//
+// ALGORITHM. Unique shell pairs (a >= b) with shell-pair data (Hermite -> AO matrix E, contraction and
+// cart->sph folded in) built once per pair; for every pair and a block of points the Hermite integrals
+// R_tuv(p_k, P_k - r_g) of every primitive pair k are evaluated SIMD across the points (the unsummed per-point
+// variant of the nuclear-attraction batch), then A_g = sum_k (2 pi / p_k) E_k^T R_k. All l <= 10, spherical and
+// cartesian, general contractions.
+//
+// SCREENING (ExecOptions::screening; Estimate treated as Rigorous). With the rigorous Gaussian envelope of the
+// pair, |chi_mu(r) chi_nu(r)| <= W exp(-p |r - P|^2) (S = W (pi/p)^{3/2}, includes the overlap prefactor
+// exp(-mu_ab |AB|^2)), and 0 <= w(r) <= 1/r for all three operators,
+//     |A[g][mu][nu]| <= B_ab(r_g) = S * min(2 sqrt(p/pi), 1 / |P - r_g|)      for every mu in a, nu in b.
+//   point_potential:           block (ab, g) skipped (exact zeros) if B_ab(r_g) < threshold
+//                              => |screened - unscreened| < threshold for every element.
+//   contract_point_potential:  (ab, g) skipped if B_ab(r_g) * max(max_{nu in b}|F[g][nu]|, max_{mu in a}|F[g][mu]|)
+//                              < threshold, i.e. every dropped term |A[g][mu][nu] F[g][nu]| < threshold
+//                              => |G_screened - G_unscreened| < nbf * threshold for every element.
+// (Up to the rounding of the bound, ~1e-16 relative.) Default threshold 1e-14; Screening::off() computes every
+// (pair, point) combination.
+//
+// REPRODUCIBILITY. Tasks are blocks of points; each G row (A slice) is owned by one task and accumulated over the
+// shell pairs in a fixed order: results are BIT-IDENTICAL for every thread count.
+//
+// Exceptions: std::invalid_argument for null pointers with non-zero sizes (and, for the span overloads, sizes that
+// do not match); std::bad_alloc.
+#pragma once
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+#include "gtoint/basis.hpp"
+#include "gtoint/drivers.hpp"
+
+namespace gtoint {
+
+/// out[g][mu][nu] = A[g][mu][nu] (npts * nbf^2 doubles, overwritten).
+void point_potential(const Basis& basis, std::size_t npts, const double* points, double* out,
+                     const ExecOptions& opt = {});
+
+/// G[g][mu] = sum_nu A[g][mu][nu] F[g][nu]; F and G npts x nbf row-major (G overwritten, must not alias F).
+void contract_point_potential(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
+                              const ExecOptions& opt = {});
+
+/// npts = points.size() / 3 (must divide exactly).
+std::vector<double> point_potential(const Basis& basis, std::span<const double> points, const ExecOptions& opt = {});
+
+/// npts = points.size() / 3; F.size() must be npts * nbf.
+std::vector<double> contract_point_potential(const Basis& basis, std::span<const double> points,
+                                             std::span<const double> F, const ExecOptions& opt = {});
+
+}  // namespace gtoint

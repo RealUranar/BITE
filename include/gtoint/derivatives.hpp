@@ -191,4 +191,29 @@ std::vector<double> coulomb_3c_gradient(const Basis& orb, const Basis& aux, std:
 std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double> c, std::span<const double> c2,
                                         const ExecOptions& opt = {});
 
+// ---- density-contracted four-centre J/K gradient, out[natom][3] -----------------------------------------
+// out[3 A + x] = sum_t sum_{mu nu la si} d(mu nu|la si)/dR_{A,x}
+//                      ( cj[t] Da[t][mu][nu] Db[t][la][si] + ck[t] Da[t][mu][la] Db[t][nu][si] )
+// = sum_t cj[t] dTr(Da J[Db]) + ck[t] dTr(Da K[Db]) at fixed densities (J, K as build_jk, fock.hpp), with the
+// TOTAL derivative w.r.t. atom A (all function centres on A; atoms from Shell::atom, std::invalid_argument
+// if a shell has atom < 0 or atom >= natom). Da, Db: nterm x nbf x nbf row-major; cj, ck: nterm (nullptr =
+// all zero). Both densities are symmetrised first ((D + D^T)/2): exact for J; for a non-symmetric density the
+// K part is that of the symmetric parts (as build_jk without nonsymmetric_k). Examples: RHF two-electron
+// gradient: one term Da = Db = D, cj = 1/2, ck = -1/4; UHF: Da = Db = Dtot cj = 1/2 plus Da = Db = Dalpha
+// and Dbeta with ck = -1/2; a range-separated exchange part is a second call with opt.omega.
+// The dense derivative tensor is never formed: unique shell quartets (8-fold symmetry), one (dA dB ab|cd) and
+// one (ab|dC cd) kernel call per quartet, D by translational invariance on the contracted pieces; fixed chunks
+// as build_jk, bit-identical for every thread count. opt.omega as for the other Coulomb classes.
+// Screening (opt.screening; Screening::off() or threshold <= 0: every quartet computed): a quartet is skipped
+// when max(Qd_ab Q_cd, Q_ab Qd_cd) * Wmax < threshold, with exact Schwarz factors Q and Qd = max(||dA a b||,
+// ||a dB b||) and Wmax the bound of the image-averaged density weight from shell-block maxima of |Da|, |Db|.
+// This bounds every skipped derivative integral times its weight rigorously (Cauchy-Schwarz; 1/r, erf and
+// erfc are positive definite), but NOT the sum over skipped quartets: for the gradient it is an estimate.
+void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                         const double* ck, int natom, double* out, const ExecOptions& opt = {});
+/// nterm = Da.size() / nbf^2; Db the same size; cj, ck empty (all zero) or nterm entries.
+std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double> Da, std::span<const double> Db,
+                                        std::span<const double> cj, std::span<const double> ck,
+                                        const ExecOptions& opt = {});
+
 }  // namespace gtoint
