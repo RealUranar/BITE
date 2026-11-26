@@ -13,6 +13,7 @@
 #include "gtoint/grid.hpp"
 #include "gtoint/point_potential.hpp"
 #include "gtoint/relativistic.hpp"
+#include "gtoint/stored_jk.hpp"
 
 namespace gtoint {
 

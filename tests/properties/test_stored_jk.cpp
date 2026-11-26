@@ -1,0 +1,309 @@
+// StoredJK (gtoint/stored_jk.hpp): agreement with build_jk, screening, difference densities, thread
+// independence, the memory budget, and the save / load file checks.
+#include <doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "common/contracted.hpp"
+#include "common/molecules.hpp"
+#include "common/random_shells.hpp"
+#include "gtoint/gtoint.hpp"
+#include "gtoint/stored_jk.hpp"
+
+using namespace gtoint;
+using namespace gtoint::testing;
+
+namespace {
+
+constexpr std::size_t kBig = std::size_t{1} << 34;
+
+ExecOptions opts(double omega = 0.0, bool nsk = false) {
+  ExecOptions o;
+  o.omega = omega;
+  o.nonsymmetric_k = nsk;
+  return o;
+}
+
+StoredJK make(const Basis& b, const ExecOptions& o) {
+  std::string why;
+  auto s = StoredJK::create(b, o, kBig, &why);
+  REQUIRE_MESSAGE(s.has_value(), why);
+  return std::move(*s);
+}
+
+JKResult run(const StoredJK& s, const Vec& D, bool wj, bool wk, const ExecOptions& o) {
+  const std::size_t n2 = s.nbf() * s.nbf(), nd = D.size() / n2;
+  JKResult r;
+  if (wj) r.J.assign(nd * n2, 0.0);
+  if (wk) r.K.assign(nd * n2, 0.0);
+  s.contract(nd, D.data(), wj ? r.J.data() : nullptr, wk ? r.K.data() : nullptr, o);
+  return r;
+}
+
+Vec cat(const Vec& a, const Vec& b) {
+  Vec r = a;
+  r.insert(r.end(), b.begin(), b.end());
+  return r;
+}
+
+bool exactly_symmetric(const Vec& M, std::size_t n) {
+  for (std::size_t d = 0; d < M.size() / (n * n); ++d)
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < a; ++b)
+        if (M[d * n * n + a * n + b] != M[d * n * n + b * n + a]) return false;
+  return true;
+}
+
+double max_diff(const Vec& a, const Vec& b) {
+  double d = 0.0;
+  for (std::size_t i = 0; i < a.size(); ++i) d = std::max(d, std::fabs(a[i] - b[i]));
+  return d;
+}
+
+/// documented bound nbf^2 * tau * max(1, max|D|)
+double bound(const Basis& b, double tau, const Vec& D) {
+  const double n = static_cast<double>(b.nbf());
+  return n * n * tau * std::max(1.0, max_abs(D));
+}
+
+/// every mode of build_jk against the stored object for one basis and omega
+void check_against_build_jk(const Basis& orb, double omega, std::uint64_t seed) {
+  const StoredJK s = make(orb, opts(omega));
+  const std::size_t n = orb.nbf();
+  const Vec Dsym = cat(random_density(orb, seed), random_density(orb, seed + 1));
+  const Vec Dns = cat(random_density(orb, seed + 2, false), random_density(orb, seed + 3, false));
+  for (const Vec* D : {&Dsym, &Dns})
+    for (bool nsk : {false, true}) {
+      const ExecOptions o = opts(omega, nsk);
+      INFO("omega " << omega << (D == &Dsym ? " symmetric" : " non-symmetric") << " nsk " << nsk);
+      const JKResult ref = build_jk(orb, *D, true, true, o);
+      const JKResult x = run(s, *D, true, true, o);
+      CHECK(rel_err(x.J, ref.J) <= 1e-12);
+      CHECK(rel_err(x.K, ref.K) <= 1e-12);
+      CHECK(exactly_symmetric(x.J, n));
+      if (!nsk || D == &Dsym) CHECK(exactly_symmetric(x.K, n));
+      const JKResult j = run(s, *D, true, false, o), k = run(s, *D, false, true, o);
+      CHECK(j.K.empty());
+      CHECK(k.J.empty());
+      CHECK(rel_err(j.J, build_jk(orb, *D, true, false, o).J) <= 1e-12);
+      CHECK(rel_err(k.K, build_jk(orb, *D, false, true, o).K) <= 1e-12);
+    }
+}
+
+Basis rebuilt(const Basis& b, std::vector<Shell> shells) { return Basis(std::move(shells), b.angular(), b.normalization()); }
+
+std::filesystem::path temp_file(const char* stem) {
+  return std::filesystem::temp_directory_path() / (std::string(stem) + "_" + std::to_string(std::random_device{}()) + ".gjk");
+}
+
+}  // namespace
+
+TEST_CASE("StoredJK: agreement with build_jk (water, ammonia; def2-SVP, cc-pVTZ; omega 0, +-0.4)") {
+  for (const auto& at : {water(), ammonia()}) {
+    const Basis svp = load_basis(at, "def2-svp");
+    for (double omega : {0.0, 0.4, -0.4}) check_against_build_jk(svp, omega, 7);
+    check_against_build_jk(load_basis(at, "cc-pvtz"), 0.0, 17);
+  }
+}
+
+TEST_CASE("StoredJK: random general contractions up to l = 4, spherical and cartesian") {
+  std::mt19937_64 rng(99);
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis orb = random_basis(rng, {{0, 3, 2}, {1, 2, 2}, {2, 2, 1}, {3, 1, 2}, {4, 2, 1}, {1, 1, 1}}, ang, 1.5);
+    INFO((ang == Angular::Spherical ? "spherical" : "cartesian"));
+    for (double omega : {0.0, 0.4, -0.4}) check_against_build_jk(orb, omega, 23);
+    // unscreened against the dense tensor
+    ExecOptions off;
+    off.screening = Screening::off();
+    const StoredJK s = make(orb, off);
+    const Vec D = random_density(orb, 5);
+    Vec Jr, Kr;
+    reference_jk(orb, 1, D.data(), Jr, Kr);
+    const JKResult x = run(s, D, true, true, off);
+    CHECK(rel_err(x.J, Jr) <= 1e-11);
+    CHECK(rel_err(x.K, Kr) <= 1e-11);
+  }
+}
+
+TEST_CASE("StoredJK: separated fragments drop pairs; results within the screening bound") {
+  const Basis orb = load_basis(water_dimer_far(), "def2-svp");
+  ExecOptions off;
+  off.screening = Screening::off();
+  for (double tau : {1e-14, 1e-10}) {
+    ExecOptions o;
+    o.screening.threshold = tau;
+    const std::size_t screened = StoredJK::bytes_needed(orb, o), full = StoredJK::bytes_needed(orb, off);
+    INFO("tau " << tau << " bytes " << screened << " of " << full);
+    CHECK(screened < full);
+    if (tau == 1e-10) CHECK(screened < full / 2);
+    const StoredJK s = make(orb, o);
+    CHECK(s.bytes() == screened);
+    const Vec D = cat(random_density(orb, 31), random_density(orb, 32));
+    const JKResult ref = build_jk(orb, D, true, true, off);
+    const JKResult x = run(s, D, true, true, o), y = run(s, D, true, true, off);
+    for (const JKResult* r : {&x, &y}) {
+      CHECK(max_diff(r->J, ref.J) <= bound(orb, tau, D));
+      CHECK(max_diff(r->K, ref.K) <= bound(orb, tau, D));
+    }
+    const JKResult bj = build_jk(orb, D, true, true, o);
+    CHECK(rel_err(x.J, bj.J) <= 1e-12);
+    CHECK(rel_err(x.K, bj.K) <= 1e-12);
+  }
+}
+
+TEST_CASE("StoredJK: difference densities") {
+  const auto at = water();
+  const Basis orb = load_basis(at, "def2-svp");
+  const std::size_t n2 = orb.nbf() * orb.nbf();
+  const StoredJK s = make(orb, opts());
+  const Vec D0 = core_density(orb, at);
+  Vec dD = random_density(orb, 41);
+  for (double& x : dD) x *= 1e-9;
+  Vec D1(n2);
+  for (std::size_t i = 0; i < n2; ++i) D1[i] = D0[i] + dD[i];
+  ExecOptions off;
+  off.screening = Screening::off();
+  for (double tau : {1e-14, 1e-11}) {
+    ExecOptions o;
+    o.screening.threshold = tau;
+    INFO("tau " << tau);
+    const JKResult a = run(s, D0, true, true, o), b = run(s, dD, true, true, o);
+    const JKResult ref = build_jk(orb, D1, true, true, off);
+    Vec J(n2), K(n2);
+    for (std::size_t i = 0; i < n2; ++i) {
+      J[i] = a.J[i] + b.J[i];
+      K[i] = a.K[i] + b.K[i];
+    }
+    // skipping error of both calls plus rounding of the (large) D0 part
+    const double tolJ = 2.0 * bound(orb, tau, D1) + 1e-13 * max_abs(ref.J);
+    const double tolK = 2.0 * bound(orb, tau, D1) + 1e-13 * max_abs(ref.K);
+    CHECK(max_diff(J, ref.J) <= tolJ);
+    CHECK(max_diff(K, ref.K) <= tolK);
+    // the skipped part of the difference build alone is within the bound
+    const JKResult bx = run(s, dD, true, true, off);
+    CHECK(max_diff(b.J, bx.J) <= bound(orb, tau, dD));
+    CHECK(max_diff(b.K, bx.K) <= bound(orb, tau, dD));
+    if (tau == 1e-11) CHECK(max_diff(b.J, bx.J) > 0.0);  // something really was skipped
+  }
+  const Vec Z(n2, 0.0);
+  for (const ExecOptions& o : {opts(), off}) {
+    const JKResult z = run(s, Z, true, true, o);
+    CHECK(max_abs(z.J) == 0.0);
+    CHECK(max_abs(z.K) == 0.0);
+  }
+}
+
+TEST_CASE("StoredJK: bit-identical for 1 and 4 threads (build and contraction)") {
+  const Basis orb = load_basis(ammonia(), "def2-svp");
+  ExecOptions o1 = opts(0.4, true), o4 = o1;
+  o1.nthreads = 1;
+  o4.nthreads = 4;
+  const StoredJK s1 = make(orb, o1), s4 = make(orb, o4);
+  const Vec D = cat(random_density(orb, 51, false), random_density(orb, 52));
+  const JKResult a = run(s1, D, true, true, o1), b = run(s1, D, true, true, o4), c = run(s4, D, true, true, o4);
+  CHECK(bit_equal(a.J, b.J));
+  CHECK(bit_equal(a.K, b.K));
+  CHECK(bit_equal(a.J, c.J));
+  CHECK(bit_equal(a.K, c.K));
+}
+
+TEST_CASE("StoredJK: bytes_needed and the memory budget") {
+  const Basis orb = load_basis(water(), "def2-svp");
+  for (const ExecOptions& o : {opts(), opts(-0.4)}) {
+    const std::size_t need = StoredJK::bytes_needed(orb, o);
+    std::string why;
+    auto s = StoredJK::create(orb, o, need, &why);
+    REQUIRE(s.has_value());
+    CHECK(s->bytes() == need);
+    CHECK(!StoredJK::create(orb, o, need - 1, &why).has_value());
+    CHECK(why.find("budget") != std::string::npos);
+  }
+}
+
+TEST_CASE("StoredJK: save / load round trip and rejection of foreign files") {
+  const auto at = water();
+  const Basis orb = load_basis(at, "def2-svp");
+  const ExecOptions o = opts(0.4);
+  const StoredJK s = make(orb, o);
+  const auto path = temp_file("gtoint_stored_jk");
+  s.save(path);
+  auto tmp = path;
+  tmp += ".tmp";
+  CHECK(!std::filesystem::exists(tmp));
+  const Vec D = random_density(orb, 61, false);
+  std::string why;
+  {
+    auto l = StoredJK::load(path, orb, o, kBig, &why);
+    REQUIRE_MESSAGE(l.has_value(), why);
+    CHECK(l->bytes() == s.bytes());
+    const JKResult a = run(s, D, true, true, opts(0.4, true)), b = run(*l, D, true, true, opts(0.4, true));
+    CHECK(bit_equal(a.J, b.J));
+    CHECK(bit_equal(a.K, b.K));
+    CHECK(!StoredJK::load(path, orb, o, s.bytes() - 1, &why).has_value());
+  }
+  auto rejected = [&](const Basis& b, const ExecOptions& op, const std::filesystem::path& p, const char* what) {
+    why.clear();
+    INFO(std::string(what));
+    CHECK(!StoredJK::load(p, b, op, kBig, &why).has_value());
+    CHECK(!why.empty());
+    MESSAGE((std::string(what) + ": " + why));
+  };
+  std::vector<Shell> sh(orb.input_shells().begin(), orb.input_shells().end());
+  {
+    auto g = sh;
+    for (Shell& x : g)
+      if (x.atom == 1) x.center[0] += 1e-6;
+    rejected(rebuilt(orb, g), o, path, "changed geometry");
+  }
+  {
+    auto e = sh;
+    e[2].exponents[0] *= 1.0 + 1e-12;
+    rejected(rebuilt(orb, e), o, path, "changed exponent");
+  }
+  rejected(load_basis(at, "def2-svp", Angular::Cartesian), o, path, "changed angular type");
+  rejected(orb, opts(0.41), path, "changed omega");
+  {
+    ExecOptions t = o;
+    t.screening.threshold = 1e-12;
+    rejected(orb, t, path, "changed threshold");
+  }
+  rejected(orb, o, path.string() + ".missing", "missing file");
+  // damaged copies
+  std::vector<char> bytes(std::filesystem::file_size(path));
+  {
+    std::ifstream f(path, std::ios::binary);
+    f.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  const auto bad = temp_file("gtoint_stored_jk_bad");
+  auto write = [&](const std::vector<char>& v) {
+    std::ofstream f(bad, std::ios::binary | std::ios::trunc);
+    f.write(v.data(), static_cast<std::streamsize>(v.size()));
+  };
+  {
+    auto t = bytes;
+    t.resize(t.size() - 1000);
+    write(t);
+    rejected(orb, o, bad, "truncated payload");
+  }
+  {
+    auto t = bytes;
+    t[t.size() / 2] ^= 0x10;
+    write(t);
+    rejected(orb, o, bad, "flipped payload byte");
+  }
+  {
+    auto t = bytes;
+    t.push_back(0);
+    write(t);
+    rejected(orb, o, bad, "extended file");
+  }
+  std::filesystem::remove(bad);
+  std::filesystem::remove(path);
+}

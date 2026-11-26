@@ -1,0 +1,497 @@
+// Stored four-centre integrals for repeated J / K builds (gtoint/stored_jk.hpp).
+//
+// Build: Schwarz factors of all shell pairs (PairTable), kept pairs sorted by decreasing Q, bra row p
+// stores the ket prefix 0 .. nq[p]-1 (Q_p Q_q >= tau_b); block (p, q) lives at rowoff[p] + f_p cum[q]
+// (layout of coulomb_4c's packed buffer) and holds deg * (ab|cd), deg the orbit size factor of build_jk.
+// Contraction: build_jk's quartet update over the stored blocks, chunks = fixed ranges of bra rows (from the
+// stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count.
+#include "gtoint/stored_jk.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "drivers/contracted_detail.hpp"
+#include "drivers/parallel.hpp"
+#include "integrals/kernels.hpp"
+
+namespace gtoint {
+
+using namespace drv::ctr;
+using drv::parallel_for;
+using drv::parallel_tasks;
+using drv::ThreadState;
+using std::size_t;
+using std::uint64_t;
+
+struct StoredJK::Impl {
+  Basis basis;
+  double omega = 0.0, tau_b = 0.0;
+  std::vector<PairIJ> pairs;      // kept shell pairs, decreasing Q
+  std::vector<double> q;          // their Schwarz factors
+  std::vector<uint64_t> nq;       // stored kets of bra row p: 0 .. nq[p]-1
+  std::vector<uint64_t> rowoff;   // np + 1, offset of row p in val
+  std::vector<uint64_t> cum;      // np + 1, prefix sums of f_p
+  std::unique_ptr<double[]> val;  // nval doubles
+  uint64_t nval = 0;
+
+  explicit Impl(const Basis& b) : basis(b) {}
+
+  /// cum, rowoff and nval from pairs and nq
+  void finish(const Shells& O) {
+    const size_t np = pairs.size();
+    cum.assign(np + 1, 0);
+    rowoff.assign(np + 1, 0);
+    for (size_t p = 0; p < np; ++p) cum[p + 1] = cum[p] + O.dim[pairs[p].i] * O.dim[pairs[p].j];
+    for (size_t p = 0; p < np; ++p) rowoff[p + 1] = rowoff[p] + (cum[p + 1] - cum[p]) * cum[nq[p]];
+    nval = rowoff[np];
+  }
+  static size_t index_bytes(size_t np) {
+    return np * (sizeof(PairIJ) + sizeof(double) + sizeof(uint64_t)) + 2 * (np + 1) * sizeof(uint64_t);
+  }
+  size_t bytes() const { return index_bytes(pairs.size()) + static_cast<size_t>(nval) * sizeof(double); }
+};
+
+namespace {
+double effective_omega(const ExecOptions& opt) { return opt.omega + 0.0; }  // -0.0 -> +0.0
+}  // namespace
+
+/// Plans the storage (no quartet computed). Returns the PairTable (pair data of ALL pairs) and fills
+/// m.pairs / q / nq / cum / rowoff / nval; orig[p] = index of kept pair p in `all`.
+static std::unique_ptr<PairTable> plan_storage(StoredJK::Impl& m, const Shells& O, int nthreads, std::vector<PairIJ>& all,
+                                std::vector<std::uint32_t>& orig) {
+  const size_t ns = O.size();
+  all.clear();
+  for (std::uint32_t i = 0; i < ns; ++i)
+    for (std::uint32_t j = 0; j <= i; ++j) all.push_back({i, j});
+  auto tab = std::make_unique<PairTable>(O, all, nthreads, /*want_q=*/true, m.omega);
+  double qmax = 0.0;
+  for (double x : tab->q) qmax = std::max(qmax, x);
+  const double tau = m.tau_b;
+  orig.clear();
+  for (size_t p = 0; p < all.size(); ++p)
+    if (tau <= 0.0 || tab->q[p] * qmax >= tau) orig.push_back(static_cast<std::uint32_t>(p));
+  std::stable_sort(orig.begin(), orig.end(), [&](std::uint32_t a, std::uint32_t b) { return tab->q[a] > tab->q[b]; });
+  const size_t np = orig.size();
+  m.pairs.resize(np);
+  m.q.resize(np);
+  m.nq.resize(np);
+  for (size_t p = 0; p < np; ++p) {
+    m.pairs[p] = all[orig[p]];
+    m.q[p] = tab->q[orig[p]];
+  }
+  for (size_t p = 0; p < np; ++p) {
+    if (tau <= 0.0) {
+      m.nq[p] = p + 1;
+      continue;
+    }
+    // q[p] * q[k] decreases with k: the stored kets are a prefix of 0..p
+    const auto it = std::partition_point(m.q.begin(), m.q.begin() + static_cast<std::ptrdiff_t>(p + 1),
+                                         [&](double x) { return m.q[p] * x >= tau; });
+    m.nq[p] = static_cast<uint64_t>(it - m.q.begin());
+  }
+  m.finish(O);
+  return tab;
+}
+
+namespace {
+
+// ---- file helpers -------------------------------------------------------------------------------------
+constexpr char kMagic[8] = {'G', 'T', 'O', 'I', 'N', 'T', 'J', 'K'};
+constexpr std::uint32_t kVersion = 1;
+
+std::uint64_t mix(std::uint64_t h, const void* data, size_t n) {
+  const auto* c = static_cast<const unsigned char*>(data);
+  size_t i = 0;
+  // every step is a bijection of h for a fixed word and of the word for a fixed h: any single changed
+  // word changes the result
+  for (; i + 8 <= n; i += 8) {
+    std::uint64_t w;
+    std::memcpy(&w, c + i, 8);
+    h = (h ^ w) * 0x100000001b3ULL;
+    h ^= h >> 29;
+  }
+  for (; i < n; ++i) h = (h ^ c[i]) * 0x100000001b3ULL;
+  return h;
+}
+constexpr std::uint64_t kSeed = 0xcbf29ce484222325ULL;
+
+template <class T>
+void put(std::string& s, const T& v) {
+  s.append(reinterpret_cast<const char*>(&v), sizeof(T));
+}
+
+/// Header fields that must equal those of (orb, opt), in file order: {what, bytes}.
+std::vector<std::pair<const char*, std::string>> expected_header(const Basis& orb, double omega, double tau) {
+  std::vector<std::pair<const char*, std::string>> h;
+  h.push_back({"not a gtoint StoredJK file (magic)", std::string(kMagic, 8)});
+  std::string s;
+  put(s, kVersion);
+  h.push_back({"format version differs", s});
+  s.clear();
+  put(s, std::uint32_t{0x01020304});
+  h.push_back({"endianness differs", s});
+  s.clear();
+  put(s, static_cast<std::uint32_t>(sizeof(double)));
+  put(s, static_cast<std::uint32_t>(sizeof(size_t)));
+  h.push_back({"sizeof(double) / sizeof(size_t) differ", s});
+  std::string fp;
+  put(fp, static_cast<std::uint8_t>(orb.angular()));
+  put(fp, static_cast<std::uint8_t>(orb.normalization()));
+  put(fp, static_cast<uint64_t>(orb.nshell()));
+  for (const Shell& sh : orb.input_shells()) {
+    put(fp, static_cast<std::int32_t>(sh.l));
+    put(fp, static_cast<std::int32_t>(sh.ncontr));
+    put(fp, static_cast<uint64_t>(sh.exponents.size()));
+    put(fp, static_cast<uint64_t>(sh.coefficients.size()));
+    fp.append(reinterpret_cast<const char*>(sh.center.data()), 3 * sizeof(double));
+    fp.append(reinterpret_cast<const char*>(sh.exponents.data()), sh.exponents.size() * sizeof(double));
+    fp.append(reinterpret_cast<const char*>(sh.coefficients.data()), sh.coefficients.size() * sizeof(double));
+  }
+  s.clear();
+  put(s, static_cast<uint64_t>(fp.size()));
+  h.push_back({"basis fingerprint differs (size)", s});
+  h.push_back({"basis fingerprint differs (geometry, exponents, coefficients, angular type or normalisation)", fp});
+  s.clear();
+  put(s, omega);
+  h.push_back({"omega differs", s});
+  s.clear();
+  put(s, tau);
+  h.push_back({"screening threshold differs", s});
+  s.clear();
+  put(s, static_cast<uint64_t>(orb.nbf()));
+  h.push_back({"nbf differs", s});
+  return h;
+}
+
+std::nullopt_t fail(std::string* reason, const std::string& why) {
+  if (reason) *reason = why;
+  return std::nullopt;
+}
+
+}  // namespace
+
+StoredJK::StoredJK(std::unique_ptr<Impl> p) : p_(std::move(p)) {}
+StoredJK::StoredJK(StoredJK&&) noexcept = default;
+StoredJK& StoredJK::operator=(StoredJK&&) noexcept = default;
+StoredJK::~StoredJK() = default;
+
+size_t StoredJK::bytes() const noexcept { return p_->bytes(); }
+size_t StoredJK::nbf() const noexcept { return p_->basis.nbf(); }
+
+size_t StoredJK::bytes_needed(const Basis& orb, const ExecOptions& opt) {
+  Impl m(orb);
+  m.omega = effective_omega(opt);
+  m.tau_b = screen_threshold(opt);
+  const Shells O(orb);
+  std::vector<PairIJ> all;
+  std::vector<std::uint32_t> orig;
+  plan_storage(m, O, opt.nthreads, all, orig);
+  return m.bytes();
+}
+
+std::optional<StoredJK> StoredJK::create(const Basis& orb, const ExecOptions& opt, size_t budget_bytes,
+                                         std::string* reason) {
+  auto m = std::make_unique<Impl>(orb);
+  m->omega = effective_omega(opt);
+  m->tau_b = screen_threshold(opt);
+  const Shells O(m->basis);  // views into the object's own copy
+  std::vector<PairIJ> all;
+  std::vector<std::uint32_t> orig;
+  const auto tab = plan_storage(*m, O, opt.nthreads, all, orig);
+  if (m->bytes() > budget_bytes) {
+    return fail(reason, "stored integrals need " + std::to_string(m->bytes()) + " bytes, budget is " +
+                            std::to_string(budget_bytes));
+  }
+  m->val = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(m->nval));
+  const Impl& c = *m;
+  const size_t np = c.pairs.size();
+  std::vector<double> pcost(np);
+  for (size_t p = 0; p < np; ++p) pcost[p] = O.cost(c.pairs[p].i) * O.cost(c.pairs[p].j);
+  const std::vector<drv::Task> tasks = drv::plan_tasks(
+      np, opt.nthreads, [&](size_t p) { return std::pair<size_t, size_t>(0, c.nq[p]); },
+      [&](size_t p, size_t q) { return pcost[p] * pcost[q]; });
+  double* val = m->val.get();
+  parallel_tasks(tasks.size(), opt.nthreads, [&](size_t t, ThreadState& st) {
+    const drv::Task tk = tasks[t];
+    const size_t p = tk.row;
+    const size_t fp = c.cum[p + 1] - c.cum[p];
+    for (size_t q = tk.begin; q < tk.end; ++q) {
+      double* dst = val + c.rowoff[p] + fp * c.cum[q];
+      kernel::coulomb_4c(tab->d[orig[p]], tab->d[orig[q]], c.omega, st.ws, dst);
+      const PairIJ bra = c.pairs[p], ket = c.pairs[q];
+      const double deg = (bra.i != bra.j ? 2.0 : 1.0) * (ket.i != ket.j ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
+      if (deg != 1.0)
+        for (size_t e = 0, nel = fp * (c.cum[q + 1] - c.cum[q]); e < nel; ++e) dst[e] *= deg;
+    }
+  });
+  return StoredJK(std::move(m));
+}
+
+void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
+  const Impl& m = *p_;
+  const Shells O(m.basis);
+  const size_t n = O.nbf, n2 = n * n;
+  require_ptr(D, ndens * n2, "density");
+  const bool wantJ = J != nullptr, wantK = K != nullptr;
+  if (ndens == 0 || n == 0 || (!wantJ && !wantK)) return;
+  const int nt = opt.nthreads;
+  const double tau = screen_threshold(opt);
+  const bool scr = tau > 0.0;
+
+  // symmetrised densities (+ antisymmetric parts for nonsymmetric_k) and shell-block maxima, as build_jk
+  const bool nsk = wantK && opt.nonsymmetric_k;
+  const size_t ndk = nsk ? 2 * ndens : ndens;
+  std::vector<double> Ds(ndk * n2);
+  for (size_t d = 0; d < ndens; ++d)
+    for (size_t a = 0; a < n; ++a)
+      for (size_t b = 0; b < n; ++b) {
+        Ds[d * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] + D[d * n2 + b * n + a]);
+        if (nsk) Ds[(ndens + d) * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] - D[d * n2 + b * n + a]);
+      }
+  const size_t ns = O.size();
+  std::vector<double> Dmax(scr ? ns * ns : 0, 0.0);
+  if (scr)
+    parallel_for(ns, nt, [&](size_t I, ThreadState&) {
+      for (size_t Jn = 0; Jn < ns; ++Jn) {
+        double w = 0.0;
+        for (size_t d = 0; d < ndk; ++d)
+          for (size_t a = 0; a < O.dim[I]; ++a) {
+            const double* row = Ds.data() + d * n2 + (O.v[I].offset + a) * n + O.v[Jn].offset;
+            for (size_t b = 0; b < O.dim[Jn]; ++b) w = std::max(w, std::fabs(row[b]));
+          }
+        Dmax[I * ns + Jn] = w;
+      }
+    });
+  auto skip = [&](size_t p, size_t q) {
+    if (!scr) return false;
+    const PairIJ b = m.pairs[p], k = m.pairs[q];
+    double w = 0.0;
+    if (wantJ) w = std::max(Dmax[b.i * ns + b.j], Dmax[k.i * ns + k.j]);
+    if (wantK)
+      w = std::max({w, Dmax[b.i * ns + k.i], Dmax[b.i * ns + k.j], Dmax[b.j * ns + k.i], Dmax[b.j * ns + k.j]});
+    return m.q[p] * m.q[q] * std::min(1.0, w) < tau;
+  };
+
+  // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
+  // shortcut: a chunk is at least one bra row (coarse balance if a few rows dominate), split rows if needed
+  const size_t np = m.pairs.size();
+  std::vector<double> rowcost(np);
+  for (size_t p = 0; p < np; ++p) rowcost[p] = 1.0 + static_cast<double>(m.rowoff[p + 1] - m.rowoff[p]);
+  const std::vector<size_t> bounds = fixed_chunks(rowcost, std::min<size_t>(np, 128));
+  const size_t nch = bounds.size() - 1;
+
+  const size_t lenJ = wantJ ? ndens * n2 : 0, lenK = wantK ? ndk * n2 : 0;
+  std::vector<double> acc(lenJ + lenK, 0.0);
+  OrderedFold fold(nch, lenJ + lenK, acc.data());
+  // memory window on the chunk buffers alive at a time, as in build_jk (decides only WHEN a chunk runs)
+  const size_t buf_bytes = std::max<size_t>(1, (lenJ + lenK) * sizeof(double));
+  const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
+  std::mutex wmtx;
+  std::condition_variable wcv;
+  std::vector<char> finished(nch, 0);
+  size_t folded = 0;
+  bool aborted = false;
+  auto chunk_body = [&](size_t c) {
+    double* buf = fold.acquire();
+    for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
+      const PairIJ bra = m.pairs[p];
+      const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
+      const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
+      for (size_t q = 0; q < m.nq[p]; ++q) {
+        if (skip(p, q)) continue;
+        const PairIJ ket = m.pairs[q];
+        const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = O.dim[Ln];
+        const size_t ok = O.v[Kn].offset, ol = O.v[Ln].offset, skl = dk * dl;
+        const double* v = m.val.get() + m.rowoff[p] + fp * m.cum[q];
+        // build_jk's update (jk_direct.cpp), on deg * (ab|cd) as stored
+        // shortcut: scalar loop per density as in build_jk; a blocked multi-density kernel would reuse v better
+        for (size_t d = 0; d < ndk; ++d) {
+          const bool doJ = wantJ && d < ndens;
+          const double* Dd = Ds.data() + d * n2;
+          double* Ja = buf + d * n2;
+          double* Ka = buf + lenJ + d * n2;
+          for (size_t a = 0; a < di; ++a) {
+            const size_t ia = oi + a;
+            for (size_t b = 0; b < dj; ++b) {
+              const size_t ib = oj + b;
+              const double* vab = v + (a * dj + b) * skl;
+              if (doJ) {
+                const double dab = Dd[ia * n + ib];
+                double s = 0.0;
+                for (size_t cc = 0; cc < dk; ++cc) {
+                  const double* vr = vab + cc * dl;
+                  const double* Dr = Dd + (ok + cc) * n + ol;
+                  double* Jr = Ja + (ok + cc) * n + ol;
+                  for (size_t dd = 0; dd < dl; ++dd) {
+                    s += vr[dd] * Dr[dd];
+                    Jr[dd] += vr[dd] * dab;
+                  }
+                }
+                Ja[ia * n + ib] += s;
+              }
+              if (wantK) {
+                const double* Da = Dd + ia * n;
+                const double* Db = Dd + ib * n;
+                double* Kra = Ka + ia * n;
+                double* Krb = Ka + ib * n;
+                for (size_t cc = 0; cc < dk; ++cc) {
+                  const size_t kc = ok + cc;
+                  const double* vr = vab + cc * dl;
+                  const double dac = Da[kc], dbc = Db[kc];
+                  double sac = 0.0, sbc = 0.0;
+                  for (size_t dd = 0; dd < dl; ++dd) {
+                    const double x = vr[dd];
+                    sac += x * Db[ol + dd];   // K[a][c] += (ab|cd) D[b][d]
+                    sbc += x * Da[ol + dd];   // K[b][c] += (ab|cd) D[a][d]
+                    Krb[ol + dd] += x * dac;  // K[b][d] += (ab|cd) D[a][c]
+                    Kra[ol + dd] += x * dbc;  // K[a][d] += (ab|cd) D[b][c]
+                  }
+                  Kra[kc] += sac;
+                  Krb[kc] += sbc;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    fold.submit(c, buf);
+  };
+  parallel_tasks(nch, nt, [&](size_t c, ThreadState&) {
+    {
+      std::unique_lock<std::mutex> lk(wmtx);
+      wcv.wait(lk, [&] { return aborted || c < folded + window; });
+      if (aborted) return;
+    }
+    try {
+      chunk_body(c);
+    } catch (...) {
+      {
+        std::lock_guard<std::mutex> lk(wmtx);
+        aborted = true;
+      }
+      wcv.notify_all();
+      throw;
+    }
+    {
+      std::lock_guard<std::mutex> lk(wmtx);
+      finished[c] = 1;
+      while (folded < nch && finished[folded]) ++folded;
+    }
+    wcv.notify_all();
+  });
+
+  for (size_t d = 0; d < ndens; ++d)
+    for (size_t a = 0; a < n; ++a)
+      for (size_t b = 0; b < n; ++b) {
+        if (wantJ) {
+          const double* A = acc.data() + d * n2;
+          J[d * n2 + a * n + b] = 0.25 * (A[a * n + b] + A[b * n + a]);
+        }
+        if (wantK) {
+          const double* A = acc.data() + lenJ + d * n2;
+          K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
+          if (nsk) {
+            const double* B = A + ndens * n2;
+            K[d * n2 + a * n + b] += 0.125 * (B[a * n + b] - B[b * n + a]);
+          }
+        }
+      }
+}
+
+void StoredJK::save(const std::filesystem::path& path) const {
+  const Impl& m = *p_;
+  const auto hdr = expected_header(m.basis, m.omega, m.tau_b);
+  const uint64_t np = m.pairs.size();
+  std::filesystem::path tmp = path;
+  tmp += ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("gtoint::StoredJK::save: cannot open " + tmp.string());
+    std::uint64_t h = kSeed;
+    auto w = [&](const void* data, size_t len) {
+      h = mix(h, data, len);
+      f.write(static_cast<const char*>(data), static_cast<std::streamsize>(len));
+    };
+    // shortcut: checksum and write are single-threaded (~GB/s); fine for the small systems this is for
+    for (const auto& seg : hdr) w(seg.second.data(), seg.second.size());  // same pieces as load() hashes
+    w(&np, sizeof(np));
+    w(&m.nval, sizeof(m.nval));
+    w(m.pairs.data(), m.pairs.size() * sizeof(PairIJ));
+    w(m.q.data(), m.q.size() * sizeof(double));
+    w(m.nq.data(), m.nq.size() * sizeof(uint64_t));
+    w(m.val.get(), static_cast<size_t>(m.nval) * sizeof(double));
+    f.write(reinterpret_cast<const char*>(&h), sizeof(h));
+    f.close();
+    if (!f) {
+      std::error_code ec;
+      std::filesystem::remove(tmp, ec);
+      throw std::runtime_error("gtoint::StoredJK::save: write failed: " + tmp.string());
+    }
+  }
+  std::filesystem::rename(tmp, path);  // throws std::filesystem_error (a std::runtime_error)
+}
+
+std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const Basis& orb, const ExecOptions& opt,
+                                       size_t budget_bytes, std::string* reason) {
+  std::error_code ec;
+  const uint64_t fsize = std::filesystem::file_size(path, ec);
+  std::ifstream f(path, std::ios::binary);
+  if (ec || !f) return fail(reason, "cannot open " + path.string());
+  auto m = std::make_unique<Impl>(orb);
+  m->omega = effective_omega(opt);
+  m->tau_b = screen_threshold(opt);
+  std::uint64_t h = kSeed;
+  auto rd = [&](void* data, size_t len) {
+    if (!f.read(static_cast<char*>(data), static_cast<std::streamsize>(len))) return false;
+    h = mix(h, data, len);
+    return true;
+  };
+  std::string got;
+  for (const auto& [what, want] : expected_header(m->basis, m->omega, m->tau_b)) {
+    got.resize(want.size());
+    if (!rd(got.data(), got.size())) return fail(reason, "file truncated (header)");
+    if (got != want) return fail(reason, what);
+  }
+  uint64_t np = 0, nval = 0;
+  if (!rd(&np, 8) || !rd(&nval, 8)) return fail(reason, "file truncated (header)");
+  const uint64_t ns = orb.nshell(), hdr = static_cast<uint64_t>(f.tellg());
+  if (np > ns * (ns + 1) / 2 || nval > fsize / 8) return fail(reason, "corrupt sizes in header");
+  const uint64_t per_pair = sizeof(PairIJ) + sizeof(double) + sizeof(uint64_t);
+  if (fsize != hdr + np * per_pair + nval * sizeof(double) + sizeof(uint64_t))
+    return fail(reason, "file size does not match the header (truncated or extended)");
+  const size_t need = Impl::index_bytes(static_cast<size_t>(np)) + static_cast<size_t>(nval) * sizeof(double);
+  if (need > budget_bytes)
+    return fail(reason, "stored integrals need " + std::to_string(need) + " bytes, budget is " +
+                            std::to_string(budget_bytes));
+  m->pairs.resize(np);
+  m->q.resize(np);
+  m->nq.resize(np);
+  m->val = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(nval));
+  std::uint64_t stored = 0;
+  if (!rd(m->pairs.data(), np * sizeof(PairIJ)) || !rd(m->q.data(), np * sizeof(double)) ||
+      !rd(m->nq.data(), np * sizeof(uint64_t)) || !rd(m->val.get(), nval * sizeof(double)) ||
+      !f.read(reinterpret_cast<char*>(&stored), sizeof(stored)))
+    return fail(reason, "file truncated (payload)");
+  if (stored != h) return fail(reason, "checksum mismatch (corrupted file)");
+  for (uint64_t p = 0; p < np; ++p)
+    if (m->pairs[p].i >= ns || m->pairs[p].j > m->pairs[p].i || m->nq[p] > p + 1 || !std::isfinite(m->q[p]))
+      return fail(reason, "inconsistent payload");
+  const Shells O(m->basis);
+  m->finish(O);
+  if (m->nval != nval) return fail(reason, "inconsistent payload (value count)");
+  return StoredJK(std::move(m));
+}
+
+}  // namespace gtoint

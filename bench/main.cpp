@@ -18,6 +18,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // libcint_adapter.hpp must come BEFORE cint.h (function-like macros atm/bas clash with its members)
@@ -34,6 +35,7 @@
 #include "gtoint/grid.hpp"             // suite "scf"
 #include "gtoint/point_potential.hpp"  // suite "scf"
 #include "gtoint/relativistic.hpp"    // suite "scf"
+#include "gtoint/stored_jk.hpp"       // suite "scf"
 #include "math/cart2sph.hpp"          // suite "scf" (scalar ao_values reference)
 #include "gtoint/basis_io.hpp"
 #include "gtoint/config.hpp"

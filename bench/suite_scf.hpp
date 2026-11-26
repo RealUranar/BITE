@@ -441,6 +441,31 @@ void suite_scf_threaded(Ctx& c) {
              {{"symmetric_k", [&](int nt, double* out) { build_jk(svp, 1, D.data(), out, out + n2, opt_nt(nt)); }, 1e-10}});
   }
 
+  // StoredJK: build once, contract per Fock build, against build_jk for the same density. Break-even number
+  // of Fock builds N = t_build / (t_build_jk - t_contract). Full density and a small difference density (1e-6 D).
+  for (const auto& [label, atoms, orb] : {std::tuple{"water/cc-pVTZ", testing::water(), "cc-pvtz"},
+                                          std::tuple{"benzene/def2-SVP", benz, "def2-svp"}}) {
+    const Basis o = load_basis(atoms, orb);
+    const std::size_t nb2 = o.nbf() * o.nbf();
+    const std::vector<double> D = testing::core_density(o, atoms);
+    std::vector<double> dD = D;
+    for (double& x : dD) x *= 1e-6;
+    const double quartets = std::pow(static_cast<double>(o.nbf()), 4) / 8.0;
+    std::optional<StoredJK> st;
+    scf_case(c, std::string("stored_jk build ") + label, 1, quartets, "fquartet", {1, 8},
+             [&](int nt, double* out) {
+               st.reset();
+               st = StoredJK::create(o, opt_nt(nt), std::size_t{1} << 34);
+               out[0] = static_cast<double>(st->bytes());
+             }, {});
+    std::printf("[scf  ] stored_jk %s: %zu bytes\n", label, st->bytes());
+    for (const std::vector<double>* dens : {&D, static_cast<const std::vector<double>*>(&dD)})
+      scf_case(c, std::string("stored_jk contract ") + (dens == &D ? "D " : "dD ") + label, 2 * nb2, quartets, "fquartet",
+               {1, 8}, [&](int nt, double* out) { st->contract(1, dens->data(), out, out + nb2, opt_nt(nt)); },
+               {{"build_jk", [&](int nt, double* out) { build_jk(o, 1, dens->data(), out, out + nb2, opt_nt(nt)); },
+                 1e-10 * std::max(1.0, testing::max_abs(*dens))}});
+  }
+
   // pnucp vs nuclear on the same basis
   for (const char* orb : {"def2-svp", "def2-tzvp"}) {
     const Basis o = load_basis(benz, orb);

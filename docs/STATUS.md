@@ -155,11 +155,22 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
      off-centre s, p functions (attributed to 6-digit constants in the vendored generated code); 1e-3 up to
      several hartree for off-centre d, f, g functions, where gtoint matches the exact local identity and an
      independent quadrature to 2e-13. The adapter calls libecpint as occ does (checked by the coordinator by
-     reading both). UNRESOLVED whether libecpint as vendored is wrong or the adapter is: the SCF session was
-     asked for total energies of I2, ICl, RbCl (def2-SVP) from molscf+gtoint, occ and ORCA
-     (`C:\ORCA_6.1.1\orca.exe`). Merge the branch only after that. Indicative timing (busy machine, RbH,
+     reading both). RESOLVED end to end by the SCF session (its `tests\ref\ecp_threeway.json`): RHF/def2-SVP
+     total energies with gtoint's ECP agree with ORCA 6.1.1 to <= 7.9e-9 Eh for HI, AgH, RbH, AuH, I2, CH3I,
+     ICl, RbCl, and with occ to <= 7e-8 Eh. So gtoint's ECP values are right for real potentials, and occ's
+     libecpint is too; the large deviations of the agent's comparison belong to its synthetic cases (random
+     potentials, tight high-l functions) or to its adapter, not to libecpint in real use. The branch stays
+     unmerged (a reference limited to 2e-6 by its constants adds little next to the ORCA check).
+   - OPEN DEFECT (reported by the SCF session 2026-11-26, being fixed by the ECP agent): `ecp` throws
+     "radial quadrature did not converge with 1024 points" for many ordinary geometries with real def2
+     parameters (I-H 27 of 121 distances between 2 and 14 bohr, I-C 72 of 121, I-I 81 of 121, two HI 10 A
+     apart, iodobenzene). Suspected: the convergence test compares noise when the integral is negligible. Indicative timing (busy machine, RbH,
      30 functions): gtoint 186 ms single thread, libecpint 47 ms.
-7. Stored-integral J/K (requested by the SCF session on 2026-11-26, priority after ECP; in progress, agent). Object built
+7. Stored-integral J/K: DONE. `include/gtoint/stored_jk.hpp` (`StoredJK::bytes_needed`, `create` returning
+   `std::optional` with a reason when over budget, `contract` with `build_jk` semantics, `save`, `load`),
+   `src/drivers/stored_jk.cpp`, `properties.test_stored_jk` (agreement with `build_jk` 2.2e-15 to 4.5e-15
+   relative; file rejection cases), bench cases in the `scf` suite. Default 65/65, shared 66/66,
+   OpenMP-off/BLAS-none 65/65. Storage about nbf^4 bytes (benzene def2-SVP 174 MB). Original request: Object built
    once from basis + memory budget + ExecOptions (omega fixed at build); contraction for several densities,
    J-only/K-only, nonsymmetric K; static bytes-needed estimate and a clean "does not fit" signal; save/load to a
    file whose header rejects a stale file (basis, geometry, threshold, omega); difference-density skipping on by
