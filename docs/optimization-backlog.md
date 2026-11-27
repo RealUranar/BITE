@@ -44,7 +44,20 @@ These numbers replace every "indicative" remark in the entries below; details, n
 
 From the DUSK run of the same night (its binaries on eb8e903; sucrose, def2-SVP, def2-universal-jkfit, n = 7): an
 RI-JK HF SCF takes 7.1 s at 8 threads and 7.4 s at 24 threads, so nothing is gained beyond the 8 performance
-cores; occ needs 7.6 and 7.8 s. The per-section breakdown is to come from that session.
+cores; occ needs 7.6 and 7.8 s.
+
+BITE functions inside DUSK, same night (DUSK e85d50d on eb8e903; sucrose, 45 atoms, 432 functions, def2-SVP;
+medians of n = 3; background load 6–13 %; source `D:\Claude_SCF\bench\results\2026-11-26_overnight.csv`, group c,
+and `D:\Claude_SCF\docs\performance.md`):
+
+| Function | Threads: time | Reading |
+|---|---|---|
+| `build_jk` (sum over a 10-iteration direct HF) | 4: 113 s; 8: 78.1 s; 12: 71.3 s; 16: 68.9 s; 24: 71.0 s; 32: 70.6 s | Only 1.45 times faster from 4 to 8 threads and nothing beyond 8. Direct `build_jk` is 99 % of an integral-direct HF. This makes K3 (thread efficiency of `build_jk`) the most valuable open item, ahead of everything in the table above |
+| `b_tensor_pairs` over significant pairs (def2-universal-jkfit) | 1: 7.3 s; 2: 3.72 s; 4: 1.98 s; 8: 1.25 s; 12: 1.16 s; 16–32: 1.14–1.18 s | 5.8 times at 8 threads, then flat. 11–17 % of an RI SCF on sucrose (def2-SVP and def2-TZVP) |
+| `ao_values`, CPU time summed over threads (B3LYP, grid level 3) | 1: 1.25 s; 4: 1.69 s; 8: 2.38 s; 24: 5.73 s; 32: 7.17 s | The CPU time for the same work nearly doubles at 8 threads and grows 4.6 times at 24: the calls slow each other down (memory traffic of the output blocks or the consumer's block layout; not investigated). XC time is now dominated by the consumer's own assembly loops |
+| `StoredJK` through DUSK | sucrose: 20.4 s against 70.0 s direct (27 % set-up, 70 % contraction, 14.4 GB); alanine 0.34 s against 1.10 s | Confirms the gain end to end; RI-JK is still faster for both (8.5 s and 0.18 s) |
+
+Not measured by either session: ECP timing; molecules above 108 atoms.
 
 ## Open
 
