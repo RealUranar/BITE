@@ -62,7 +62,8 @@ def main():
         for c in js.get("cases", []):
             a = first(c, "bite_s_min", "gtoint_s_min")
             b = first(c, "libcint_s_min")
-            cases[c["suite"] + "/" + c["name"]] = (a, b)
+            # "|" in a case name such as (ab|P) would break the Markdown tables
+            cases[(c["suite"] + "/" + c["name"]).replace("|", "\\|")] = (a, b)
         runs[m.group(1)][int(m.group(2))] = cases
 
     out = []

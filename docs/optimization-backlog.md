@@ -25,6 +25,27 @@ Wishes from the SCF session for the RI-K path (2026-11-26, low priority, not sta
 
 Stored integrals through Engine quartets on the consumer side: sucrose needs 18.5 GB and was slower than direct in one probe, so a stored-integral J/K matters for small molecules only.
 
+## Measured on an idle machine (2026-11-26, commit eb8e903)
+
+These numbers replace every "indicative" remark in the entries below; details, n and intervals are in
+`docs/benchmarks.md` (section "Second machine") and `docs/bench-2026-11-26-second-machine.md`.
+
+| Entry | Result | Consequence |
+|---|---|---|
+| 1 `ao_values` | new / scalar: 0.25 (values), 0.40 (gradients), 0.48–0.52 (second derivatives) | First pass confirmed. Still open: cart->sph at derivative order 2 |
+| 3 `nonsymmetric_k` | with a symmetric density the flag now costs nothing (1.02 [0.97, 1.06] and 1.00 [0.96, 1.03] against the flag off); 0.91 of the previous build | Shortcut confirmed. Still open: per-density pass, `StoredJK` |
+| 4 `apply_inverse_root` | triangular product: 0.74 (1 thread) and 0.73 (8 threads) of the previous build; `b_tensor_packed` still costs 2.0–2.1 times the bare three-index integrals | Confirmed, but the transformation remains as expensive as the integrals: entry 6 (transform while the blocks are in cache) and the SCF session's wish W2 are the next steps |
+| 5 `Impl::root` | `dtrtri` / forward substitution at n = 3000: 0.17 (1 thread), 0.044 (8 threads) | Done as far as it matters (seconds at most) |
+| 9 `pnucp` | 4.5–4.8 times `nuclear` at 1 thread, 9–12.6 times at 8 threads (the assembly loop is serial) | Open; cheap first step: thread the combination loop |
+| 10 `coulomb_4c_gradient` | 0.53–0.60 of the dense derivative contraction on water cc-pVTZ; 2.2 s (1 thread) and 0.38 s (8 threads) for benzene def2-SVP; no libcint comparison yet | Open |
+| 13 `StoredJK` | contraction / `build_jk`: 0.12–0.20 (water cc-pVTZ), 0.14–0.16 (benzene def2-SVP) | Confirmed: 5 to 9 times faster per Fock build once stored |
+| K1, K2 | reproduced on this machine: micro (dd\|f) 1.42, (ff\|g) 1.035; `int3c2e_ip1` K=1 1.76 and 1.99; also `int3c2e` K=1 in the `deriv` suite 1.22 and 1.07 | Unchanged, open |
+| K5 | (P\|Q) decane at 1 thread 1.11 [1.05, 1.17] | Unchanged, open |
+
+From the DUSK run of the same night (its binaries on eb8e903; sucrose, def2-SVP, def2-universal-jkfit, n = 7): an
+RI-JK HF SCF takes 7.1 s at 8 threads and 7.4 s at 24 threads, so nothing is gained beyond the 8 performance
+cores; occ needs 7.6 and 7.8 s. The per-section breakdown is to come from that session.
+
 ## Open
 
 | # | Code | What is unoptimised | Benchmarked | Likely next step | Added |

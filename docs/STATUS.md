@@ -120,6 +120,20 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   worktree branches (`worktree-agent-*`, under `.claude/worktrees/`) are local only. Push only when Lukas asks.
   This replaces the handover's "nothing pushed, no remote".
 
+## Timing run of 2026-11-26 (second machine, idle, commit eb8e903)
+
+- `tools\overnight_bench.ps1` ran 26 rounds of all suites from 20:03 to 22:26 (stopped early by Lukas once the
+  spread was small; then the machine went to the DUSK run until 02:16). Results: `docs/benchmarks.md` section
+  "Second machine", full tables `docs/bench-2026-11-26-second-machine.md`, consequences per backlog entry at the
+  top of `docs/optimization-backlog.md`. This is the first complete baseline for this machine; it reproduces the
+  first machine's `speed-4` ratios within a few per cent.
+- Confirmed: `ao_values` 4 / 2.5 / 2 times faster than the scalar version; triangular B-tensor transformation 0.74
+  of the previous build; `StoredJK` contraction 5–9 times faster than `build_jk`; `dtrtri` set-up.
+- Not measured: ECP (no benchmark case), `build_jk` on molecules larger than decane.
+- The shared lock file `D:\bench_running.lock` cannot be deleted from the Claude tools (drive root); both
+  sessions treat a file whose first word is RELEASED as no lock.
+- After the run: commits since the push to GitHub (9ae8fb1) are local only, including the rename.
+
 ## Requests from the SCF library (D:\Claude_SCF, session "Quantum Chemistry SCF library", 2026-11-26)
 
 Lukas decided that integrals the SCF library needs are implemented here. Agreed order: 1, 3, 2, 5, 4, 6.
