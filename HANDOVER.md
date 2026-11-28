@@ -1,7 +1,106 @@
 # BITE – handover for the next agent
 
+## 0. Resume here (written 2026-11-28 12:40 by the second coordinating session; newer than everything below)
+
+Read this section, then `docs/STATUS.md` (sections "Name and remote", "Timing run", "Requests from the SCF
+library"), `docs/optimization-backlog.md` (top two sections) and `docs/breaking-changes.md`. Sections 1–9 below
+were written on the first machine for Daniel; where they disagree with this section, this section wins
+(owner is now Lukas, machine is the second one, the library is called BITE / `bite`, a GitHub remote exists).
+
+**State.** `main` is at the commit that adds this section, one or two commits ahead of GitHub
+(`origin` = github.com/RealUranar/BITE, private, last push 5914ed0). Working tree clean except the untracked
+`.claude/` (agent worktrees). All six integral requests of the SCF library (now called DUSK, `D:\Claude_SCF`,
+github.com/RealUranar/DUSK) are in `main`, plus `StoredJK`, the benchmark suite `scf`, and the timing results of
+2026-11-26. Last full verification: default 65/65, shared 66/66, OpenMP-off/BLAS-none 65/65 (commit eb8e903;
+later commits are documentation only).
+
+**Standing instructions from Lukas (newest first).**
+- 2026-11-28: *Do as much work as you can, then one major push with many features; do not push work in
+  progress.* So: commit locally at verified milestones, fetch `origin` before merging, push only when Lukas says.
+- 2026-11-28: *No backward compatibility* while the library is young. Change interfaces outright and record
+  every breaking change in `docs/breaking-changes.md` in the same commit ("what to change on your side").
+  Johannes (GitHub JBartusel) builds DUSK against BITE on his own machine and fixes his side from that note;
+  Florian (FlorianKleemiss) also has write access. Nobody else has pushed to BITE so far.
+- 2026-11-28, usage (relayed by the DUSK session as Lukas's instruction; the measured cost driver is the size
+  of the main context, every wake-up re-reads all of it):
+  1. One phase per session. Keep this file and `docs/STATUS.md` current, then ask Lukas for a fresh session
+     (or `/clear`); above about 150k tokens of context propose it before new work, and before a long pause.
+  2. No polling. Long jobs run detached, stop themselves and write a result file; at most one scheduled
+     wake-up at the expected end.
+  3. One wake-up, one tool call: after an agent reports, merge + build + test + commit as one command; stop
+     finished agents at once so leftover background work cannot notify again.
+  4. With the DUSK session: no acknowledgements and no status chatter; write only when the other side must act
+     or is blocked, everything in one message. Standing information goes into files.
+  5. Subagents: one deliverable each, exact files instead of reading lists, chained commands, no whole-file
+     reads of logs or of files over about 300 lines, no polling loops, background work finished before
+     reporting, reports of at most 200 words; haiku for builds/tests/log extraction, sonnet for implementation,
+     opus only for a named hard problem; two short agents rather than one long one.
+  6. The main thread decides and checks; implementation and measurement go to subagents on cheaper models.
+- 2026-11-26: every piece of code that is not optimised or not benchmarked is tracked in
+  `docs/optimization-backlog.md`, added in the same change as the code (`shortcut:` comment in the source).
+- 2026-11-26: commits were asked for after every verified step ("Commit the changes"); the coordinator runs the
+  three configurations itself before a commit that touches library code, stages files by name and writes the
+  message to a file (`git commit -F`).
+
+**Commands (names changed with the rename).**
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildDir build\v-default -Test
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildDir build\v-shared -Test -CMakeArgs "-DBITE_BUILD_SHARED=ON"
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -BuildDir build\v-noomp -Test -CMakeArgs "-DBITE_OPENMP=OFF -DBITE_BLAS=NONE"
+py -3.12 tools\report\check_excerpts.py docs\implementation.md docs\pitfalls.md
+```
+Expected now: 65/65, 66/66, 65/65 (about 7 minutes of tests each; `properties.test_ecp` alone 92 s), 0 warning
+lines, 0 excerpt problems. Benchmarks: `tools\run_bench.ps1 -BuildDir build\t-bench -Label x -Suite scf -Compare ''`;
+unattended repeated runs with paired A/B of two builds: `tools\overnight_bench.ps1`, summary with 95 % intervals:
+`tools\overnight_summary.py`. Python here is `py -3.12` (no 3.11). Timing needs a quiet machine: agree a window
+with the DUSK session (session name "Quantum Chemistry SCF library"); the shared lock file
+`D:\bench_running.lock` cannot be deleted from the Claude tools, a file whose first word is RELEASED means free.
+
+**In flight when this was written.**
+- Agent "build_jk thread scaling" (opus), worktree `.claude\worktrees\agent-a7043d727d1741181`, branch
+  `worktree-agent-a7043d727d1741181`, based on 5914ed0, started 2026-11-28 12:21 with a three-hour time box.
+  Problem: `build_jk` is 99 % of a direct HF in DUSK and gains only 1.45 times from 4 to 8 threads on sucrose,
+  nothing beyond (numbers at the top of the backlog). It writes its final report to `AGENT_REPORT.md` in its
+  worktree root (untracked) and commits on its branch; it must keep results bit-identical for every thread
+  count and keep the old path for a same-binary A/B (`bite_bench --suite scf --filter build_jk`). To merge:
+  read that report, `git diff 5914ed0 worktree-agent-a7043d727d1741181 | git apply --whitespace=nowarn` in the
+  main tree, add its backlog entries, run the three configurations and the excerpt check, commit.
+  If the report file is missing, the agent did not finish: check its branch log and worktree status first.
+
+**Planned next (not started; start it from a fresh session).** One wave of agents, each in its own worktree
+from the current `main`, disjoint files, each with a same-binary old/new benchmark comparison in a NEW file
+`bench\scf_cases_<topic>.hpp` (function `void scf_cases_<topic>(Ctx&)`, wired into the `scf` suite by the
+coordinator at merge), each listing interface changes for `docs/breaking-changes.md` in its report:
+- A. ECP speed (backlog 11, 12): screening per shell pair and centre from `opt.screening`, reuse of angular and
+  radial work, a benchmark case; results unchanged within the stated bound. Files `src/integrals/ecp_kernel.*`,
+  `src/drivers/ecp.cpp`. One indicative number: 186 ms against 47 ms for libecpint on RbH (30 functions, 1 thread).
+- B. B tensor (backlog 4, 6; DUSK wishes W1, W2): transform integral blocks while they are in cache;
+  `DensityFitter::half_transform_pairs`; a Q-range output. Files `src/drivers/density_fit.cpp`,
+  `include/bite/density_fitting.hpp`, new test file. Measured: `b_tensor_packed` costs 2.0–2.1 times the bare
+  integrals; in DUSK it is flat beyond 8 threads and 11–17 % of an RI SCF on sucrose.
+- C. `ao_values` second pass (backlog 1): profile the vectorised code, the cart->sph step, and find why the
+  CPU time summed over threads grows with the thread count in DUSK (1.25 s at 1 thread, 5.7 s at 24).
+  File `src/core/ao_grid.cpp`.
+- D. `pnucp` through shell-pair blocks with threading (backlog 9), tests for l = 7..9, and a
+  `coulomb_4c_gradient` test for l >= 4 (backlog 10). Files `src/drivers/pnucp.cpp`, new tests. Sonnet.
+- E. `StoredJK` (backlog 13): J as a packed matrix-vector product, the symmetric-input shortcut that `build_jk`
+  has. File `src/drivers/stored_jk.cpp`.
+While several agents build at once no timing counts. After all merges: one quiet timing run of everything
+(overnight driver with the previous `bite_bench.exe` as base), update `docs/benchmarks.md` and the backlog, and
+only then ask Lukas for the major push.
+
+**Left over, safe to remove when Lukas agrees.** Worktrees and local branches of finished agents under
+`.claude\worktrees\` (`agent-a26a…`, `a441…`, `a6d1…`, `a7cd…`, `a896…`, `ad25…`, `ae01…`, and `bench-base` =
+b6bbdf1 with a pre-rename benchmark binary). All are merged except `worktree-agent-a26a3232bd72d66c4`
+(libecpint as a test-only reference; kept unmerged on purpose, see STATUS). `build\t-bench-b\` holds a copy of
+the benchmark binary of 1ba2e80.
+
+---
+
+## Sections 1–9: the first machine (2026-11-26)
+
 Written 2026-11-26 by the coordinating session that ran the project from the first request to tag
-`speed-4`. Read this file first, then `docs/STATUS.md`. Results and findings are in `REPORT.md`.
+`speed-4`. Results and findings are in `REPORT.md`.
 
 `REPORT.md` is also published as a private artifact: https://claude.ai/artifact/9boo22hJDhbx3hUqqkPeAP
 (only Daniel can open it unless he shares it). The page is generated from `REPORT.md`:
