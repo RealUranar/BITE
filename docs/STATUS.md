@@ -225,6 +225,23 @@ Lukas, 2026-11-26: every piece of code that is not optimised or not benchmarked 
 `docs/optimization-backlog.md` (one entry per place, added in the same change as the code; the source carries
 a `shortcut:` comment). Items 1–3 were written without a speed pass and have never been benchmarked.
 
+## Speed wave of 2026-11-28 (second machine, all local, nothing pushed)
+
+- Merged and verified by the coordinator (default 68/68, shared 69/69, OpenMP-off/BLAS-none 68/68, 0 warning
+  lines, 0 excerpt problems): `build_jk` screening hoist (K3), `pnucp` per shell pair with threading, tests for
+  `pnucp` l = 7..9 and `coulomb_4c_gradient` l = 4, 5, ECP angular cache and screening, `ao_values` stores,
+  `StoredJK` J contraction and symmetric shortcut, B tensor in batches plus `b_tensor_pairs` with a Q range and
+  `half_transform_pairs`.
+- What each did, the indicative numbers and what is left: `docs/optimization-backlog.md`, section "Speed wave of
+  2026-11-28" and entries 9, 10, K3. Interface: `docs/breaking-changes.md`, "Not yet released".
+- NOT a speed-up: the batched B tensor (no difference under load). Open findings F1–F3 in the backlog
+  (memory not freed by `release_memory`, B tensor not bit-identical across thread counts with MKL, one
+  unreproduced SIGSEGV in `ref.test_one_electron_fast`).
+- All timings of the wave were taken on a busy machine. Every changed function keeps its old path as
+  `drv::<name>_v0`; the quiet timing run (`bite_bench --suite scf`, cases in `bench/scf_cases_*.hpp` and
+  "build_jk scaling") has to repeat every A/B before a number goes into `docs/benchmarks.md` and before the
+  `_v0` copies are deleted. The verification builds do not compile `bite_bench`.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.

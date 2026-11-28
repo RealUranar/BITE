@@ -64,7 +64,16 @@ at f5cce77: default 65/65, shared 66/66, OpenMP-off/BLAS-none 65/65, 0 excerpt p
 `tools\verify3.ps1` runs the three configurations and the excerpt check and writes `build\verify3.txt`
 (about 15 minutes; run it in the background).
 
-**In flight: the wave A–E below, started 14:20, time box 2 h (A and C 2.5 h).** Worktrees
+**Update 15:10: the wave A–E is finished and merged** (one commit per agent after fe72fe5; verified default
+68/68, shared 69/69, OpenMP-off/BLAS-none 68/68). Results, open findings F1–F3 and what is left are in the
+backlog section "Speed wave of 2026-11-28" and in `docs/STATUS.md`. NEXT: build `bite_bench` (never compiled
+with the five new case files together), then the quiet timing run of the `scf` suite (take the lock, see
+"Commands"), then numbers into `docs/benchmarks.md`, delete the `_v0` paths that lost or won clearly, look at
+F1–F3, and only then ask Lukas for the push. Before deleting any agent worktree: each contains a `.mambaenv`
+JUNCTION to the main checkout's toolchain; remove the junction itself first (`cmd /c rmdir <worktree>\.mambaenv`),
+never delete the worktree directory recursively through it. The paragraph below describes the wave as it ran.
+
+**The wave A–E below, started 14:20, time box 2 h (A and C 2.5 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`: A ECP `af753ed35a013bd50` (opus), B B tensor
 `aa4c836104ac9fd93` (sonnet), C `ao_values` `a6f826f30f0ea530a` (opus), D pnucp and high-l tests
 `a3151b49e3942cc2e` (sonnet), E `StoredJK` `ab75fdb5c218a3bd8` (sonnet). The harness creates agent worktrees

@@ -601,7 +601,11 @@ void suite_scf_jk_scaling(Ctx& c) {
   }
 }
 
+#include "scf_cases_ao.hpp"
+#include "scf_cases_btensor.hpp"
+#include "scf_cases_ecp.hpp"
 #include "scf_cases_pnucp.hpp"
+#include "scf_cases_storedjk.hpp"
 
 void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 1: ao_values, single thread (pinned if --pin), new vs scalar reference in this binary\n");
@@ -615,4 +619,8 @@ void suite_scf(Ctx& c) {
   suite_scf_threaded(c);
   suite_scf_jk_scaling(c);
   scf_cases_pnucp(c);
+  scf_cases_ao(c);
+  scf_cases_btensor(c);
+  scf_cases_ecp(c);
+  scf_cases_storedjk(c);
 }
