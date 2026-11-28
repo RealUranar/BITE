@@ -280,8 +280,8 @@ std::vector<Quartet> random_quartets(std::mt19937_64& rng, std::size_t nshell, i
 // Random l <= 3 class (la lb | lc ld), shells 0..3 of the returned shell list.
 std::vector<Shell> low_l_case(std::mt19937_64& rng, int la, int lb, int lc, int ld) {
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
-  std::vector<Shell> sh = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng)),
-                           random_shell(rng, lc, unp(rng), unc(rng)), random_shell(rng, ld, unp(rng), unc(rng))};
+  std::vector<Shell> sh = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)}),
+                           random_shell(rng, {lc, unp(rng), unc(rng)}), random_shell(rng, {ld, unp(rng), unc(rng)})};
   const int sel = (la + 2 * lb + 3 * lc + 5 * ld) % 7;  // coincident-centre patterns
   if (sel == 1) sh[1].center = sh[0].center;
   if (sel == 2) sh[3].center = sh[2].center;
@@ -390,7 +390,7 @@ TEST_CASE("coulomb_4c vs libcint: random shells, sample of classes with l <= 6")
     std::uniform_int_distribution<int> unp(1, npmax);
     std::vector<Shell> sh;
     // (66|66) once with nprim = 1, compact geometry so that the block is not negligible
-    for (int x : l) sh.push_back(random_shell(rng, x, unp(rng), n == 0 ? 1 : unc(rng), n == 0 ? 0.4 : 2.0));
+    for (int x : l) sh.push_back(random_shell(rng, {x, unp(rng), n == 0 ? 1 : unc(rng)}, n == 0 ? 0.4 : 2.0));
     if (n % 9 == 4) sh[1].center = sh[0].center;
     if (n % 11 == 5) sh[3].center = sh[1].center;
     const Basis b(sh, Angular::Spherical);
@@ -444,7 +444,7 @@ TEST_CASE("coulomb_4c: omega = +-0.3 vs libcint and erf + erfc = full") {
   for (int k = 0; k < 30; ++k) {
     std::uniform_int_distribution<int> ul(0, 5), unp(1, 2), unc(1, 2);
     std::vector<Shell> sh;
-    for (int x = 0; x < 4; ++x) sh.push_back(random_shell(rng, ul(rng), unp(rng), unc(rng)));
+    for (int x = 0; x < 4; ++x) sh.push_back(random_shell(rng, {ul(rng), unp(rng), unc(rng)}));
     if (k % 5 == 0) sh[2].center = sh[0].center;
     const Basis b(sh, Angular::Spherical);
     const ShellView s[4] = {b.shell(0), b.shell(1), b.shell(2), b.shell(3)};

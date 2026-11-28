@@ -63,7 +63,7 @@ Shell product_shell(const ShellView& c, const ShellView& d) {
   return e;
 }
 
-Shell rnd_shell(std::mt19937_64& rng, int l, int np, int nc, double box = 2.0) { return random_shell(rng, l, np, nc, box); }
+Shell rnd_shell(std::mt19937_64& rng, ShellSpec sp, double box = 2.0) { return random_shell(rng, sp, box); }
 
 DVec scaled(DVec v, double f) {
   for (double& x : v) x *= f;
@@ -114,8 +114,8 @@ TEST_CASE("identity: (ab|cd) = f (ab|e),  c d s-shells on one centre (general co
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la : {0, 1, 3, 6})
       for (int lb : {0, 2, 5}) {
-        Shell a = rnd_shell(rng, la, unp(rng), unc(rng)), b = rnd_shell(rng, lb, unp(rng), unc(rng));
-        Shell c = rnd_shell(rng, 0, unp(rng), unc(rng)), d = rnd_shell(rng, 0, unp(rng), unc(rng));
+        Shell a = rnd_shell(rng, {la, unp(rng), unc(rng)}), b = rnd_shell(rng, {lb, unp(rng), unc(rng)});
+        Shell c = rnd_shell(rng, {0, unp(rng), unc(rng)}), d = rnd_shell(rng, {0, unp(rng), unc(rng)});
         d.center = c.center;
         const Basis bs({a, b, c, d}, ang);
         const Basis be({product_shell(bs.shell(2), bs.shell(3))}, ang, Normalization::Raw);
@@ -135,9 +135,9 @@ TEST_CASE("identity: (ab|c) = f (e|c),  a b s-shells on one centre (c up to l=8)
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int lc : {0, 1, 2, 4, 6, 8}) {
-      Shell a = rnd_shell(rng, 0, unp(rng), unc(rng)), b = rnd_shell(rng, 0, unp(rng), unc(rng));
+      Shell a = rnd_shell(rng, {0, unp(rng), unc(rng)}), b = rnd_shell(rng, {0, unp(rng), unc(rng)});
       b.center = a.center;
-      const Shell c = rnd_shell(rng, lc, unp(rng), unc(rng));
+      const Shell c = rnd_shell(rng, {lc, unp(rng), unc(rng)});
       const Basis bs({a, b, c}, ang);
       const Basis be({product_shell(bs.shell(0), bs.shell(1))}, ang, Normalization::Raw);
       for (double w : {0.0, 0.01, 0.3, 5.0, -0.3, -5.0}) {
@@ -156,8 +156,8 @@ TEST_CASE("identity: <abc> = f <a|e>,  b c s-shells on one centre (a up to l=8)"
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la : {0, 1, 2, 4, 6, 8}) {
-      const Shell a = rnd_shell(rng, la, unp(rng), unc(rng));
-      Shell b = rnd_shell(rng, 0, unp(rng), unc(rng)), c = rnd_shell(rng, 0, unp(rng), unc(rng));
+      const Shell a = rnd_shell(rng, {la, unp(rng), unc(rng)});
+      Shell b = rnd_shell(rng, {0, unp(rng), unc(rng)}), c = rnd_shell(rng, {0, unp(rng), unc(rng)});
       c.center = b.center;
       const Basis bs({a, b, c}, ang);
       const Basis be({product_shell(bs.shell(1), bs.shell(2))}, ang, Normalization::Raw);
@@ -175,8 +175,8 @@ TEST_CASE("identity: (ab|cd) = f^2 (e1|e2),  both pairs s-shells on one centre")
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int rep = 0; rep < 4; ++rep) {
-      Shell a = rnd_shell(rng, 0, unp(rng), unc(rng)), b = rnd_shell(rng, 0, unp(rng), unc(rng));
-      Shell c = rnd_shell(rng, 0, unp(rng), unc(rng)), d = rnd_shell(rng, 0, unp(rng), unc(rng));
+      Shell a = rnd_shell(rng, {0, unp(rng), unc(rng)}), b = rnd_shell(rng, {0, unp(rng), unc(rng)});
+      Shell c = rnd_shell(rng, {0, unp(rng), unc(rng)}), d = rnd_shell(rng, {0, unp(rng), unc(rng)});
       b.center = a.center;
       d.center = c.center;
       const Basis bs({a, b, c, d}, ang);
@@ -201,7 +201,7 @@ TEST_CASE("identity: multipole order 0 == overlap") {
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la : {0, 1, 3, 6})
       for (int lb : {0, 2, 6, 8}) {
-        const Basis bs({rnd_shell(rng, la, unp(rng), unc(rng)), rnd_shell(rng, lb, unp(rng), unc(rng))}, ang);
+        const Basis bs({rnd_shell(rng, {la, unp(rng), unc(rng)}), rnd_shell(rng, {lb, unp(rng), unc(rng)})}, ang);
         OpSpec m = mk(Op::Multipole, 0);
         m.origin = random_vec(rng, 3.0);
         expect_close("multipole0 == overlap", std::string(ang_name(ang)) + " " + std::to_string(la) + "," + std::to_string(lb),
@@ -217,7 +217,7 @@ TEST_CASE("identity: exact origin-shift law of multipole moments, orders 1..4") 
   const auto binom = [](int n, int k) { double r = 1; for (int i = 1; i <= k; ++i) r = r * (n - k + i) / i; return r; };
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const auto& ls : std::vector<std::pair<int, int>>{{0, 0}, {1, 0}, {2, 3}, {5, 1}, {6, 4}}) {
-      const Basis bs({rnd_shell(rng, ls.first, unp(rng), unc(rng)), rnd_shell(rng, ls.second, unp(rng), unc(rng))}, ang);
+      const Basis bs({rnd_shell(rng, {ls.first, unp(rng), unc(rng)}), rnd_shell(rng, {ls.second, unp(rng), unc(rng)})}, ang);
       const ShellView a = bs.shell(0), b = bs.shell(1);
       const std::size_t per = bdim(a, ang) * bdim(b, ang);
       const Vec3 O = random_vec(rng, 2.0), O2 = random_vec(rng, 3.0);
@@ -263,7 +263,7 @@ TEST_CASE("identity: erf(wr)/r + erfc(wr)/r == 1/r for 2c, 3c, 4c") {
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (double w : {0.01, 0.3, 5.0}) {
       for (const auto& ls : l2) {
-        const Basis bs({rnd_shell(rng, ls[0], unp(rng), unc(rng)), rnd_shell(rng, ls[1], unp(rng), unc(rng))}, ang);
+        const Basis bs({rnd_shell(rng, {ls[0], unp(rng), unc(rng)}), rnd_shell(rng, {ls[1], unp(rng), unc(rng)})}, ang);
         const DVec full = evaluate(ws, mk(Op::Coulomb2c, 0, 0.0), bs, {0, 1});
         DVec sum = evaluate(ws, mk(Op::Coulomb2c, 0, w), bs, {0, 1});
         const DVec lr = evaluate(ws, mk(Op::Coulomb2c, 0, -w), bs, {0, 1});
@@ -272,7 +272,7 @@ TEST_CASE("identity: erf(wr)/r + erfc(wr)/r == 1/r for 2c, 3c, 4c") {
       }
       for (const auto& ls : l3) {
         std::vector<Shell> sh;
-        for (int l : ls) sh.push_back(rnd_shell(rng, l, unp(rng), unc(rng)));
+        for (int l : ls) sh.push_back(rnd_shell(rng, {l, unp(rng), unc(rng)}));
         const Basis bs(sh, ang);
         const DVec full = evaluate(ws, mk(Op::Coulomb3c, 0, 0.0), bs, {0, 1, 2});
         DVec sum = evaluate(ws, mk(Op::Coulomb3c, 0, w), bs, {0, 1, 2});
@@ -282,7 +282,7 @@ TEST_CASE("identity: erf(wr)/r + erfc(wr)/r == 1/r for 2c, 3c, 4c") {
       }
       for (const auto& ls : l4) {
         std::vector<Shell> sh;
-        for (int l : ls) sh.push_back(rnd_shell(rng, l, unp(rng), unc(rng)));
+        for (int l : ls) sh.push_back(rnd_shell(rng, {l, unp(rng), unc(rng)}));
         const Basis bs(sh, ang);
         const DVec full = evaluate(ws, mk(Op::Coulomb4c, 0, 0.0), bs, {0, 1, 2, 3});
         DVec sum = evaluate(ws, mk(Op::Coulomb4c, 0, w), bs, {0, 1, 2, 3});
@@ -341,7 +341,7 @@ TEST_CASE("identity: kinetic energy from overlaps of raised/lowered primitives (
   const Angular ang = Angular::Cartesian;
   for (int la : {0, 1, 2, 4})
     for (int lb : {0, 1, 2, 3, 5, 6}) {
-      const Shell a = rnd_shell(rng, la, unp(rng), unc(rng));
+      const Shell a = rnd_shell(rng, {la, unp(rng), unc(rng)});
       Shell bfull;  // multi-primitive Raw shell used by the kinetic kernel
       bfull.l = lb;
       bfull.ncontr = 1;
@@ -490,7 +490,7 @@ TEST_CASE("limit: point charge at 1e6 bohr gives -q S/R, corrected at first orde
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const auto& ls : std::vector<std::pair<int, int>>{{0, 0}, {0, 1}, {1, 1}, {2, 0}, {2, 3}, {4, 2}, {6, 6}}) {
-      const Basis bs({rnd_shell(rng, ls.first, unp(rng), unc(rng), 1.5), rnd_shell(rng, ls.second, unp(rng), unc(rng), 1.5)}, ang);
+      const Basis bs({rnd_shell(rng, {ls.first, unp(rng), unc(rng)}, 1.5), rnd_shell(rng, {ls.second, unp(rng), unc(rng)}, 1.5)}, ang);
       Vec3 n = random_vec(rng, 1.0);
       const double nn = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
       for (double& x : n) x /= nn;
@@ -520,7 +520,7 @@ TEST_CASE("limit: (ab|c) with a very tight normalised s function c approaches th
   std::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const auto& ls : std::vector<std::pair<int, int>>{{0, 0}, {1, 0}, {1, 2}, {3, 1}, {2, 2}}) {
-      Shell a = rnd_shell(rng, ls.first, unp(rng), unc(rng), 1.0), b = rnd_shell(rng, ls.second, unp(rng), unc(rng), 1.0);
+      Shell a = rnd_shell(rng, {ls.first, unp(rng), unc(rng)}, 1.0), b = rnd_shell(rng, {ls.second, unp(rng), unc(rng)}, 1.0);
       for (double& e : a.exponents) e = std::min(e, 8.0);  // keep the density smooth on the 1e-4 scale
       for (double& e : b.exponents) e = std::min(e, 8.0);
       const Basis ab({a, b}, ang);

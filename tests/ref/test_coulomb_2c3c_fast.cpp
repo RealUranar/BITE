@@ -88,9 +88,9 @@ TEST_CASE("coulomb_3c(pair, aux) vs libcint: random pairs reused over several au
     for (int lb = 0; lb <= 6; ++lb, ++cls) {
       const Angular ang = (cls % 2 == 0) ? Angular::Spherical : Angular::Cartesian;
       const double omega = omegas[cls % 3];
-      std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
       const int lcs[3] = {ulc(rng), ulc(rng), (la + lb) % 9};
-      for (int lc : lcs) shells.push_back(random_shell(rng, lc, unp(rng), unc(rng)));
+      for (int lc : lcs) shells.push_back(random_shell(rng, {lc, unp(rng), unc(rng)}));
       if (cls % 4 == 1) shells[1].center = shells[0].center;
       if (cls % 5 == 2) shells[2].center = shells[0].center;
       const Basis b(shells, ang);
@@ -187,7 +187,7 @@ TEST_CASE("coulomb_2c(one-centre, one-centre) vs libcint: la, lb <= 10, contract
     for (int lb = 0; lb <= 10; ++lb, ++cls) {
       const Angular ang = (cls % 2 == 0) ? Angular::Spherical : Angular::Cartesian;
       const double omega = omegas[cls % 3];
-      std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
       if (cls % 6 == 0) shells[1].center = shells[0].center;
       const Basis b(shells, ang);
       ref::CintEnv env({&b});

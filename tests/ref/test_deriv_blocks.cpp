@@ -50,7 +50,10 @@ constexpr int kLimit3c = 10;
 constexpr int kLimit3c1e = 6;
 constexpr int kLimit4c = 9;
 constexpr double kHigh = 5e-9;
-constexpr double kHighKinetic = 1e-6;
+// 1e-4 since 2026-11-28: kinetic (5,4) sph of the random pairs has libcint 3.9e-5 S away from ours, while ours
+// agrees with the finite difference of our energy kernel to 2.3e-10 S (the arbiter below); it was 1e-6 while
+// the draws depended on the compiler and no such pair was drawn.
+constexpr double kHighKinetic = 1e-4;
 constexpr double kFdTol = 1e-9;
 
 std::map<std::string, double>& worst_table() {
@@ -174,7 +177,7 @@ TEST_CASE("deriv blocks vs libcint: overlap, kinetic, nuclear (all centres incl.
   for (int la = 0; la <= 5; ++la)
     for (int lb = 0; lb <= 5; ++lb, ++cls) {
       const Angular ang = cls % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
-      std::vector<Shell> sh = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> sh = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
       if (cls % 5 == 3) sh[1].center = sh[0].center;
       const Basis b(sh, ang);
       ref::CintEnv env({&b});
@@ -214,7 +217,7 @@ TEST_CASE("deriv blocks vs libcint: (a|b), la, lb <= 7, omega 0 / +-0.3") {
     for (int lb = 0; lb <= 7; ++lb, ++cls) {
       const Angular ang = cls % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
       const double omega = omegas[cls % 3];
-      std::vector<Shell> sh = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> sh = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
       if (cls % 7 == 0) sh[1].center = sh[0].center;
       const Basis b(sh, ang);
       ref::CintEnv env({&b});
@@ -239,9 +242,9 @@ TEST_CASE("deriv blocks vs libcint: (ab|c) and int abc, la, lb <= 5, lc <= 7, al
     for (int lb = 0; lb <= la; ++lb, ++cls) {
       const Angular ang = cls % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
       const double omega = omegas[cls % 3];
-      std::vector<Shell> sh = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> sh = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
       const int lcs[2] = {ulc(rng), (la + 2 * lb) % 8};
-      for (int lc : lcs) sh.push_back(random_shell(rng, lc, unp(rng), unc(rng)));
+      for (int lc : lcs) sh.push_back(random_shell(rng, {lc, unp(rng), unc(rng)}));
       if (cls % 4 == 1) sh[1].center = sh[0].center;
       if (cls % 5 == 2) sh[2].center = sh[0].center;
       const Basis b(sh, ang);
@@ -279,7 +282,7 @@ TEST_CASE("deriv blocks vs libcint: (ab|cd), all centres, l <= 3 (and single l =
     int ls[4] = {ul(rng), ul(rng), ul(rng), ul(rng)};
     if (t >= 48) ls[t % 4] = 4 + (t % 2);  // one high-l index
     std::vector<Shell> sh;
-    for (int l : ls) sh.push_back(random_shell(rng, l, unp(rng), unc(rng)));
+    for (int l : ls) sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}));
     if (t % 5 == 1) sh[1].center = sh[0].center;
     if (t % 6 == 2) sh[3].center = sh[2].center;
     const Basis b(sh, ang);

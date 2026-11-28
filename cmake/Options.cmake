@@ -137,6 +137,9 @@ function(bite_apply_options tgt)
     target_compile_options(${tgt} PRIVATE -Wall -Wextra -ffp-contract=off)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
       target_compile_options(${tgt} PRIVATE -Wno-psabi)  # GCC notes about 32-byte vector ABI of internal functions
+      # GCC vectorises only from -O3 (GCC 11; cheap vectorisation at -O2 from GCC 12), clang already at -O2.
+      # Measured 2026-11-28, GCC 11.5, unit.test_pair_data: 122 s at -O2, 12.8 s at -O3 (clang 22: 6.7 s).
+      target_compile_options(${tgt} PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
     endif()
     if(BITE_ARCH STREQUAL "x86-64-v3")
       target_compile_options(${tgt} PRIVATE -march=x86-64-v3)

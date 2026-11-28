@@ -167,7 +167,7 @@ TEST_CASE("bounds: Cauchy-Schwarz |(ab|cd)|^2 <= (ab|ab)(cd|cd), 1/r and erf/erf
     for (double w : {0.0, 0.5, -0.5, 4.0, -4.0})
       for (const auto& ls : classes) {
         std::vector<Shell> sh;
-        for (int l : ls) sh.push_back(random_shell(rng, l, unp(rng), unc(rng), 1.5));
+        for (int l : ls) sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}, 1.5));
         const Basis b(sh, ang);
         OpSpec op;
         op.op = Op::Coulomb4c;
@@ -209,7 +209,7 @@ TEST_CASE("bounds: Cauchy-Schwarz |(ab|P)|^2 <= (ab|ab)(P|P), 1/r and erf/erfc a
     for (double w : {0.0, 0.5, -0.5, 4.0, -4.0})
       for (const auto& ls : classes) {
         std::vector<Shell> sh;
-        for (int l : ls) sh.push_back(random_shell(rng, l, unp(rng), unc(rng), 1.5));
+        for (int l : ls) sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}, 1.5));
         const Basis b(sh, ang);
         OpSpec o3, o4, o2;
         o3.op = Op::Coulomb3c;

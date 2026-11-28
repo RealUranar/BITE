@@ -57,7 +57,7 @@ TEST_CASE("deriv invariance: three- and four-centre classes, direct single-centr
     const Angular ang = t % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
     const double omega = omegas[t % 3];
     std::vector<Shell> sh;
-    for (int i = 0; i < 4; ++i) sh.push_back(random_shell(rng, i == 2 ? ul(rng) + 2 : ul(rng) % 3, unp(rng), unc(rng)));
+    for (int i = 0; i < 4; ++i) sh.push_back(random_shell(rng, {i == 2 ? ul(rng) + 2 : ul(rng) % 3, unp(rng), unc(rng)}));
     const bool one_centre = t % 6 == 5;  // all functions on one atom
     if (one_centre)
       for (auto& s : sh) s.center = sh[0].center;
@@ -86,7 +86,7 @@ TEST_CASE("deriv invariance: two-centre classes, d/dA(a,b) = -[d/dA(b,a)]^T with
   for (int l = 0; l <= 5; ++l)
     for (int rep = 0; rep < 2; ++rep, ++t) {
       const Angular ang = t % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
-      std::vector<Shell> sh = {random_shell(rng, l, unp(rng), unc(rng)), random_shell(rng, l, unp(rng), unc(rng))};
+      std::vector<Shell> sh = {random_shell(rng, {l, unp(rng), unc(rng)}), random_shell(rng, {l, unp(rng), unc(rng)})};
       if (rep == 1) sh[1].center = sh[0].center;
       const Basis b(sh, ang);
       const ShellView a = b.shell(0), c = b.shell(1);

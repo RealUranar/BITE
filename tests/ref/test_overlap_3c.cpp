@@ -245,6 +245,9 @@ void check_triple(const std::string& label, const ShellView& sa, const ShellView
   g.cint_vs_dd_by_L[L] = std::max(g.cint_vs_dd_by_L[L], dc);
   g.cint_tol_by_L[L] = std::max(g.cint_tol_by_L[L], max_ratio(cint, exact));
   if (L > kStrictL) return;
+  // libcint itself outside the tolerance of the exact block (recorded above): its deviation from ours says
+  // nothing, ours was checked against the exact block
+  if (!compare(cint, exact).ok) return;
   const CompareResult res = compare(ours, cint);
   const double r = max_ratio(ours, cint);
   if (r > g.cint_rel_of_tol) {
@@ -355,9 +358,9 @@ TEST_CASE("overlap_3c vs libcint/double-double: random triples la, lb <= 6, lc <
     for (int lb = 0; lb <= 6; ++lb)
       for (int lc = 0; lc <= 8; ++lc, ++cls) {
         const Angular ang = (cls % 2 == 0) ? Angular::Spherical : Angular::Cartesian;
-        std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)),
-                                     random_shell(rng, lb, unp(rng), unc(rng)),
-                                     random_shell(rng, lc, unp(rng), unc(rng))};
+        std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}),
+                                     random_shell(rng, {lb, unp(rng), unc(rng)}),
+                                     random_shell(rng, {lc, unp(rng), unc(rng)})};
         switch (cls % 7) {  // coincident centres in all combinations
           case 1: shells[1].center = shells[0].center; break;
           case 2: shells[2].center = shells[0].center; break;

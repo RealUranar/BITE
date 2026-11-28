@@ -249,7 +249,7 @@ TEST_CASE("coulomb_4c(pair, pair) vs libcint: random classes, general contractio
       for (int x = 0; x < 4; ++x) l[x] = (n >> x) & 1;
     }
     std::vector<Shell> sh;
-    for (int x = 0; x < 4; ++x) sh.push_back(random_shell(rng, l[x], unp(rng), unc(rng)));
+    for (int x = 0; x < 4; ++x) sh.push_back(random_shell(rng, {l[x], unp(rng), unc(rng)}));
     switch (n % 6) {  // coincident centres
       case 1: sh[1].center = sh[0].center; break;
       case 2: sh[3].center = sh[2].center; break;

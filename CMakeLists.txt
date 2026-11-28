@@ -63,6 +63,11 @@ if(BITE_BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/reference")
   target_compile_definitions(bite_test_common INTERFACE
     BITE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT BITE_CLANG_CL)
+    # doctest.h includes <ciso646>, which libstdc++ 15 answers with a #warning in every test file; clang shows
+    # #warning even from system headers, so -isystem does not help
+    target_compile_options(bite_test_common INTERFACE "-Wno-#warnings")
+  endif()
 
   function(bite_add_test_exe kind)
     file(GLOB _t CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${kind}/*.cpp")
@@ -104,6 +109,10 @@ if(BITE_BUILD_TESTS)
   bite_add_test_exe(golden)
   if(BITE_WITH_LIBCINT_REF AND TARGET cint_ref)
     bite_add_test_exe(ref cint_ref)
+    # arbiter for disagreements with libcint: the frozen prototype kernels of the stress tool (tests/ref/oracle_arbiter.hpp)
+    file(GLOB _oracle CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/stress/oracle/*.cpp")
+    target_sources(bite_tests_ref PRIVATE ${_oracle})
+    target_include_directories(bite_tests_ref PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/stress")
     # shared libcint adapter / comparison helpers live in reference/*.cpp
     file(GLOB _refsrc CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/reference/*.cpp")
     if(_refsrc)
@@ -200,6 +209,19 @@ if(BITE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install
       -DENV_PREFIX=${BITE_ENV_PREFIX}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake)
   set_tests_properties(install.consumer PROPERTIES LABELS install TIMEOUT 300)
+endif()
+
+# ---- random draws in the tests must not depend on the compiler's evaluation order --------------------
+if(BITE_BUILD_TESTS)
+  find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME tools.rng_order_selftest
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_rng_order.py" --self-test)
+    add_test(NAME tools.rng_order
+      COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_rng_order.py"
+              "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    set_tests_properties(tools.rng_order_selftest tools.rng_order PROPERTIES LABELS tools TIMEOUT 120)
+  endif()
 endif()
 
 # ---- shared build: the Python ctypes example runs against the built library -------------------------

@@ -352,7 +352,7 @@ TEST_CASE("multipole orders 3 and 4 vs libcint: random pairs la, lb <= 8, genera
     for (int la = 0; la <= 8; ++la)
       for (int lb = 0; lb <= 8; ++lb) {
         if ((la + lb) % 2 == (ang == Angular::Spherical ? 1 : 0) && la + lb > 4) continue;  // halve the work
-        std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+        std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
         if ((la + lb) % 5 == 0) shells[1].center = shells[0].center;
         const Basis b(shells, ang);
         const Origin o = {ux(rng), ux(rng), ux(rng)};
@@ -370,7 +370,7 @@ TEST_CASE("one-electron vs double-double: overlap, kinetic, multipoles 1..4; l <
   for (int la = 0; la <= 8; ++la)
     for (int lb = 0; lb <= 8; ++lb, ++cls) {
       const Angular ang = cls % 2 ? Angular::Cartesian : Angular::Spherical;
-      std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
       if (cls % 7 == 3) shells[1].center = shells[0].center;
       const Basis b(shells, ang);
       const Origin o = {ux(rng), ux(rng), ux(rng)};

@@ -233,7 +233,7 @@ TEST_CASE("overlap_3c pair entry points: bit-identical to the ShellView kernel (
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int rep = 0; rep < 12; ++rep) {
       std::vector<Shell> shells;
-      for (int k = 0; k < 6; ++k) shells.push_back(random_shell(rng, ul(rng), unp(rng), unc(rng)));
+      for (int k = 0; k < 6; ++k) shells.push_back(random_shell(rng, {ul(rng), unp(rng), unc(rng)}));
       if (rep % 3 == 1) shells[1].center = shells[0].center;
       const Basis b(shells, ang);
       const ShellView sa = b.shell(0), sb = b.shell(1);
@@ -278,9 +278,9 @@ TEST_CASE("overlap_3c pair entry point vs libcint/double-double: random triples 
   for (const auto& l : classes) {
     const Angular ang = (cls % 2 == 0) ? Angular::Spherical : Angular::Cartesian;
     const bool big = l[0] + l[1] + l[2] > 16;  // keep the double-double reference affordable
-    std::vector<Shell> shells = {random_shell(rng, l[0], big ? 1 : unp(rng), unc(rng)),
-                                 random_shell(rng, l[1], big ? 2 : unp(rng), unc(rng)),
-                                 random_shell(rng, l[2], big ? 1 : unp(rng), unc(rng))};
+    std::vector<Shell> shells = {random_shell(rng, {l[0], big ? 1 : unp(rng), unc(rng)}),
+                                 random_shell(rng, {l[1], big ? 2 : unp(rng), unc(rng)}),
+                                 random_shell(rng, {l[2], big ? 1 : unp(rng), unc(rng)})};
     switch (cls % 6) {
       case 1: shells[1].center = shells[0].center; break;
       case 2: shells[2].center = shells[0].center; break;

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -48,6 +49,13 @@ std::vector<RefRow> load_reference() {
       while (p < end && *p == ' ') ++p;
       if (p >= end) break;
       auto res = std::from_chars(p, end, vals[n]);
+      if (res.ec == std::errc::result_out_of_range) {
+        // libstdc++ 11 calls the table's subnormal entries out of range; strtod reads them (line ends in NUL)
+        char* e = nullptr;
+        vals[n] = std::strtod(p, &e);
+        REQUIRE(std::abs(vals[n]) < 1e-300);
+        res = {e, e == p ? std::errc::invalid_argument : std::errc()};
+      }
       REQUIRE(res.ec == std::errc());
       p = res.ptr;
       ++n;
@@ -147,7 +155,11 @@ TEST_CASE("boys: recursion identities and mmax consistency on 1e5 random T") {
     switch (it % 3) {
       case 0: T = 60.0 * u(rng); break;                       // grid / switch region
       case 1: T = std::pow(10.0, -12.0 + 16.0 * u(rng)); break;  // 1e-12 .. 1e4
-      default: T = boys_switch_T(um(rng)) + (u(rng) - 0.5); break;  // around branch switches
+      default: {  // around branch switches; two statements: the order of the draws must not be the compiler's
+        const double Ts = boys_switch_T(um(rng));
+        T = Ts + (u(rng) - 0.5);
+        break;
+      }
     }
     const int mmax = um(rng);
     boys(mmax, T, F);

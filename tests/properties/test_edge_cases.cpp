@@ -80,7 +80,7 @@ TEST_CASE("edge: coincident centres in every combination (all set partitions), f
         for (int i = 0; i < n; ++i) {
           const int l = (n == 4) ? ul(rng) % 4 : ul(rng);
           L += l;
-          Shell s = random_shell(rng, l, unp(rng), unc(rng), 1.5);
+          Shell s = random_shell(rng, {l, unp(rng), unc(rng)}, 1.5);
           s.center = site[static_cast<std::size_t>(part[static_cast<std::size_t>(i)])];
           sh.push_back(s);
         }
@@ -207,7 +207,7 @@ TEST_CASE("edge: widely separated centres (100 bohr): finite, overlap-type block
       for (const auto& l : ls) {
         std::vector<Shell> sh;
         for (std::size_t i = 0; i < l.size(); ++i) {
-          Shell s = random_shell(rng, l[i], unp(rng), unc(rng), 1.0);
+          Shell s = random_shell(rng, {l[i], unp(rng), unc(rng)}, 1.0);
           s.center = {100.0 * static_cast<double>(i) + 1.0, -100.0 * static_cast<double>(i % 2), 70.0 * static_cast<double>(i)};
           sh.push_back(s);
         }
@@ -229,8 +229,8 @@ TEST_CASE("edge: widely separated centres (100 bohr): finite, overlap-type block
     }
     // 2. (ab|cd) for s pairs on two sites 100 bohr apart is exactly the monopole interaction S_ab S_cd / R
     for (int rep = 0; rep < 4; ++rep) {
-      Shell a = random_shell(rng, 0, unp(rng), unc(rng), 1.0), b = random_shell(rng, 0, unp(rng), unc(rng), 1.0);
-      Shell c = random_shell(rng, 0, unp(rng), unc(rng), 1.0), d = random_shell(rng, 0, unp(rng), unc(rng), 1.0);
+      Shell a = random_shell(rng, {0, unp(rng), unc(rng)}, 1.0), b = random_shell(rng, {0, unp(rng), unc(rng)}, 1.0);
+      Shell c = random_shell(rng, {0, unp(rng), unc(rng)}, 1.0), d = random_shell(rng, {0, unp(rng), unc(rng)}, 1.0);
       const Vec3 A = random_vec(rng, 2.0);
       const Vec3 dir = {60.0, -80.0, 0.0};  // |dir| = 100
       a.center = b.center = A;

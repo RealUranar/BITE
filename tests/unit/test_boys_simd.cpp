@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -46,6 +47,13 @@ std::vector<RefRow> load_reference() {
       while (p < end && *p == ' ') ++p;
       if (p >= end) break;
       auto res = std::from_chars(p, end, vals[n]);
+      if (res.ec == std::errc::result_out_of_range) {
+        // libstdc++ 11 calls the table's subnormal entries out of range; strtod reads them (line ends in NUL)
+        char* e = nullptr;
+        vals[n] = std::strtod(p, &e);
+        REQUIRE(std::abs(vals[n]) < 1e-300);
+        res = {e, e == p ? std::errc::invalid_argument : std::errc()};
+      }
       REQUIRE(res.ec == std::errc());
       p = res.ptr;
       ++n;

@@ -16,6 +16,8 @@
 #include "common/random_shells.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
+#include "oracle/kernels.hpp"
+#include "oracle_arbiter.hpp"
 #include "md/hermite.hpp"
 
 using namespace bite;
@@ -98,7 +100,7 @@ constexpr double kLibcintStrict = 1e-10;  // allowance (x scale) for libcint rou
 
 void check_pair(std::mt19937_64& rng, int la, int lb, std::size_t ncharges, Angular ang, bool coincident) {
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
-  std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))};
+  std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
   if (coincident) shells[1].center = shells[0].center;
   const auto q = make_charges(rng, ncharges, shells[0], shells[1]);
   const Basis basis(shells, ang);
@@ -149,8 +151,18 @@ void check_pair(std::mt19937_64& rng, int la, int lb, std::size_t ncharges, Angu
       wi = i;
     }
   }
-  INFO(what << ": vs libcint worst |d|/tol = " << worst << " at " << wi << " ours=" << ours[wi] << " ref=" << r[wi]);
-  CHECK(worst <= 1.0);
+  std::string why;
+  bool cint_off = false;
+  if (!(worst <= 1.0)) {  // the frozen prototype kernel decides whose deviation it is (oracle_arbiter.hpp)
+    oracle::Workspace ows;
+    Vec orc(n);
+    oracle::nuclear(a, b, q, ang, ows, orc.data());
+    cint_off = libcint_is_off({ours.data(), n}, r, orc, why);
+    if (cint_off) MESSAGE(what << ": libcint deviates beyond its tolerance; " << why);
+  }
+  INFO(what << ": vs libcint worst |d|/tol = " << worst << " at " << wi << " ours=" << ours[wi] << " ref=" << r[wi]
+            << "; " << why);
+  CHECK((worst <= 1.0 || cint_off));
   g_stats.vs_cint = std::max(g_stats.vs_cint, worst);
 }
 

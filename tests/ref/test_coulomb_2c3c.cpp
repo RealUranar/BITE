@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -18,6 +19,8 @@
 #include "bite/basis_io.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
+#include "oracle/kernels.hpp"
+#include "oracle_arbiter.hpp"
 
 using namespace bite;
 using namespace bite::testing;
@@ -82,8 +85,16 @@ double maxabs(const Vec& v) {
 
 // Compares one block (or tensor). kind: 0 = 2c, 1 = 3c. L: total angular momentum of the block
 // (for a whole tensor: the largest in it). high: libcint-limited regime with scale S (see above).
+// oracle: the same block from the frozen prototype kernels; asked only when libcint is outside the tolerance
+// (oracle_arbiter.hpp).
 void check_block(int kind, const std::string& label, const Vec& ours, const Vec& ref, int L, bool high,
-                 double cart_scale = 0.0) {
+                 double cart_scale = 0.0, const std::function<Vec()>& oracle = {}) {
+  std::string why;
+  const auto cint_off = [&] {
+    const bool off = oracle && libcint_is_off(ours, ref, oracle(), why);
+    if (off) MESSAGE(label << ": libcint deviates beyond its tolerance; " << why);
+    return off;
+  };
   REQUIRE(ours.size() == ref.size());
   const double refmax = maxabs(ref);
   double rel_of_tol = 0.0;
@@ -105,9 +116,10 @@ void check_block(int kind, const std::string& label, const Vec& ours, const Vec&
       }
     }
     if (scaled > g_high[kind].abs) g_high[kind] = {scaled, 0.0, label};
+    const bool off = worst_ratio > 1.0 && cint_off();
     INFO(label << " (libcint-limited tolerance): worst excess/S = " << scaled << " at " << wi << " ours=" << ours[wi]
-               << " ref=" << ref[wi] << " max|ref|=" << refmax << " S=" << S);
-    CHECK(worst_ratio <= 1.0);
+               << " ref=" << ref[wi] << " max|ref|=" << refmax << " S=" << S << "; " << why);
+    CHECK((worst_ratio <= 1.0 || off));
     return;
   }
   const CompareResult res = compare(ours, ref);
@@ -115,8 +127,9 @@ void check_block(int kind, const std::string& label, const Vec& ours, const Vec&
   if (rel_of_tol > w.rel_of_tol) w.where = label;
   w.abs = std::max(w.abs, res.max_abs);
   w.rel_of_tol = std::max(w.rel_of_tol, rel_of_tol);
-  INFO(label << ": " << describe(res, ours, ref) << "; max|ref|=" << refmax);
-  CHECK(res.ok);
+  const bool off = !res.ok && cint_off();
+  INFO(label << ": " << describe(res, ours, ref) << "; max|ref|=" << refmax << "; " << why);
+  CHECK((res.ok || off));
 }
 
 // Symmetry partner blocks of our own kernels, same criterion as the reference comparison.
@@ -280,7 +293,12 @@ Vec compare_3c_block(const std::string& label, ref::CintEnv& env, const ShellVie
   const Vec r = cint_block(1, env, ids, omega);
   const int L = sa.l + sb.l + sc.l;
   const bool high = L > kStrictL3c;
-  check_block(1, label, ours, r, L, high, high ? cart_scale_3c(sa, sb, sc, omega, ws) : 0.0);
+  check_block(1, label, ours, r, L, high, high ? cart_scale_3c(sa, sb, sc, omega, ws) : 0.0, [&] {
+    oracle::Workspace ows;
+    Vec o(ours.size());
+    oracle::coulomb_3c(sa, sb, sc, omega, ang, ows, o.data());
+    return o;
+  });
   return ours;
 }
 
@@ -344,8 +362,8 @@ TEST_CASE("coulomb_2c vs libcint: random shell pairs la, lb <= 10, all omegas, s
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la = 0; la <= 10; ++la)
       for (int lb = 0; lb <= 10; ++lb) {
-        std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)),
-                                     random_shell(rng, lb, unp(rng), unc(rng))};
+        std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}),
+                                     random_shell(rng, {lb, unp(rng), unc(rng)})};
         if ((la + lb) % 5 == 0) shells[1].center = shells[0].center;  // coincident centres
         const Basis b(shells, ang);
         const ShellView sa = b.shell(0), sb = b.shell(1);
@@ -360,7 +378,12 @@ TEST_CASE("coulomb_2c vs libcint: random shell pairs la, lb <= 10, all omegas, s
           const std::string label = "(a|b) random la=" + std::to_string(la) + " lb=" + std::to_string(lb) + " " +
                                     ang_name(ang) + " omega=" + std::to_string(omega);
           const bool high = la + lb > kStrictL2c;
-          check_block(0, label, ab, r, la + lb, high, high ? cart_scale_2c(sa, sb, omega, ws) : 0.0);
+          check_block(0, label, ab, r, la + lb, high, high ? cart_scale_2c(sa, sb, omega, ws) : 0.0, [&] {
+            oracle::Workspace ows;
+            Vec o(ab.size());
+            oracle::coulomb_2c(sa, sb, omega, ang, ows, o.data());
+            return o;
+          });
           for (std::size_t x = 0; x < da; ++x)
             for (std::size_t y = 0; y < db; ++y) bat[x * db + y] = ba[y * da + x];
           check_sym(label + " (a|b) vs (b|a)^T", ab, bat);
@@ -422,9 +445,9 @@ TEST_CASE("coulomb_3c vs libcint: random triples la, lb <= 6, lc <= 8, all omega
       for (int lc = 0; lc <= 8; ++lc, ++cls) {
         const Angular ang = (cls % 2 == 0) ? Angular::Spherical : Angular::Cartesian;
         const double omega = kOmegas[cls % 5];
-        std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)),
-                                     random_shell(rng, lb, unp(rng), unc(rng)),
-                                     random_shell(rng, lc, unp(rng), unc(rng))};
+        std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}),
+                                     random_shell(rng, {lb, unp(rng), unc(rng)}),
+                                     random_shell(rng, {lc, unp(rng), unc(rng)})};
         switch (cls % 7) {  // coincident centres in all combinations
           case 1: shells[1].center = shells[0].center; break;
           case 2: shells[2].center = shells[0].center; break;

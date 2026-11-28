@@ -118,7 +118,7 @@ TEST_CASE("screening: Schwarz factors bound (ab|cd), (ab|P), (P|Q) for 1/r, erf,
       int l = ul(rng);
       if (s == 3) l = 5;
       if (s == 7 && ang == Angular::Spherical) l = 6;
-      sh.push_back(random_shell(rng, l, unp(rng), unc(rng), 3.0));
+      sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}, 3.0));
     }
     const Basis b(sh, ang);
     std::vector<kernel::ShellPairData> one;

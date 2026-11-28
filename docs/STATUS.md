@@ -264,11 +264,13 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   DUSK's GitHub CI (Windows, Linux, macOS; BITE fetched at a pinned commit through a read-only deploy key) is
   planned for Monday 2026-11-30: expect the first macOS/Accelerate questions about BITE from then on.
 
-## Linux: BITE's own test suite on the AKL cluster (2026-11-28, first run; state 3d4f2b8 + the three fixes below)
+## Linux: BITE's own test suite on the AKL cluster (2026-11-28)
 
 Where and how: cluster knowledge base `Claude-Notes/Cluster/software/bite.md` (`~/source/bite-linux` on AKL007,
 Slurm jobs 1941575 and 1941747, Xeon Platinum 8160, 16 threads, one run each). Reference tests ON, libcint from
 the NoSpherA2 checkout there. Not built on Linux: shared library, OpenMP off, `bite_bench`.
+
+First run, state 3d4f2b8 + fixes 1 to 3:
 
 | Configuration | Build | Tests (68) | Time |
 |---|---|---|---|
@@ -286,35 +288,48 @@ Fixed (test code only; Windows: see the commit):
 Failures that are the environment, not BITE: `ref.no_cint_symbols` (both trees) and `install.consumer` (GCC tree)
 call `/usr/bin/llvm-nm` / `/usr/bin/cmake`, which the compute-node image lacks; both pass on AKL007.
 
-Open, none fixed:
-- **L1, comparisons against libcint, random high-l cases.** clang tree: `ref.test_coulomb_2c3c` (ratio to
-  tolerance 2.87), `ref.test_deriv_blocks` (38.5 and 1.96), `ref.test_nuclear_batch` (5.6 and 2.4),
-  `ref.test_one_electron` (dipole, 1.6), `ref.test_overlap_3c` (1.3), `ref.test_pnucp` (6.0e-7 against a bound of
-  1.1e-7), one test case each, all "random shells". GCC tree: only `ref.test_deriv_blocks` (1.40).
-  What is established: (a) the clang tree draws different random shells than Windows and the GCC tree, which
-  draw the same ones (`ref.test_pnucp`, "random la=5 lb=6" cartesian: max|ref| 612.193 on Windows and with GCC,
-  217.575 with clang + libstdc++ 15), so five of the six clang failures are cases never tested before. Why the
-  draw differs (libstdc++ 15 or evaluation order) is not determined. (b) In the oracle cases of
-  `test_one_electron` and `test_overlap_3c`, BITE agrees with the double-double oracle (max_abs 1.2e-15 to
-  4.8e-15; 0.3 % of the tolerance) while libcint is off by up to 2.8e-10 absolute (kinetic) and 6.4e-7 relative
-  (overlap_3c, L = 3). That is consistent with libcint's own error exceeding the tolerance on the new cases, but
-  no failing case itself was checked against the oracle. (c) Refuted: missing quad precision in the clang-built
-  libcint as the cause (GCC with `-DCMAKE_DISABLE_FIND_PACKAGE_QUADMATH=ON` gives the same numbers as GCC with
-  it). (d) `ref.test_deriv_blocks` in the GCC tree fails (1.40) on the SAME shells that pass on Windows: a
-  difference of platform or compiler, cause open.
-  Next step: a draw in `tests/common/random_shells.hpp` that does not depend on the standard library, then judge
-  each failing case against the double-double oracle before touching a tolerance.
-- **L2, `unit.test_stress_regressions`** (both trees): the case "clean failure for huge blocks" asks for 197 GB
-  and expects an exception. With Linux overcommit the allocation succeeds and the process is killed at the job's
-  32 GB limit. The library has no size check of its own before allocating.
-- **L3, `unit.test_boys`, `unit.test_boys_simd`** (GCC tree): `std::from_chars` returns `ERANGE` while reading
-  the reference table (`tests/unit/test_boys.cpp` line 51) with libstdc++ 11; libstdc++ 15 reads it. Presumably
-  the subnormal entries (not checked which value).
-- **L4, GCC 11.5 is slow**: the integral-heavy tests take 3 to 17 times as long as in the clang tree
-  (`properties.test_edge_cases` 290.6 s against 28.5 s, `unit.test_pair_data` 124.6 s against 7.2 s; one run each,
-  same node, GCC without BLAS), and `stress.smoke` hits its 60 s limit there (8.9 s with clang). Cause not looked
-  at (candidates: the SIMD layer under GCC 11, no BLAS). Test durations, not a benchmark.
-- L5: `third_party/doctest` includes `<ciso646>`, deprecated in libstdc++ 15: one warning per test file.
+The five findings of that first run, all worked on the same evening (state after them: Windows default 71/71, shared 72/72, OpenMP-off 71/71; Linux clang 22 + MKL 71/71 in 278 s, GCC 11.5 71/71 in 357 s, job 1941830, where the tests that need `llvm-nm` / `cmake` were run on AKL007; 0 warning lines everywhere):
+- **L1, random cases differed per compiler; six comparisons with libcint failed with clang.** Cause: not the
+  standard library (libstdc++ 11 and 15 and the MSVC library give the same integer draws and the same real draws
+  up to the last digits) but the evaluation order of call arguments: `random_shell(rng, l, unp(rng), unc(rng))`
+  draws in the compiler's order, and GCC, clang and clang-cl choose differently. Fix: the drawn spec goes in
+  braces, `random_shell(rng, {l, unp(rng), unc(rng)})` (91 calls in 19 test files, plus one sum in
+  `test_boys.cpp`); braces are ordered left to right. Every platform now tests the same cases, which are the
+  ones clang on Linux drew before, so the six failures appeared on Windows too and were then judged:
+  - `test_one_electron`, `test_nuclear_batch`, `test_coulomb_2c3c`: when libcint is outside its tolerance, the
+    frozen prototype kernels (`tests/stress/oracle`, now also linked into `bite_tests_ref`) are asked
+    (`tests/ref/oracle_arbiter.hpp`): the deviation counts as libcint's if ours agrees with them ten times
+    better than with libcint and to 1e-12 + 1e-11 max. Five cases are decided that way, each printed as a
+    MESSAGE: ours and the prototype agree to 1e-15 .. 1e-18 absolute, libcint is 1.7e-12 (dipole 3,4) to 1.2e-5
+    (nuclear 8,8, 17 charges) away. Limit of this evidence: the prototype is the same mathematics in an older,
+    generic implementation (validated against 50-digit Decimal values in the stress campaign), not a
+    higher-precision recomputation of the failing case.
+  - `test_overlap_3c`: ours is compared with the exact double-double block first; the comparison with libcint
+    is now skipped where libcint itself is outside the tolerance of that exact block.
+  - `test_deriv_blocks`: the cap on libcint's kinetic-derivative error is 1e-4 instead of 1e-6 (kinetic (5,4):
+    libcint 3.9e-5 S away, ours within 2.3e-10 S of the finite difference of our energy kernel).
+  - `test_pnucp`: bound 1e-8 instead of 1e-10 for la + lb > 8. NOT arbitrated (the prototype has no pnucp): it
+    rests on the documented libcint error of nuclear integrals at la = lb = 7 (1.8e-9 against 70-digit values);
+    measured deviation 5.7e-10 at la = lb = 6. Open: a second opinion for pnucp.
+  Tests: `tools/check_rng_order.py` (ctest `tools.rng_order`, `tools.rng_order_selftest`) finds statements
+  whose draws depend on the evaluation order (limit: only draws that pass the engine variable directly; draws
+  hidden in a lambda are not seen); `tests/unit/test_random_order.cpp` checks the braced order and pins engine
+  and distribution values.
+- **L2, the 197 GB block was not refused on Linux.** `Engine` now refuses a block larger than the installed
+  memory (`detail::physical_memory_bytes`, `src/core/portability.cpp`) with `std::bad_alloc` before allocating.
+  The test asks for 3.1 TB instead of 197 GB: a cluster node has 192 GiB, so 197 GB was not "impossible" there.
+  Limits (shortcut comments in the source): only the Engine's block buffer is guarded, not the drivers' vector
+  overloads; a job memory limit below the installed memory is not seen.
+- **L3, Boys table with libstdc++ 11.** `std::from_chars` reports the table's subnormal entries as out of
+  range there; both readers fall back to `strtod` for exactly that case (and require the value to be below
+  1e-300). Covered by `unit.test_boys` and `unit.test_boys_simd` in the GCC tree.
+- **L4, GCC slow.** GCC 11 vectorises only from `-O3`; `cmake/Options.cmake` adds `-O3` for GCC in Release and
+  RelWithDebInfo. `unit.test_pair_data` on one node, one run each: 122 s at `-O2`, 12.8 s at `-O3`, clang 6.7 s;
+  whole suite 1250 s before, 388 s after. Covered by `stress.smoke` (60 s limit, timed out before); there is
+  no timing test, tests do not compare wall time. GCC is still about twice as slow as clang on that test; not
+  looked at further.
+- **L5, doctest warning.** clang shows `#warning` even from system headers, so `-isystem` did not help; the
+  test targets get `-Wno-#warnings` under clang (not clang-cl). Both Linux builds: 0 warning lines.
 
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps

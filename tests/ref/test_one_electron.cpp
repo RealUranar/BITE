@@ -17,6 +17,8 @@
 #include "bite/basis_io.hpp"
 #include "integrals/kernels.hpp"
 #include "libcint_adapter.hpp"
+#include "oracle/kernels.hpp"
+#include "oracle_arbiter.hpp"
 
 using namespace bite;
 using namespace bite::testing;
@@ -38,8 +40,10 @@ Worst g_worst[5];
 int op_ncomp(Op op) { return op == Op::Dipole ? 3 : op == Op::SecondMoment ? 6 : 1; }
 
 // Whole tensor [comp][mu][nu] assembled from shell blocks.
-Vec assemble(const Basis& b, Op op, std::span<const PointCharge> q, const Origin& o) {
+// from_oracle: the same tensor from the frozen prototype kernels (arbiter, oracle_arbiter.hpp)
+Vec assemble(const Basis& b, Op op, std::span<const PointCharge> q, const Origin& o, bool from_oracle = false) {
   kernel::Workspace ws;
+  oracle::Workspace ows;
   const std::size_t n = b.nbf();
   const int nc = op_ncomp(op);
   Vec m(static_cast<std::size_t>(nc) * n * n);
@@ -51,7 +55,14 @@ Vec assemble(const Basis& b, Op op, std::span<const PointCharge> q, const Origin
       const std::size_t di = static_cast<std::size_t>(kernel::block_dim(si, ang));
       const std::size_t dj = static_cast<std::size_t>(kernel::block_dim(sj, ang));
       blk.assign(static_cast<std::size_t>(nc) * di * dj, std::nan(""));
-      switch (op) {
+      if (from_oracle) switch (op) {
+        case Op::Overlap: oracle::overlap(si, sj, ang, ows, blk.data()); break;
+        case Op::Kinetic: oracle::kinetic(si, sj, ang, ows, blk.data()); break;
+        case Op::Nuclear: oracle::nuclear(si, sj, q, ang, ows, blk.data()); break;
+        case Op::Dipole: oracle::multipole(si, sj, o.data(), 1, ang, ows, blk.data()); break;
+        case Op::SecondMoment: oracle::multipole(si, sj, o.data(), 2, ang, ows, blk.data()); break;
+      }
+      else switch (op) {
         case Op::Overlap: kernel::overlap(si, sj, ang, ws, blk.data()); break;
         case Op::Kinetic: kernel::kinetic(si, sj, ang, ws, blk.data()); break;
         case Op::Nuclear: kernel::nuclear(si, sj, q, ang, ws, blk.data()); break;
@@ -149,9 +160,12 @@ void check_op(const std::string& what, const Basis& b, Op op, std::span<const Po
     }
     Worst& w = g_worst_high[static_cast<int>(op)];
     w.abs = std::max(w.abs, worst_scaled);
+    std::string why;
+    const bool cint_off = worst_ratio > 1.0 && libcint_is_off(ours, r, assemble(b, op, q, o, true), why);
+    if (cint_off) MESSAGE(label << ": libcint deviates beyond its tolerance; " << why);
     INFO(label << " (libcint-limited tolerance): worst |d|/max|ref| = " << worst_scaled << " at " << wi
-               << " ours=" << ours[wi] << " ref=" << r[wi] << " max|ref|=" << refmax);
-    CHECK(worst_ratio <= 1.0);
+               << " ours=" << ours[wi] << " ref=" << r[wi] << " max|ref|=" << refmax << "; " << why);
+    CHECK((worst_ratio <= 1.0 || cint_off));
     return;
   }
   const CompareResult res = compare(ours, r);
@@ -161,8 +175,11 @@ void check_op(const std::string& what, const Basis& b, Op op, std::span<const Po
   Worst& w = g_worst[static_cast<int>(op)];
   w.abs = std::max(w.abs, res.max_abs);
   w.rel_of_tol = std::max(w.rel_of_tol, rel_of_tol);
-  INFO(label << ": " << describe(res, ours, r) << "; max|ref|=" << refmax);
-  CHECK(res.ok);
+  std::string why;
+  const bool cint_off = !res.ok && libcint_is_off(ours, r, assemble(b, op, q, o, true), why);
+  if (cint_off) MESSAGE(label << ": libcint deviates beyond its tolerance; " << why);
+  INFO(label << ": " << describe(res, ours, r) << "; max|ref|=" << refmax << "; " << why);
+  CHECK((res.ok || cint_off));
 }
 
 // ---- double-double reference for cartesian overlap / kinetic / dipole -------------------------
@@ -394,8 +411,8 @@ TEST_CASE("one-electron vs libcint: random shell pairs la, lb <= 8, general cont
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la = 0; la <= 8; ++la)
       for (int lb = 0; lb <= 8; ++lb) {
-        std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)),
-                                     random_shell(rng, lb, unp(rng), unc(rng))};
+        std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}),
+                                     random_shell(rng, {lb, unp(rng), unc(rng)})};
         if ((la + lb) % 5 == 0) shells[1].center = shells[0].center;  // coincident centres
         const Basis b(shells, ang);
         const std::vector<PointCharge> q = {{1.3, shells[0].center},
@@ -419,8 +436,8 @@ TEST_CASE("one-electron vs double-double reference: cartesian overlap/kinetic/di
   double worst_ours[3] = {0, 0, 0}, worst_cint[3] = {0, 0, 0};
   for (int la = 0; la <= 8; ++la)
     for (int lb = la % 2; lb <= 8; lb += 2) {
-      std::vector<Shell> shells = {random_shell(rng, la, unp(rng), unc(rng)),
-                                   random_shell(rng, lb, unp(rng), unc(rng))};
+      std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}),
+                                   random_shell(rng, {lb, unp(rng), unc(rng)})};
       const Basis b(shells, Angular::Cartesian);
       const ShellView sa = b.shell(0), sb = b.shell(1);
       const Origin o = {ux(rng), ux(rng), ux(rng)};

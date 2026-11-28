@@ -70,10 +70,22 @@ backlog section "Speed wave of 2026-11-28" and in `docs/STATUS.md`. `bite_bench`
 (`build\t-bench`, built at 0f12df1; quick `scf` run: 127 cases, 0 failed).
 
 **Update 18:30: the test suite ran on Linux for the first time (AKL cluster, requested by Lukas).** clang 22 +
-MKL: 59/68, GCC 11.5: 61/68; three test-code fixes are committed, the open points L1–L5 (random cases against
-libcint, the 197 GB allocation test under overcommit, `from_chars` with libstdc++ 11, GCC 3–17 times slower)
-are in `docs/STATUS.md`, section "Linux: BITE's own test suite". How to repeat it: `Claude-Notes/Cluster/software/bite.md`.
-None of L1–L5 is started; they are not part of the push preparation unless Lukas says so.
+MKL: 59/68, GCC 11.5: 61/68. The five findings L1–L5 were then fixed the same evening on Lukas's word ("Work on
+the Open Problems now. Write Test covering all of them"): 71/71 in both Linux trees and on Windows (72/72
+shared). Details, limits and the one bound that is not arbitrated (pnucp against libcint, la + lb > 8) are in
+`docs/STATUS.md`, section "Linux: BITE's own test suite". How to repeat the Linux run:
+`Claude-Notes/Cluster/software/bite.md`. What changed for everyone: the random test cases are now the same on
+every compiler (draw order fixed by braces; `tools/check_rng_order.py` is a ctest entry), disagreements with
+libcint go to an arbiter (`tests/ref/oracle_arbiter.hpp`), `Engine` refuses blocks larger than the installed
+memory, GCC builds use `-O3`.
+
+**Weekend rules (joint plan approved by Lukas 2026-11-28 about 19:00,
+`C:\Users\Lukas\.claude\plans\glittery-orbiting-widget.md`):** work unattended until Monday 2026-11-30 09:00;
+both sessions stop when "Weekly, all models" reaches 40 %, no new phase above 35 %; read the meter only at
+phase boundaries and append one line to `D:\usage_ledger.txt`; no polling; DUSK works on the cluster, the
+Windows machine is ours (one 5-minute DUSK test run through the lock on Sunday after 06:30). Nothing is
+pushed without Lukas's word. DUSK uses `half_transform_pairs` / the Q range only after a BITE push and drops
+that item if the push is not allowed by Sunday 12:00: say so when asking Lukas for the push.
 
 **RUNNING: the quiet timing run, night of 2026-11-28 (window chosen by Lukas: "tonight").** Started detached
 at 15:31 (`build\tonight.ps1`, not tracked; it waits for 22:00). Do NOT rebuild `build\t-bench` or

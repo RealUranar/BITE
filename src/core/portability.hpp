@@ -53,4 +53,9 @@ inline void aligned_free(void* p) noexcept {
 #endif
 }
 
+/// Installed physical memory in bytes; SIZE_MAX if the system does not tell (core/portability.cpp).
+/// A request above it can never succeed. Linux with overcommit grants it anyway and kills the process
+/// while the block is filled, so callers that size a block from user input compare against this first.
+std::size_t physical_memory_bytes() noexcept;
+
 }  // namespace bite::detail

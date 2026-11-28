@@ -106,7 +106,7 @@ TEST_CASE("deriv fd: overlap, kinetic, nuclear (+charges), multipole (+origin), 
   for (int la = 0; la <= 5; ++la)
     for (int lb = 0; lb <= 4; ++lb, ++cls) {
       const Angular ang = cls % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
-      const Basis b({random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng))}, ang);
+      const Basis b({random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})}, ang);
       Movable m(b);
       const ShellView &a = m.v[0], &bb = m.v[1];
       const std::size_t n2 = dim(a, ang) * dim(bb, ang);
@@ -161,8 +161,8 @@ TEST_CASE("deriv fd: (ab|c), int abc, all centres") {
     for (int lb = 0; lb <= la; ++lb, ++cls) {
       const Angular ang = cls % 2 == 0 ? Angular::Spherical : Angular::Cartesian;
       const double omega = omegas[cls % 3];
-      std::vector<Shell> sh = {random_shell(rng, la, unp(rng), unc(rng)), random_shell(rng, lb, unp(rng), unc(rng)),
-                               random_shell(rng, ulc(rng), unp(rng), unc(rng))};
+      std::vector<Shell> sh = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)}),
+                               random_shell(rng, {ulc(rng), unp(rng), unc(rng)})};
       if (cls % 4 == 1) sh[2].center = sh[0].center;
       const Basis b(sh, ang);
       Movable m(b);
@@ -191,7 +191,7 @@ TEST_CASE("deriv fd: (ab|cd), all centres") {
     int ls[4] = {ul(rng), ul(rng), ul(rng), ul(rng)};
     if (t >= 14) ls[t % 4] = 4 + t % 2;
     std::vector<Shell> sh;
-    for (int l : ls) sh.push_back(random_shell(rng, l, unp(rng), unc(rng)));
+    for (int l : ls) sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}));
     if (t % 3 == 1) sh[3].center = sh[0].center;
     const Basis b(sh, ang);
     Movable m(b);

@@ -208,12 +208,12 @@ TEST_CASE("maximum angular momentum: (10,10|10,10), (10,10|10,0) and clean failu
   bool fin2 = true;
   for (double t : y) fin2 &= std::isfinite(t);
   CHECK(fin2);
-  // a block that cannot be allocated: (10,10|10,10) cartesian with 6 general contractions per shell
-  // (396^4 doubles = 197 GB) must fail with an exception, not overflow or crash (not under ASan, see top)
+  // a block that cannot be allocated: (10,10|10,10) cartesian with 12 general contractions per shell
+  // (792^4 doubles = 3.1 TB, more than the memory of any machine this runs on) must fail with an exception,
+  // not overflow, crash or get the process killed (Linux overcommit; not under ASan, see top)
   if (!BITE_TEST_ASAN) {
-    std::vector<double> co(6, 0.0);
-    for (int k = 0; k < 6; ++k) co[static_cast<std::size_t>(k)] = 1.0;
-    const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 6)}, Angular::Cartesian);
+    std::vector<double> co(12, 1.0);
+    const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 12)}, Angular::Cartesian);
     CHECK_THROWS(ec.coulomb(big.shell(0), big.shell(0), big.shell(0), big.shell(0)));
   }
 }

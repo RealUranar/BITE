@@ -29,7 +29,7 @@ std::vector<PointCharge> charges3(std::mt19937_64& rng) {
 std::vector<Shell> shells_for(std::mt19937_64& rng, const std::vector<int>& ls) {
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   std::vector<Shell> v;
-  for (int l : ls) v.push_back(random_shell(rng, l, unp(rng), unc(rng)));
+  for (int l : ls) v.push_back(random_shell(rng, {l, unp(rng), unc(rng)}));
   return v;
 }
 

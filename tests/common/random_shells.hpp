@@ -42,6 +42,13 @@ inline Shell random_shell(std::mt19937_64& rng, int l, int nprim, int ncontr, do
   return s;
 }
 
+/// For a spec that is itself drawn: random_shell(rng, {l, unp(rng), unc(rng)}). The braces fix the order of the
+/// draws (left to right); as separate call arguments their order is the compiler's choice, and GCC and clang
+/// then test different shells (tools/check_rng_order.py finds such statements).
+inline Shell random_shell(std::mt19937_64& rng, ShellSpec sp, double box = 2.0) {
+  return random_shell(rng, sp.l, sp.nprim, sp.ncontr, box);
+}
+
 inline Basis random_basis(std::mt19937_64& rng, const std::vector<ShellSpec>& specs, Angular angular,
                           double box = 2.0, Normalization norm = Normalization::Unit) {
   std::vector<Shell> shells;

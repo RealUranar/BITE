@@ -49,7 +49,7 @@ OpSpec make_op(std::mt19937_64& rng, Op op, int order = 0, double omega = 0.0) {
 std::vector<Shell> make_shells(std::mt19937_64& rng, const std::vector<int>& ls, double box = 2.0) {
   std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   std::vector<Shell> sh;
-  for (int l : ls) sh.push_back(random_shell(rng, l, unp(rng), unc(rng), box));
+  for (int l : ls) sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}, box));
   return sh;
 }
 
