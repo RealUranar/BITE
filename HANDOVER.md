@@ -64,12 +64,24 @@ at f5cce77: default 65/65, shared 66/66, OpenMP-off/BLAS-none 65/65, 0 excerpt p
 `tools\verify3.ps1` runs the three configurations and the excerpt check and writes `build\verify3.txt`
 (about 15 minutes; run it in the background).
 
-**Update 15:10: the wave A–E is finished and merged** (one commit per agent after fe72fe5; verified default
+**Update 15:35: the wave A–E is finished and merged** (one commit per agent after fe72fe5; verified default
 68/68, shared 69/69, OpenMP-off/BLAS-none 68/68). Results, open findings F1–F3 and what is left are in the
-backlog section "Speed wave of 2026-11-28" and in `docs/STATUS.md`. NEXT: build `bite_bench` (never compiled
-with the five new case files together), then the quiet timing run of the `scf` suite (take the lock, see
-"Commands"), then numbers into `docs/benchmarks.md`, delete the `_v0` paths that lost or won clearly, look at
-F1–F3, and only then ask Lukas for the push. Before deleting any agent worktree: each contains a `.mambaenv`
+backlog section "Speed wave of 2026-11-28" and in `docs/STATUS.md`. `bite_bench` builds with the five case files
+(`build\t-bench`, built at 0f12df1; quick `scf` run: 127 cases, 0 failed).
+
+**RUNNING: the quiet timing run, night of 2026-11-28 (window chosen by Lukas: "tonight").** Started detached
+at 15:31 (`build\tonight.ps1`, not tracked; it waits for 22:00). Do NOT rebuild `build\t-bench` or
+`build\t-bench-eb8e903` before it has ended, and build nothing between 22:00 and 06:30.
+- Part 1, 22:00–02:00: `scf` suite in rounds (all old/new comparisons of the wave and "build_jk scaling"),
+  results `bench\results\overnight-2026-11-28-scf\` (`scf-rNN.json`, `driver.log`, `DONE` when finished).
+- Part 2, until 06:30: suite `all`, the binary of 2026-11-26 (`build\t-bench-eb8e903`, commit eb8e903) and the
+  new one alternating, results `bench\results\overnight-2026-11-28-ab\` (`ab2-base-N-rNN.json`, `ab2-new-N-rNN.json`).
+- The driver writes HELD / RELEASED into `D:\bench_running.lock` itself (changed in cc58d0d).
+NEXT (fresh session, after 06:30): check both `driver.log` files (rounds done, load), summarise with
+`py -3.12 tools\overnight_summary.py` (written for the run of 2026-11-26; check that it reads the "vs old"
+case names), put the numbers with n and 95 % intervals into `docs/benchmarks.md` and the backlog, delete each
+`_v0` path whose comparison is settled (for the B tensor: if there is no difference, keep the simpler old path
+for the two existing functions), look at F1–F3, run `tools\verify3.ps1`, and only then ask Lukas for the push. Before deleting any agent worktree: each contains a `.mambaenv`
 JUNCTION to the main checkout's toolchain; remove the junction itself first (`cmd /c rmdir <worktree>\.mambaenv`),
 never delete the worktree directory recursively through it. The paragraph below describes the wave as it ran.
 
