@@ -264,6 +264,58 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   DUSK's GitHub CI (Windows, Linux, macOS; BITE fetched at a pinned commit through a read-only deploy key) is
   planned for Monday 2026-11-30: expect the first macOS/Accelerate questions about BITE from then on.
 
+## Linux: BITE's own test suite on the AKL cluster (2026-11-28, first run; state 3d4f2b8 + the three fixes below)
+
+Where and how: cluster knowledge base `Claude-Notes/Cluster/software/bite.md` (`~/source/bite-linux` on AKL007,
+Slurm jobs 1941575 and 1941747, Xeon Platinum 8160, 16 threads, one run each). Reference tests ON, libcint from
+the NoSpherA2 checkout there. Not built on Linux: shared library, OpenMP off, `bite_bench`.
+
+| Configuration | Build | Tests (68) | Time |
+|---|---|---|---|
+| conda-forge clang 22 (libstdc++ 15.2) + static MKL + Intel OpenMP | ok after fix 1; 69 warning lines, all `<ciso646>` from `third_party/doctest` | 59 passed, 9 failed | 297 s |
+| system GCC 11.5 + libgomp, no BLAS (`linux-gcc-release`) | ok, 0 warning lines | 61 passed, 7 failed | 1250 s |
+
+Fixed (test code only; Windows: see the commit):
+1. `tests/properties/test_ao_grid.cpp`, `tests/ref/test_deriv_fast_coulomb.cpp` lacked `#include <stdexcept>`
+   (compile error with clang + libstdc++ 15).
+2. `examples/run_install_test.cmake` expected `lib/cmake/bite`; GNUInstallDirs installs to `lib64` there.
+3. Same script: the C compiler of the consumers was derived only from names that start with `clang++` / `g++`;
+   conda's `x86_64-conda-linux-gnu-clang++` fell through to the system `cc`, which rejects `-fopenmp=libiomp5`.
+   After 2 and 3 `install.consumer` passes in both trees (run on AKL007).
+
+Failures that are the environment, not BITE: `ref.no_cint_symbols` (both trees) and `install.consumer` (GCC tree)
+call `/usr/bin/llvm-nm` / `/usr/bin/cmake`, which the compute-node image lacks; both pass on AKL007.
+
+Open, none fixed:
+- **L1, comparisons against libcint, random high-l cases.** clang tree: `ref.test_coulomb_2c3c` (ratio to
+  tolerance 2.87), `ref.test_deriv_blocks` (38.5 and 1.96), `ref.test_nuclear_batch` (5.6 and 2.4),
+  `ref.test_one_electron` (dipole, 1.6), `ref.test_overlap_3c` (1.3), `ref.test_pnucp` (6.0e-7 against a bound of
+  1.1e-7), one test case each, all "random shells". GCC tree: only `ref.test_deriv_blocks` (1.40).
+  What is established: (a) the clang tree draws different random shells than Windows and the GCC tree, which
+  draw the same ones (`ref.test_pnucp`, "random la=5 lb=6" cartesian: max|ref| 612.193 on Windows and with GCC,
+  217.575 with clang + libstdc++ 15), so five of the six clang failures are cases never tested before. Why the
+  draw differs (libstdc++ 15 or evaluation order) is not determined. (b) In the oracle cases of
+  `test_one_electron` and `test_overlap_3c`, BITE agrees with the double-double oracle (max_abs 1.2e-15 to
+  4.8e-15; 0.3 % of the tolerance) while libcint is off by up to 2.8e-10 absolute (kinetic) and 6.4e-7 relative
+  (overlap_3c, L = 3). That is consistent with libcint's own error exceeding the tolerance on the new cases, but
+  no failing case itself was checked against the oracle. (c) Refuted: missing quad precision in the clang-built
+  libcint as the cause (GCC with `-DCMAKE_DISABLE_FIND_PACKAGE_QUADMATH=ON` gives the same numbers as GCC with
+  it). (d) `ref.test_deriv_blocks` in the GCC tree fails (1.40) on the SAME shells that pass on Windows: a
+  difference of platform or compiler, cause open.
+  Next step: a draw in `tests/common/random_shells.hpp` that does not depend on the standard library, then judge
+  each failing case against the double-double oracle before touching a tolerance.
+- **L2, `unit.test_stress_regressions`** (both trees): the case "clean failure for huge blocks" asks for 197 GB
+  and expects an exception. With Linux overcommit the allocation succeeds and the process is killed at the job's
+  32 GB limit. The library has no size check of its own before allocating.
+- **L3, `unit.test_boys`, `unit.test_boys_simd`** (GCC tree): `std::from_chars` returns `ERANGE` while reading
+  the reference table (`tests/unit/test_boys.cpp` line 51) with libstdc++ 11; libstdc++ 15 reads it. Presumably
+  the subnormal entries (not checked which value).
+- **L4, GCC 11.5 is slow**: the integral-heavy tests take 3 to 17 times as long as in the clang tree
+  (`properties.test_edge_cases` 290.6 s against 28.5 s, `unit.test_pair_data` 124.6 s against 7.2 s; one run each,
+  same node, GCC without BLAS), and `stress.smoke` hits its 60 s limit there (8.9 s with clang). Cause not looked
+  at (candidates: the SIMD layer under GCC 11, no BLAS). Test durations, not a benchmark.
+- L5: `third_party/doctest` includes `<ciso646>`, deprecated in libstdc++ 15: one warning per test file.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.

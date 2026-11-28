@@ -69,6 +69,12 @@ at f5cce77: default 65/65, shared 66/66, OpenMP-off/BLAS-none 65/65, 0 excerpt p
 backlog section "Speed wave of 2026-11-28" and in `docs/STATUS.md`. `bite_bench` builds with the five case files
 (`build\t-bench`, built at 0f12df1; quick `scf` run: 127 cases, 0 failed).
 
+**Update 18:30: the test suite ran on Linux for the first time (AKL cluster, requested by Lukas).** clang 22 +
+MKL: 59/68, GCC 11.5: 61/68; three test-code fixes are committed, the open points L1–L5 (random cases against
+libcint, the 197 GB allocation test under overcommit, `from_chars` with libstdc++ 11, GCC 3–17 times slower)
+are in `docs/STATUS.md`, section "Linux: BITE's own test suite". How to repeat it: `Claude-Notes/Cluster/software/bite.md`.
+None of L1–L5 is started; they are not part of the push preparation unless Lukas says so.
+
 **RUNNING: the quiet timing run, night of 2026-11-28 (window chosen by Lukas: "tonight").** Started detached
 at 15:31 (`build\tonight.ps1`, not tracked; it waits for 22:00). Do NOT rebuild `build\t-bench` or
 `build\t-bench-eb8e903` before it has ended, and build nothing between 22:00 and 06:30.
