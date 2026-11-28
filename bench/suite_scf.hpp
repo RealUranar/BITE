@@ -508,6 +508,99 @@ void suite_scf_threaded(Ctx& c) {
   }
 }
 
+}  // namespace (bench/main.cpp's anonymous namespace)
+namespace bite::drv {
+// src/drivers/jk_direct.cpp: the build_jk before the thread-scaling rework, kept for the same-binary A/B below
+void build_jk_v0(const Basis& orb, std::size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt);
+}  // namespace bite::drv
+namespace {
+
+// build_jk thread scaling (K3): J + K for one core-Hamiltonian density of molecules of sucrose size (water18:
+// compact, 432 functions; eicosane: linear, 490) and of decane (250), at 1 .. 32 threads; the present build_jk
+// ("new") against build_jk_v0 ("old") in this binary, after one untimed warm-up pair, order alternating, best /
+// median / max of 5. Efficiency is against the 1-thread time of the same case, which runs at single-core boost
+// clock: on the i9-13900 sustained all-core load is power-limited (P-core about 4.8 GHz at 1 thread, 3.8 at 8,
+// 2.8 at 24), so it is not an algorithmic efficiency. One case per (system, thread count): --filter "@8t" or
+// "water18" selects. Not in --quick.
+void suite_scf_jk_scaling(Ctx& c) {
+  if (c.opt.quick) return;
+  constexpr double kAng = 1.8897261246;  // bohr per angstrom
+  std::vector<Atom> w18;  // 18 waters on a 3 x 3 x 2 grid, O-O 3.0 A (compact, 54 atoms, 432 functions)
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      for (int k = 0; k < 2; ++k)
+        for (Atom a : testing::water()) {
+          a.position[0] += 3.0 * kAng * i;
+          a.position[1] += 3.0 * kAng * j;
+          a.position[2] += 3.0 * kAng * k;
+          w18.push_back(a);
+        }
+  for (const auto& [label, atoms] : {std::pair<const char*, std::vector<Atom>>{"water18", w18},
+                                     std::pair<const char*, std::vector<Atom>>{"eicosane", testing::alkane(20)},
+                                     std::pair<const char*, std::vector<Atom>>{"decane", testing::decane()}}) {
+    const std::string base = std::string("build_jk scaling ") + label + "/def2-SVP";
+    bool any = false;
+    for (int nt : {1, 2, 4, 8, 16, 24, 32})
+      any = any || c.opt.filter.empty() || ("scf/" + base + " @" + std::to_string(nt) + "t").find(c.opt.filter) != std::string::npos;
+    if (!any) continue;
+    const Basis o = load_basis(atoms, "def2-svp");
+    const std::size_t nb2 = o.nbf() * o.nbf();
+    const std::vector<double> D = testing::core_density(o, atoms);
+    std::printf("[scf  ] %s: %zu functions, %zu shells\n", base.c_str(), o.nbf(), o.nshell());
+    std::vector<double> a(2 * nb2), b(2 * nb2);
+    double t1 = 0.0;
+    for (int nt : {1, 2, 4, 8, 16, 24, 32}) {
+      const std::string name = base + " @" + std::to_string(nt) + "t";
+      if (!c.opt.filter.empty() && ("scf/" + name).find(c.opt.filter) == std::string::npos) continue;
+      ExecOptions eo;
+      eo.nthreads = nt;
+      std::vector<double> tn, to;
+      // r = 0 is an untimed warm-up pair: the first seconds of all-core load run at a higher clock than the
+      // sustained (power-limited) state that an SCF sees, so it would favour whichever side runs first. The
+      // order of the two sides alternates between repetitions for the same reason.
+      for (int r = 0; r <= 5; ++r) {
+        for (int side = 0; side < 2; ++side) {
+          const bool run_new = (side == 0) == (r % 2 == 0);
+          const double t0 = now_s();
+          if (run_new) build_jk(o, 1, D.data(), a.data(), a.data() + nb2, eo);
+          else drv::build_jk_v0(o, 1, D.data(), b.data(), b.data() + nb2, eo);
+          if (r > 0) (run_new ? tn : to).push_back(now_s() - t0);
+        }
+        if (r == 0) {
+          double dmax = 0.0, amax = 0.0;
+          for (std::size_t i = 0; i < a.size(); ++i) {
+            dmax = std::max(dmax, std::fabs(a[i] - b[i]));
+            amax = std::max(amax, std::fabs(a[i]));
+          }
+          const bool ok = dmax <= 1e-12 * amax && std::isfinite(dmax);
+          std::printf("[scf  ] %-44s new vs old max|diff| %.2e = %.1e relative %s\n", name.c_str(), dmax, dmax / amax,
+                      ok ? "ok" : "MISMATCH");
+          if (!ok) c.failures.push_back("scf/" + name);
+        }
+      }
+      const double nmin = *std::min_element(tn.begin(), tn.end()), nmax = *std::max_element(tn.begin(), tn.end());
+      const double omin = *std::min_element(to.begin(), to.end()), omax = *std::max_element(to.begin(), to.end());
+      if (nt == 1) t1 = nmin;
+      std::printf("[scf  ] %-44s new %7.3f s [med %7.3f max %7.3f]", name.c_str(), nmin, detail::median(tn), nmax);
+      if (t1 > 0.0) std::printf(" x%5.2f eff %3.0f%%", t1 / nmin, 100.0 * t1 / nmin / nt);
+      std::printf("  old %7.3f s [med %7.3f max %7.3f]  new/old %.3f (med %.3f)  N=5\n", omin, detail::median(to), omax,
+                  nmin / omin, detail::median(tn) / detail::median(to));
+      std::fflush(stdout);
+      Result res;
+      res.suite = "scf";
+      res.name = name + " vs old";
+      res.n_tuples = res.n_timed = 1;
+      res.n_integrals = std::pow(static_cast<double>(o.nbf()), 4) / 8.0;
+      res.gt_min = nmin;
+      res.gt_med = detail::median(tn);
+      res.lc_min = omin;
+      res.lc_med = detail::median(to);
+      res.ratio = nmin / omin;
+      c.results.push_back(std::move(res));
+    }
+  }
+}
+
 void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 1: ao_values, single thread (pinned if --pin), new vs scalar reference in this binary\n");
   suite_scf_ao(c);
@@ -518,4 +611,5 @@ void suite_scf(Ctx& c) {
 #endif
   std::printf("[scf  ] part 2: threaded drivers, thread pinning released\n");
   suite_scf_threaded(c);
+  suite_scf_jk_scaling(c);
 }

@@ -1344,7 +1344,7 @@ Before the main loop the constructor of `Contract3` drops whole pairs: with $x_{
 
 $$ w = \max\big(D^{\max}_{ab}, D^{\max}_{cd}\ [J];\ D^{\max}_{ac}, D^{\max}_{ad}, D^{\max}_{bc}, D^{\max}_{bd}\ [K]\big), \qquad \text{skip if } Q_{ab}Q_{cd}\min(1, w) < \tau. $$
 
-**Code.** The lambdas `weight` and `skip` in `jk_direct.cpp` (lines 111–122) implement this formula literally. Pairs are pre-filtered: a pair $p$ is kept only if $Q_p \max_q Q_q \min(1, \max D^{\max}) \ge \tau$ (line 97). All $Q$ values here are exact (`PairTable` with `want_q`).
+**Code.** The struct `Bra` and the lambdas `bra` and `skip` in `jk_direct.cpp` (lines 120–133) implement this formula. The test runs twice per quartet (cost model and chunk loop, about $1.5\times10^8$ times each for 430 functions), so the bra part ($Q_{ab}$, $D^{\max}_{ab}$, the two rows of $D^{\max}$ of the bra shells) is formed once per bra row and the per-pair data are kept in contiguous arrays; the maxima are exact, so the decisions are those of the plain formula. Pairs are pre-filtered: a pair $p$ is kept only if $Q_p \max_q Q_q \min(1, \max D^{\max}) \ge \tau$ (line 103). All $Q$ values here are exact (`PairTable` with `want_q`).
 
 **Error.** `fock.hpp` states that each skipped quartet changes an element of $J$ or $K$ by at most $n_{\mathrm{func}}^2\,\tau\max(1,\max|D|)$, and gives the measured deviation from the unscreened build: $\le 10^{-15}$ relative to $\max|J|$, $\max|K|$ at the default threshold; at 1e-12 / 1e-9 the absolute error is $\le 8\times10^{-13}$ / $8\times10^{-10}$ (`tests/ref/test_contracted_jk.cpp`, water dimer 10 Å apart).
 
@@ -1734,7 +1734,7 @@ Check for a quartet with four different shells ($f = 8$): the true contribution 
 
 **Code.** The update of one quartet:
 
-Source: `src/drivers/jk_direct.cpp` lines 184–210
+Source: `src/drivers/jk_direct.cpp` lines 197–223
 ```cpp
         const double deg = (I != Jn ? 2.0 : 1.0) * (Kn != Ln ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
         if (deg != 1.0)
@@ -1765,13 +1765,13 @@ Source: `src/drivers/jk_direct.cpp` lines 184–210
                 Ja[ia * n + ib] += s;
 ```
 
-Each quartet block comes from `kernel::coulomb_4c` on pair data built once per call (`PairTable`). The innermost loop runs along rows of length $n$ of $D$ and of the accumulator, so loads and stores are contiguous. The $K$ part (lines 212–232) does the same with the four cross terms. With `ExecOptions::nonsymmetric_k` the antisymmetric parts $D^a = (D - D^T)/2$ are appended as $n_d$ further densities that only the $K$ part sees (`ndk` $= 2 n_d$), and the result is $K = 	frac18(K^{\mathrm{acc}}[D^s] + K^{\mathrm{acc}}[D^s]^T) + 	frac18(K^{\mathrm{acc}}[D^a] - K^{\mathrm{acc}}[D^a]^T)$: the four mirror images of a quartet contribute $K^{\mathrm{acc}}[D^T]^T$, which is $+K^{\mathrm{acc}}[D^s]^T$ for the symmetric and $-K^{\mathrm{acc}}[D^a]^T$ for the antisymmetric part.
+Each quartet block comes from `kernel::coulomb_4c` on pair data built once per call (`PairTable`). The innermost loop runs along rows of length $n$ of $D$ and of the accumulator, so loads and stores are contiguous. The $K$ part (lines 225–245) does the same with the four cross terms. With `ExecOptions::nonsymmetric_k` the antisymmetric parts $D^a = (D - D^T)/2$ are appended as $n_d$ further densities that only the $K$ part sees (`ndk` $= 2 n_d$), and the result is $K = 	frac18(K^{\mathrm{acc}}[D^s] + K^{\mathrm{acc}}[D^s]^T) + 	frac18(K^{\mathrm{acc}}[D^a] - K^{\mathrm{acc}}[D^a]^T)$: the four mirror images of a quartet contribute $K^{\mathrm{acc}}[D^T]^T$, which is $+K^{\mathrm{acc}}[D^s]^T$ for the symmetric and $-K^{\mathrm{acc}}[D^a]^T$ for the antisymmetric part.
 
 **Quartet loop and chunking.** The kept pairs (section 5.2) are in natural order; quartets are numbered linearly $L = p(p+1)/2 + q$, $q \le p$. The number of chunks is $\mathrm{clamp}(N_Q/64, 1, 512)$; chunk boundaries are placed where the accumulated quartet cost reaches total$/n_{\mathrm{chunk}}$ (cost $w_p w_q$, $\times 0.01$ for screened quartets). The boundaries do not depend on $n_t$. Inside a chunk, quartets are visited in tiles of `kTile` = 32 ket pairs: for each tile all bra rows of the chunk pass over it, so the ket pair data stay in cache. The order depends only on the chunk.
 
 **Ordered fold and the memory cap (defect D8).** Every chunk has a buffer of $n_d n^2$ doubles per requested matrix, folded in chunk order by `OrderedFold` (section 6.3). Before defect D8 was fixed, the number of buffers was unbounded (one per chunk in flight, up to 512). Now a chunk may start only when the chunk `window` places earlier has been folded:
 
-Source: `src/drivers/jk_direct.cpp` lines 160–165
+Source: `src/drivers/jk_direct.cpp` lines 173–178
 ```cpp
   // Memory bound: chunk c may start only once chunk c - window has been folded, so at most `window` chunk
   // buffers exist at a time (window = opt.buffer_bytes / buffer size, >= 1). Chunks are handed out in
@@ -1781,7 +1781,7 @@ Source: `src/drivers/jk_direct.cpp` lines 160–165
   const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
 ```
 
-Source: `src/drivers/jk_direct.cpp` lines 251–256
+Source: `src/drivers/jk_direct.cpp` lines 266–271
 ```cpp
   parallel_tasks(nch, nt, [&](size_t c, ThreadState& st) {
     {
@@ -1793,11 +1793,13 @@ Source: `src/drivers/jk_direct.cpp` lines 251–256
 
 A thread waits on a condition variable until `c < folded + window`. After a chunk finishes, `folded` advances over the completed prefix and all waiters are woken. If a chunk throws, `aborted` releases the waiters and `parallel_tasks` rethrows. With `buffer_bytes` below $n_t \times$ buffer size some threads idle; the values do not change (`docs/verification.md`, limitations).
 
-After the loop, lines 268–279 form $J = \frac14(J^{\mathrm{acc}} + (J^{\mathrm{acc}})^T)$ and $K = \frac18(K^{\mathrm{acc}} + (K^{\mathrm{acc}})^T)$ element by element. The `omega` of the call reaches `coulomb_4c` and the Schwarz factors, so range-separated exchange is `build_jk` with $\omega \ne 0$ (`fock.hpp`).
+After the loop, lines 290–305 form $J = \frac14(J^{\mathrm{acc}} + (J^{\mathrm{acc}})^T)$ and $K = \frac18(K^{\mathrm{acc}} + (K^{\mathrm{acc}})^T)$ element by element. The `omega` of the call reaches `coulomb_4c` and the Schwarz factors, so range-separated exchange is `build_jk` with $\omega \ne 0$ (`fock.hpp`).
 
 **Error.** Rounding level plus the screening of section 5.2. Bit-identical for every thread count (fixed chunks, ordered fold, window affects only timing).
 
 **Effect.** `docs/benchmarks.md`: J+K benzene/def2-SVP 0.483 s / 0.0851 s / 0.0518 s at 1 / 8 / 32 threads, 0.66 / 0.73 / 1.02 of the libcint loop and 0.42–0.80 of the dense route; decane/def2-SVP 0.78–0.85 of libcint. `docs/STATUS.md` records 64–74 % 8-thread efficiency for `build_jk`, with the loss in the chunk work and no simple fix found.
+
+**Thread scaling, measured 2026-11-28** (i9-13900, suite `scf`, cases `build_jk scaling`; throwaway per-thread instrumentation, since removed). Water18 (18 waters on a grid, 432 functions), J + K, thread-summed times of one call at 1 / 8 / 24 threads before the change: integral kernel 19.7 / 34.7 / 57.8 s, contraction into the chunk buffer 4.5 / 8.2 / 12.4 s, zeroing and folding of the chunk buffers 0.21 / 0.30 / 0.62 s, waiting on the window 0, idle at the end 0 / 0.3 / 2.2 s; set-up 3.3 / 0.73 / 0.52 s wall, final symmetrisation below 1 ms. Kernel and contraction grow by the same factor with the thread count (contraction / kernel 0.23 / 0.24 / 0.21), so the loss is not in the accumulation buffers: it is the per-core speed. Sustained all-core load on this CPU is power-limited: the P-core clock falls from about 4.8 GHz (1 thread) to 3.8 GHz (8 threads) and 2.8 GHz (24 threads) about 6 s into the load (the first call of a fresh process is up to 1.6 times faster; with 30 s pauses every call is). With 8 threads, one per P-core (affinity mask 0x5555) is 5.4 s against 6.5 s unrestricted (the scheduler shares cores); 8 threads on 4 P-cores with hyper-threading 7.8 s; 16 threads on the 16 E-cores 4.3–4.6 s, the same as 16 unrestricted. Efficiency against the single-thread time therefore cannot reach 100 % on this machine whatever the code does. The one algorithmic loss was the screening test: evaluated about $1.5\times10^8$ times in the cost model (most of the 3.3 s set-up, partly serial in the chunk boundaries) and again in the chunk loop, at about 20 ns each through `kept[]`/`all[]` indirections. With the bra part hoisted (section 5.2) the set-up is 0.07 s at 8 threads, and the results are bit-identical to the previous code (same decisions, same chunk boundaries). Same-binary A/B against the previous code (`drv::build_jk_v0`, kept for the benchmark only), best of 5 after a warm-up pair, new / old: water18 0.80 / 0.85 / 0.84 / 0.83 / 0.83 at 1 / 4 / 8 / 16 / 24 threads (5.48 s at 8, 3.14 s at 24); eicosane 0.85 / 0.89 / 0.88 / 0.88 / 0.88; decane 0.90 / 0.89 / 0.87 / 0.86 / 0.86.
 
 ### 11. Derivative drivers and gradient helpers
 
