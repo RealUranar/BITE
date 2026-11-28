@@ -601,6 +601,8 @@ void suite_scf_jk_scaling(Ctx& c) {
   }
 }
 
+#include "scf_cases_pnucp.hpp"
+
 void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 1: ao_values, single thread (pinned if --pin), new vs scalar reference in this binary\n");
   suite_scf_ao(c);
@@ -612,4 +614,5 @@ void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 2: threaded drivers, thread pinning released\n");
   suite_scf_threaded(c);
   suite_scf_jk_scaling(c);
+  scf_cases_pnucp(c);
 }
