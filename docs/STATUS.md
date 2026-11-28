@@ -242,6 +242,28 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   "build_jk scaling") has to repeat every A/B before a number goes into `docs/benchmarks.md` and before the
   `_v0` copies are deleted. The verification builds do not compile `bite_bench`.
 
+## Linux and macOS, as reported by the DUSK session (2026-11-28; nothing of this was run in this repository)
+
+- DUSK builds on Linux against BITE eb8e903 unchanged (github.com/RealUranar/DUSK pull request 2, branch
+  `portable-build`; DUSK tests 14/14 on an AKL cluster node, Xeon 8160, 8 threads). BITE's own tests were NOT
+  built or run on Linux (`-DBITE_BUILD_TESTS=OFF -DBITE_WITH_LIBCINT_REF=OFF`).
+- Toolchain that worked: conda-forge clang 22 (`clang_linux-64`, `clangxx_linux-64`, `llvm-openmp` for `omp.h`)
+  in one prefix, our `environment.yaml` (static MKL, intel-openmp) in a second one; BITE configured with
+  `-DBITE_OPENMP=IOMP -DBITE_BLAS=MKL -DBITE_ENV_PREFIX=<second prefix>`. Two prefixes are needed as on Windows:
+  `llvm-openmp` installs its own `libiomp5.so`, which collides with intel-openmp's.
+- DUSK's `tools/build.sh` reads `environment.yaml` and `environment-llvm-win.yaml` from the BITE checkout:
+  renaming or moving either file breaks it and is a breaking change to record.
+- Open in BITE, not started: (1) `cmake/Bootstrap.cmake` has only a placeholder for the non-Windows compiler
+  prefix; (2) `-DBITE_BLAS=OPENBLAS` fails at generate time with conda-forge's OpenBLAS (`cmake/Options.cmake`
+  line 118 expects a target `OpenBLAS::OpenBLAS`; that package defines only `OpenBLAS_LIBRARIES` /
+  `OpenBLAS_INCLUDE_DIRS`), so DUSK builds BITE with `BITE_BLAS=NONE` and `BITE_OPENMP=SYSTEM` there;
+  (3) trap, should BITE ever call it: `openblas_set_num_threads_local` is global and not thread-safe (called
+  from every thread of a parallel team it corrupted the heap in DUSK), unlike `mkl_set_num_threads_local`.
+- Decided by Lukas (relayed): macOS will use `-DBITE_BLAS=ACCELERATE -DBITE_OPENMP=SYSTEM`, never built so far
+  (in BITE, ACCELERATE and OPENBLAS only link the library; `linalg` calls MKL or the built-in routines).
+  DUSK's GitHub CI (Windows, Linux, macOS; BITE fetched at a pinned commit through a read-only deploy key) is
+  planned for Monday 2026-11-30: expect the first macOS/Accelerate questions about BITE from then on.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.
