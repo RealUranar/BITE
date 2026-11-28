@@ -56,18 +56,29 @@ unattended repeated runs with paired A/B of two builds: `tools\overnight_bench.p
 with the DUSK session (session name "Quantum Chemistry SCF library"); the shared lock file
 `D:\bench_running.lock` cannot be deleted from the Claude tools, a file whose first word is RELEASED means free.
 
-**In flight when this was written.**
-- Agent "build_jk thread scaling" (opus), worktree `.claude\worktrees\agent-a7043d727d1741181`, branch
-  `worktree-agent-a7043d727d1741181`, based on 5914ed0, started 2026-11-28 12:21 with a three-hour time box.
-  Problem: `build_jk` is 99 % of a direct HF in DUSK and gains only 1.45 times from 4 to 8 threads on sucrose,
-  nothing beyond (numbers at the top of the backlog). It writes its final report to `AGENT_REPORT.md` in its
-  worktree root (untracked) and commits on its branch; it must keep results bit-identical for every thread
-  count and keep the old path for a same-binary A/B (`bite_bench --suite scf --filter build_jk`). To merge:
-  read that report, `git diff 5914ed0 worktree-agent-a7043d727d1741181 | git apply --whitespace=nowarn` in the
-  main tree, add its backlog entries, run the three configurations and the excerpt check, commit.
-  If the report file is missing, the agent did not finish: check its branch log and worktree status first.
+**Update 2026-11-28 14:25 (third coordinating session).** `main` is at f5cce77 plus the commit of this update,
+four commits ahead of GitHub. The "build_jk thread scaling" agent is merged (f5cce77; finding and numbers in
+the backlog, K3: the scaling loss is the CPU's power limit; the screening test was hoisted, new/old 0.80–0.90;
+`drv::build_jk_v0` is the old path, to be deleted after the quiet timing run has repeated the A/B). Verified
+at f5cce77: default 65/65, shared 66/66, OpenMP-off/BLAS-none 65/65, 0 excerpt problems.
+`tools\verify3.ps1` runs the three configurations and the excerpt check and writes `build\verify3.txt`
+(about 15 minutes; run it in the background).
 
-**Planned next (not started; start it from a fresh session).** One wave of agents, each in its own worktree
+**In flight: the wave A–E below, started 14:20, time box 2 h (A and C 2.5 h).** Worktrees
+`.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`: A ECP `af753ed35a013bd50` (opus), B B tensor
+`aa4c836104ac9fd93` (sonnet), C `ao_values` `a6f826f30f0ea530a` (opus), D pnucp and high-l tests
+`a3151b49e3942cc2e` (sonnet), E `StoredJK` `ab75fdb5c218a3bd8` (sonnet). The harness creates agent worktrees
+from `origin/main` (5914ed0), not from the local `main`; each agent was told to fast-forward to f5cce77 first,
+so take the diff base from `git merge-base main <branch>`. Each agent adds two wiring lines to
+`bench/suite_scf.hpp` (include above `suite_scf`, call at its end): leave that file out of the diff and add
+the lines by hand. Each keeps its old path as `drv::<name>_v0` for the same-binary A/B and writes
+`AGENT_REPORT.md` (untracked) in its worktree root; a missing report means it did not finish. To merge one:
+`git diff <base> <branch> -- . ':!bench/suite_scf.hpp' > p.patch`, `git apply --3way --whitespace=nowarn p.patch`,
+wire the benchmark file, add the backlog and breaking-changes text from its report, `tools\verify3.ps1`,
+commit. C's thread-count numbers were taken on a busy machine on purpose: its case is to be run in the quiet
+timing run.
+
+**The wave.** One wave of agents, each in its own worktree
 from the current `main`, disjoint files, each with a same-binary old/new benchmark comparison in a NEW file
 `bench\scf_cases_<topic>.hpp` (function `void scf_cases_<topic>(Ctx&)`, wired into the `scf` suite by the
 coordinator at merge), each listing interface changes for `docs/breaking-changes.md` in its report:
