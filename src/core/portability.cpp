@@ -10,7 +10,8 @@
 
 namespace bite::detail {
 
-std::size_t physical_memory_bytes() noexcept {
+namespace {
+std::size_t query_physical_memory() noexcept {
 #if defined(_WIN32)
   MEMORYSTATUSEX st;
   st.dwLength = sizeof(st);
@@ -24,6 +25,12 @@ std::size_t physical_memory_bytes() noexcept {
 #else
   return SIZE_MAX;
 #endif
+}
+}  // namespace
+
+std::size_t physical_memory_bytes() noexcept {
+  static const std::size_t bytes = query_physical_memory();   // asked once: the Engine checks it per block
+  return bytes;
 }
 
 }  // namespace bite::detail
