@@ -20,6 +20,7 @@ param(
   [string]$BaseExe2 = '',
   [string]$ABFilter2 = '',
   [string]$ABSuite2 = 'scf',
+  [string]$Only = '',               # comma-separated job labels to run (scf,ab,ab2,all,mt,contracted,deriv); '' = all
   [string]$Lock = 'D:\bench_running.lock',
   [string]$Owner = 'BITE',
   [int]$Pin = 2,
@@ -47,9 +48,11 @@ Say "driver started; run window $($start.ToString('yyyy-MM-dd HH:mm')) .. $($end
 
 while ((Get-Date) -lt $start) { Start-Sleep -Seconds 20 }
 $grace = (Get-Date).AddMinutes($LockGraceMinutes)
-while ((Test-Path $Lock) -and (Get-Date) -lt $grace) { Start-Sleep -Seconds 15 }
-if (Test-Path $Lock) { Say "WARNING: lock still present after $LockGraceMinutes min ($(Get-Content $Lock -TotalCount 1)); starting anyway" }
-Set-Content -Path $Lock -Value "$Owner $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+# The lock file cannot be deleted (drive root): a first word RELEASED means free, HELD means taken.
+function Lock-Held { (Test-Path $Lock) -and -not ((Get-Content $Lock -TotalCount 1) -match '^RELEASED') }
+while ((Lock-Held) -and (Get-Date) -lt $grace) { Start-Sleep -Seconds 15 }
+if (Lock-Held) { Say "WARNING: lock still held after $LockGraceMinutes min ($(Get-Content $Lock -TotalCount 1)); starting anyway" }
+Set-Content -Path $Lock -Value "HELD by $Owner $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - timing run until $($end.ToString('yyyy-MM-dd HH:mm'))"
 
 function Load-Sample([int]$n) {
   try {
@@ -84,6 +87,7 @@ $jobs += @(
   @{ label = 'contracted'; est = 15; steps = @((Step 'contracted' $Exe @('--suite', 'contracted'))) },
   @{ label = 'deriv';      est = 25; steps = @((Step 'deriv' $Exe @('--suite', 'deriv'))) }
 )
+if ($Only -ne '') { $jobs = @($jobs | Where-Object { ($Only -split ',') -contains $_.label }) }
 
 $round = 0
 $done = 0
@@ -122,7 +126,7 @@ while (-not $killed) {
   }
   if (-not $ranAny) { break }
 }
-Remove-Item $Lock -ErrorAction SilentlyContinue
+Set-Content -Path $Lock -Value "RELEASED by $Owner $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - timing run ended"
 Say "finished: $done jobs in $($round - 1) complete or partial rounds; lock released"
 Set-Content -Path (Join-Path $OutDir 'DONE') -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
 exit 0
