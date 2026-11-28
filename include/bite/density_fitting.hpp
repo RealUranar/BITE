@@ -190,12 +190,34 @@ class DensityFitter {
   /// Full tensor over function pairs mu >= nu: out[packed_pair_index(mu, nu)][Q] with
   /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (bite/drivers.hpp);
   /// nbf (nbf + 1) / 2 * naux doubles.
+  /// All three tensor functions below work in batches of consecutive shell pairs (about 1 MiB of integrals
+  /// per batch): one thread computes the integrals of a batch single-threaded and transforms it with X while
+  /// it is still in cache, then stores it; there is no second pass over the output. The batches depend only
+  /// on the pair list and naux, so the result is bit-identical for every thread count (given X). Whole rows
+  /// are transformed (triangular product on the Cholesky path, general product on the eigen path), so a Q
+  /// slice equals the same columns of the full tensor exactly.
   void b_tensor_packed(const Basis& orb, double* out) const;
   std::vector<double> b_tensor_packed(const Basis& orb) const;
   /// Blocked form for memory-limited use: B for a list of shell pairs in the layout of coulomb_3c_pairs
   /// (per listed pair (i, j), j <= i, one block [mu in i][nu in j][Q]; blocks in list order;
   /// pair_blocks_size(orb, aux(), pairs) doubles). Call it for one batch of shell pairs after another.
   void b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, double* out) const;
+  /// Q slice [q0, q1) of b_tensor_pairs (q0 <= q1 <= naux, else std::invalid_argument): the layout is
+  /// [mu in i][nu in j][Q - q0], pair_blocks_size(orb, aux(), pairs) / naux * (q1 - q0) doubles, equal to the
+  /// columns q0..q1 of the full output (bit for bit). Every column Q needs the integrals over ALL P of its
+  /// row (X is not diagonal), so this saves output memory only, not integral time: a caller that loops over
+  /// slices pays the integrals once per slice.
+  void b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t q0, std::size_t q1,
+                      double* out) const;
+  /// Half transform without storing B: Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q] for i < nvec, for every mu
+  /// and nu of the listed shell pairs, BOTH triangles (a listed pair (a, b), a > b, contributes its block to
+  /// the rows of a (nu in b) and, transposed, to the rows of b (nu in a); a diagonal pair once). C: nbf * nvec
+  /// (row-major, [nu][i]); Z: nbf * nvec * naux (row-major, [mu][i][Q], ACCUMULATED into: zero it first).
+  /// Pairs may be listed in any order, with repeats (each listing adds again). Bit-identical for every thread
+  /// count: contributions to the rows of a shell are added in list order. Cost: the integrals, the
+  /// transformation and nbf-pair * nvec * naux multiply-adds; memory: Z and naux^2 for X.
+  void half_transform_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t nvec, const double* C,
+                            double* Z) const;
 
  private:
   struct Impl;

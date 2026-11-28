@@ -10,8 +10,11 @@
 // Charge constraint (Lagrange): minimise ||rho - rho_fit||_M subject to n^T c = N:
 //   c = M+ (gamma + lambda n),  lambda = (N - n^T M+ gamma) / (n^T M+ n).
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -19,6 +22,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -348,12 +352,127 @@ void require_coulomb(const FitOptions& o) {
   if (o.metric != FitMetric::Coulomb)
     throw std::invalid_argument("bite::DensityFitter::b_tensor: needs FitMetric::Coulomb");
 }
+
+// ---- batched integrals + transformation ------------------------------------------------------------
+constexpr size_t kBatchDoubles = size_t{1} << 17;  // integrals per batch (1 MiB): batch (+ result) stay in the L2 cache
+
+struct Plan {
+  std::vector<size_t> pb;    // batch b = pairs [pb[b], pb[b+1])
+  std::vector<size_t> rowb;  // first row (function pair) of batch b; rowb.back() = total rows
+};
+
+Plan plan_batches(const Basis& orb, std::span<const ShellPair> pairs, size_t n) {
+  Plan pl;
+  pl.pb.push_back(0);
+  pl.rowb.push_back(0);
+  size_t rows = 0, acc = 0, first = 0;
+  for (size_t p = 0; p < pairs.size(); ++p) {
+    const size_t r = static_cast<size_t>(orb.shell(pairs[p].i).nfunc) * static_cast<size_t>(orb.shell(pairs[p].j).nfunc);
+    rows += r;
+    acc += r * n;
+    if (acc >= kBatchDoubles) {
+      pl.pb.push_back(p + 1);
+      pl.rowb.push_back(rows);
+      acc = 0;
+      first = p + 1;
+    }
+  }
+  if (first < pairs.size()) {
+    pl.pb.push_back(pairs.size());
+    pl.rowb.push_back(rows);
+  }
+  return pl;
+}
+
+struct Bufs {
+  std::vector<double> T, R;
+};
+
+/// f(batch, bufs) for every batch, dynamic schedule in batch order (a started batch never waits for a later
+/// one). `failed` is set when one throws (waiting batches must look at it); the first exception is rethrown.
+template <class F>
+void run_batches(size_t nb, int nthreads, std::atomic<bool>& failed, F&& f) {
+  if (nb == 0) return;
+  const int nt = static_cast<int>(std::min<size_t>(static_cast<size_t>(drv::resolve_threads(nthreads)), nb));
+  std::atomic<size_t> next{0};
+  std::exception_ptr err;
+  std::mutex mx;
+  auto work = [&]() {
+    try {
+      Bufs bufs;
+      while (!failed.load(std::memory_order_relaxed)) {
+        const size_t t = next.fetch_add(1, std::memory_order_relaxed);
+        if (t >= nb) break;
+        f(t, bufs);
+      }
+    } catch (...) {
+      std::lock_guard<std::mutex> lk(mx);
+      if (!err) err = std::current_exception();
+      failed.store(true);
+    }
+  };
+#if BITE_HAVE_OPENMP
+  if (nt > 1) {
+#pragma omp parallel num_threads(nt)
+    work();
+  } else {
+    work();
+  }
+#else
+  (void)nt;
+  work();
+#endif
+  if (err) std::rethrow_exception(err);
+}
+
+/// Integrals of batch b (single-threaded: the threads are the batches), transformed while in cache. Returns
+/// rows (function pairs of the batch) x naux of B, row stride naux. The whole row is always transformed (a column
+/// Q needs all P), so a Q slice is the same numbers as the full tensor, bit for bit.
+const double* batch_transform(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, const Plan& pl,
+                              size_t b, Bufs& bufs) {
+  const size_t n = df.naux();
+  const size_t nr = pl.rowb[b + 1] - pl.rowb[b];
+  ExecOptions ex = df.options().exec;
+  ex.nthreads = 1;
+  bufs.T.resize(nr * n);
+  coulomb_3c_pairs(orb, df.aux(), pairs.subspan(pl.pb[b], pl.pb[b + 1] - pl.pb[b]), bufs.T.data(), ex);
+  const double* X = df.inverse_root().data();
+  if (df.info().method == FitInfo::Method::Cholesky) {  // X upper triangular: in place, half the work
+    la::trmm_right_upper(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), 1);
+    return bufs.T.data();
+  }
+  bufs.R.resize(nr * n);
+  la::gemm(false, false, static_cast<int>(nr), static_cast<int>(n), static_cast<int>(n), 1.0, bufs.T.data(),
+           static_cast<int>(n), X, static_cast<int>(n), 0.0, bufs.R.data(), static_cast<int>(n), 1);
+  return bufs.R.data();
+}
 }  // namespace
 
 void DensityFitter::b_tensor_packed(const Basis& orb, double* out) const {
   require_coulomb(impl_->opt);
-  coulomb_3c_packed(orb, impl_->aux, out, impl_->opt.exec);
-  apply_inverse_root(orb.nbf() * (orb.nbf() + 1) / 2, out);
+  const size_t n = impl_->n, nb = orb.nbf();
+  drv::ctr::require_ptr(out, nb * (nb + 1) / 2 * n, "output");
+  if (n == 0 || nb == 0) return;
+  std::vector<ShellPair> pairs;
+  for (size_t i = 0; i < orb.nshell(); ++i)
+    for (size_t j = 0; j <= i; ++j) pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
+  const Plan pl = plan_batches(orb, pairs, n);
+  std::atomic<bool> failed{false};
+  run_batches(pl.pb.size() - 1, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
+    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
+    const size_t ldr = n;
+    size_t row = 0;
+    for (size_t p = pl.pb[b]; p < pl.pb[b + 1]; ++p) {
+      const ShellView a = orb.shell(pairs[p].i), c = orb.shell(pairs[p].j);
+      const bool diag = pairs[p].i == pairs[p].j;
+      for (int x = 0; x < a.nfunc; ++x)
+        for (int y = 0; y < c.nfunc; ++y, ++row) {
+          if (diag && y > x) continue;
+          std::copy(R + row * ldr, R + (row + 1) * ldr,
+                    out + packed_pair_index(a.offset + static_cast<size_t>(x), c.offset + static_cast<size_t>(y)) * n);
+        }
+    }
+  });
 }
 
 std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
@@ -363,11 +482,99 @@ std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
 }
 
 void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, double* out) const {
-  require_coulomb(impl_->opt);
-  const size_t len = pair_blocks_size(orb, impl_->aux, pairs);
-  coulomb_3c_pairs(orb, impl_->aux, pairs, out, impl_->opt.exec);
-  if (impl_->n) apply_inverse_root(len / impl_->n, out);
+  b_tensor_pairs(orb, pairs, 0, impl_->n, out);
 }
+
+void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t q0, std::size_t q1,
+                                   double* out) const {
+  require_coulomb(impl_->opt);
+  const size_t n = impl_->n;
+  if (q0 > q1 || q1 > n) throw std::invalid_argument("bite::DensityFitter::b_tensor_pairs: needs q0 <= q1 <= naux");
+  const size_t len = pair_blocks_size(orb, impl_->aux, pairs);  // also validates the list
+  if (n == 0 || len == 0 || q0 == q1) return;
+  drv::ctr::require_ptr(out, len / n * (q1 - q0), "output");
+  const Plan pl = plan_batches(orb, pairs, n);
+  std::atomic<bool> failed{false};
+  run_batches(pl.pb.size() - 1, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
+    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
+    const size_t nq = q1 - q0, nr = pl.rowb[b + 1] - pl.rowb[b];
+    for (size_t r = 0; r < nr; ++r) {
+      const double* src = R + r * n + q0;
+      std::copy(src, src + nq, out + (pl.rowb[b] + r) * nq);
+    }
+  });
+}
+
+void DensityFitter::half_transform_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t nvec,
+                                         const double* C, double* Z) const {
+  require_coulomb(impl_->opt);
+  const size_t n = impl_->n, nb = orb.nbf();
+  const size_t len = pair_blocks_size(orb, impl_->aux, pairs);
+  drv::ctr::require_ptr(C, nb * nvec, "C");
+  drv::ctr::require_ptr(Z, nb * nvec * n, "Z");
+  if (n == 0 || len == 0 || nvec == 0) return;
+  const Plan pl = plan_batches(orb, pairs, n);
+  const size_t nbatch = pl.pb.size() - 1;
+  // Z rows of a shell are updated by the batches touching it in batch order (a ticket per shell), so the
+  // sums do not depend on the thread count; batches on disjoint shells update concurrently.
+  const size_t ns = orb.nshell();
+  std::vector<std::vector<std::uint32_t>> order(ns), touch(nbatch);
+  for (size_t b = 0; b < nbatch; ++b) {
+    for (size_t p = pl.pb[b]; p < pl.pb[b + 1]; ++p)
+      for (const size_t s : {static_cast<size_t>(pairs[p].i), static_cast<size_t>(pairs[p].j)})
+        if (std::find(touch[b].begin(), touch[b].end(), s) == touch[b].end()) touch[b].push_back(static_cast<std::uint32_t>(s));
+    for (const std::uint32_t s : touch[b]) order[s].push_back(static_cast<std::uint32_t>(b));
+  }
+  const std::unique_ptr<std::atomic<size_t>[]> cursor(new std::atomic<size_t>[ns]);
+  for (size_t s = 0; s < ns; ++s) cursor[s].store(0);
+  std::atomic<bool> failed{false};
+  run_batches(nbatch, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
+    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
+    const size_t ldr = n;
+    for (const std::uint32_t s : touch[b])
+      while (order[s][cursor[s].load(std::memory_order_acquire)] != b) {
+        if (failed.load(std::memory_order_relaxed)) return;
+        std::this_thread::yield();
+      }
+    const int nv = static_cast<int>(nvec), ni = static_cast<int>(n), li = static_cast<int>(ldr);
+    size_t row = 0;
+    for (size_t p = pl.pb[b]; p < pl.pb[b + 1]; ++p) {
+      const ShellView a = orb.shell(pairs[p].i), c = orb.shell(pairs[p].j);
+      const size_t da = static_cast<size_t>(a.nfunc), dc = static_cast<size_t>(c.nfunc);
+      const double* Rb = R + row * ldr;
+      // Z[mu in a][i][Q] += sum_{nu in c} C[nu][i] B[mu nu][Q]
+      for (size_t x = 0; x < da; ++x)
+        la::gemm(true, false, nv, ni, static_cast<int>(dc), 1.0, C + c.offset * nvec, nv, Rb + x * dc * ldr, li, 1.0,
+                 Z + (a.offset + x) * nvec * n, ni, 1);
+      // the transposed triangle: Z[nu in c][i][Q] += sum_{mu in a} C[mu][i] B[mu nu][Q]
+      if (pairs[p].i != pairs[p].j)
+        for (size_t y = 0; y < dc; ++y)
+          la::gemm(true, false, nv, ni, static_cast<int>(da), 1.0, C + a.offset * nvec, nv, Rb + y * ldr,
+                   static_cast<int>(dc * ldr), 1.0, Z + (c.offset + y) * nvec * n, ni, 1);
+      row += da * dc;
+    }
+    for (const std::uint32_t s : touch[b]) cursor[s].fetch_add(1, std::memory_order_release);
+  });
+}
+
+// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
+namespace drv {
+void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out);
+void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
+// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
+void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out) {
+  require_coulomb(df.options());
+  coulomb_3c_packed(orb, df.aux(), out, df.options().exec);
+  df.apply_inverse_root(orb.nbf() * (orb.nbf() + 1) / 2, out);
+}
+// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
+void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out) {
+  require_coulomb(df.options());
+  const size_t len = pair_blocks_size(orb, df.aux(), pairs);
+  coulomb_3c_pairs(orb, df.aux(), pairs, out, df.options().exec);
+  if (df.naux()) df.apply_inverse_root(len / df.naux(), out);
+}
+}  // namespace drv
 
 std::vector<double> fit_density(const Basis& orb, const Basis& aux, std::span<const double> D, const FitOptions& opt,
                                 std::vector<FitResult>* results) {
