@@ -87,6 +87,15 @@ Windows machine is ours (one 5-minute DUSK test run through the lock on Sunday a
 pushed without Lukas's word. DUSK uses `half_transform_pairs` / the Q range only after a BITE push and drops
 that item if the push is not allowed by Sunday 12:00: say so when asking Lukas for the push.
 
+**If you start from a cleared context before the timing run has ended (Lukas reset the context at about 19:30
+on 2026-11-28):** nothing is left to do before it ends, and nothing may be built between 22:00 and 06:30.
+Put ONE background waiter in place and end the turn; it wakes you when the run is over (no polling):
+`Wait-Process -Id 70884 -ErrorAction SilentlyContinue; Get-Content D:\bench_running.lock -TotalCount 1`
+(PowerShell tool, `run_in_background`; 70884 is the PowerShell process of `build\tonight.ps1`; if it no longer
+exists the run is over, or it died: check `build\tonight-1.log`, `build\tonight-2.log` and both `driver.log`).
+Then do the NEXT list below as phase 2 of the weekend plan (meter reading into `D:\usage_ledger.txt` first;
+last reading 14 % at 19:20). Local `main` is at dde336b, 16 commits ahead of GitHub, clean.
+
 **RUNNING: the quiet timing run, night of 2026-11-28 (window chosen by Lukas: "tonight").** Started detached
 at 15:31 (`build\tonight.ps1`, not tracked; it waits for 22:00). Do NOT rebuild `build\t-bench` or
 `build\t-bench-eb8e903` before it has ended, and build nothing between 22:00 and 06:30.
