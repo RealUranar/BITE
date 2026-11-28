@@ -1,0 +1,111 @@
+# BITE – interface-breaking changes
+
+BITE is young, so there is **no backward compatibility**: no deprecated aliases, no transition headers, no
+old option names kept alive. When an interface changes, the old form disappears in the same commit.
+This file is the one place where every such change is recorded, newest first, with what a consumer has to
+change. If you maintain code that builds against BITE (DUSK, NoSpherA2), read the entries above the commit
+you last built against.
+
+Rules for whoever changes BITE:
+
+- Every commit that changes a public header (`include/bite/`), the C ABI (`bite/bite.h`), the CMake package
+  (target, package name, options), a file format, or the meaning of an existing function gets an entry here
+  **in the same commit**, with the "what to change on your side" part filled in.
+- Additions that cannot break existing code (a new header, a new function) are listed under "Additions" at the
+  end of the entry of their commit, briefly, so that a consumer sees what is new.
+- A change of numerical results beyond rounding is a breaking change and is listed.
+
+How to find the commit you built against: the commit hash of the BITE checkout you configured
+(`git -C <BITE> rev-parse --short HEAD`).
+
+---
+
+## Not yet released (after 5914ed0)
+
+Nothing so far.
+
+Planned or likely, not done: nothing decided. Candidates that would break source compatibility when they
+come (see `HANDOVER.md` section 8, item 6): `int natom` and atom indices to `std::size_t`; one name for the
+three-centre overlap (`Engine::overlap(a,b,c)` versus driver `overlap_3c`); argument order of `fit_density`;
+`ShellPair` members as `std::size_t`; a size or version field in the C options struct.
+
+---
+
+## eb8e903 (2026-11-26) – no interface change, results in the last bits
+
+- `DensityFitter`: the inverse root `X` (and therefore `b_tensor_packed`, `b_tensor_pairs`,
+  `apply_inverse_root`, `inverse_root`) comes from LAPACK `dtrtri`. `X` and `B` can differ from earlier
+  builds in the last bits; `B B^T` is unaffected.
+  **On your side:** nothing, unless you compare `B` element by element with stored values (compare `B B^T`
+  or J/K instead).
+- `build_jk` with `ExecOptions::nonsymmetric_k = true` and densities that are all exactly symmetric now
+  takes the default path. Results are then bit-identical to the flag being off (before: equal only to
+  rounding). **On your side:** nothing.
+
+## eeed330 (2026-11-26) – the library is renamed from gtoint to BITE
+
+Everything that carried the placeholder name changed. Mechanical on the consumer side: replace `gtoint` by
+`bite` and `GTOINT` by `BITE`.
+
+| Was | Is |
+|---|---|
+| `#include <gtoint/...>` | `#include <bite/...>` |
+| `gtoint/gtoint.hpp` (umbrella), `gtoint/gtoint.h` (C) | `bite/bite.hpp`, `bite/bite.h` |
+| namespace `gtoint` (also `gtoint::la`, `gtoint::math`, ...) | namespace `bite` |
+| C functions and types `gtoint_*` | `bite_*` |
+| macros and enum constants `GTOINT_*` (`GTOINT_API`, `GTOINT_SCREEN_OFF`, ...) | `BITE_*` |
+| `find_package(gtoint)`, target `gtoint::gtoint` | `find_package(bite)`, target `bite::bite` |
+| CMake options `GTOINT_OPENMP`, `GTOINT_BLAS`, `GTOINT_ARCH`, `GTOINT_BUILD_SHARED`, `GTOINT_BUILD_TESTS`, `GTOINT_BUILD_BENCH`, `GTOINT_WITH_LIBCINT_REF`, `GTOINT_ENV_PREFIX` | the same with the prefix `BITE_` |
+| library `gtoint.lib` / `gtoint.dll` / `libgtoint.*` | `bite.lib` / `bite.dll` / `libbite.*` |
+| executables `gtoint_bench`, `gtoint_tests_*`, `gtoint_stress` | `bite_bench`, `bite_tests_*`, `bite_stress` |
+| `examples/python_ctypes/gtoint_water.py` | `bite_water.py` |
+
+**On your side:**
+- Search and replace as above, including your CMake configure arguments. An old option name such as
+  `-DGTOINT_BUILD_TESTS=OFF` is silently ignored by CMake: check the configure output.
+- Use a fresh build directory; an old one keeps `GTOINT_*` cache entries and generated headers under the
+  old name.
+- `StoredJK` files written before this commit are rejected by `StoredJK::load` (the file magic changed);
+  let them be rebuilt.
+
+## 9ae8fb1 (2026-11-26) – ECP: negligible integrals are exact zeros
+
+- `ecp` and `ecp_gradient` no longer throw "radial quadrature did not converge" for ordinary geometries.
+  Contributions whose rigorous bound is below 1e-17 in the final matrix element are returned as exact zeros;
+  the convergence criterion has an absolute part (1e-15 per primitive pair and radial function).
+  **On your side:** remove any workaround for that exception. Matrix elements can differ from fede1d9 by up
+  to about 1e-15 absolute.
+
+## 27d1df5 (2026-11-26)
+
+Additions only: `bite/stored_jk.hpp` (`StoredJK`: `bytes_needed`, `create`, `contract`, `save`, `load`).
+
+## fede1d9 (2026-11-26) – `parse_gaussian94` skips ECP sections
+
+- `parse_gaussian94` / `load_gaussian94` used to throw on a file that contains an ECP section; they now skip
+  it. **On your side:** if you caught that exception to detect ECP files, use `parse_gaussian94_ecp`
+  instead.
+- Additions: `bite/ecp.hpp` (`EcpTerm`, `EcpPotential`, `EcpCenter`, `ecp`, `ecp_gradient`);
+  `parse_gaussian94_ecp`, `load_gaussian94_ecp`, `make_ecp`, `EcpSet` in `bite/basis_io.hpp`.
+
+## 3cfeb0f (2026-11-26)
+
+Additions only: `bite/point_potential.hpp` (`point_potential`, `contract_point_potential`),
+`coulomb_4c_gradient` in `bite/derivatives.hpp`, `bite/relativistic.hpp` (`pnucp`).
+
+## 9874f79 (2026-11-26) – `ExecOptions` has a new member
+
+- `ExecOptions` gained `bool nonsymmetric_k = false` as its last member, so the struct has a different size
+  and layout. **On your side:** recompile everything that includes `bite/drivers.hpp` against the new
+  headers; do not mix object files built against the old and the new header. Code that fills `ExecOptions`
+  by member name or by designated initialisers is unaffected. The C struct `bite_exec_options` did not
+  change (the C ABI has no such flag).
+- Additions: `DensityFitter::inverse_root`, `apply_inverse_root`, `b_tensor_packed`, `b_tensor_pairs`.
+
+## c1e33ca (2026-11-26)
+
+Additions only: `bite/grid.hpp` (`ao_values`, `ao_nbf`, `ao_shell_radii`, `ao_ncomp`).
+
+## Before c1e33ca (tag `speed-4` and the commits up to f6c8b29)
+
+The state described in `REPORT.md` and `docs/guide.md`; no consumer outside the test suite existed.

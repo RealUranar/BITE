@@ -93,6 +93,8 @@ single-use first-derivative (ff|g) K=1 (1.97). Details, history and caveats: [do
   screening, threading, derivatives, error handling, memory, how it works.
 - [docs/conventions.md](docs/conventions.md): exact basis-function, ordering, normalisation, sign and layout conventions.
 - [docs/migrating_from_libcint.md](docs/migrating_from_libcint.md): `atm/bas/env` and function-by-function mapping.
+- [docs/breaking-changes.md](docs/breaking-changes.md): every interface-breaking change, newest first, with what to
+  change on the consumer side. There is no backward compatibility: read it before updating your BITE checkout.
 - Examples (`examples/`): `cpp_overlap`, `c_api`, `df_fit` (density fitting + RI-J), `gradient` (finite-difference check), `c_df`
   (C ABI) are built and run against the installed tree by the ctest entry `install.consumer`;
   `fortran_overlap` (not compiled here) and `python_ctypes` (run by the ctest entry `examples.python_ctypes` in a

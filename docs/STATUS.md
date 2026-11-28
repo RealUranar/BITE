@@ -115,6 +115,11 @@ Remaining weak micro classes: (pp|pp) K=1 1.37, (pp|d)/(dd|f) K=1 ~1.4 (per-call
   directories carry `GTOINT_*` cache entries and stale generated headers: build with `-Clean` once. StoredJK
   files written before the rename are rejected (new magic). Older commit messages, tags and the first
   machine's notes still say gtoint. The SCF library has to switch its includes, namespace and CMake package.
+- **No backward compatibility (Lukas, 2026-11-28):** the library is young; do not add deprecated aliases,
+  transition headers or old option names. An interface is simply changed, and the change is recorded in
+  `docs/breaking-changes.md` in the same commit, with what a consumer has to do. That note is what the other
+  developers (Johannes builds DUSK against BITE on his own machine; Florian and Johannes have write access
+  to this repository since 2026-11-26/27) use to fix their side. Fetch before every merge into `main`.
 - GitHub: `https://github.com/RealUranar/BITE.git` (private), remote `origin`. `main` and the tags
   `prototype-v0`, `speed-2`, `speed-3`, `speed-4` were pushed on 2026-11-26 at commit 9ae8fb1. The agent
   worktree branches (`worktree-agent-*`, under `.claude/worktrees/`) are local only. Push only when Lukas asks.
