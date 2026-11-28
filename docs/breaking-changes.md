@@ -22,7 +22,20 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 5914ed0)
 
-Nothing so far.
+- **`ecp` and `ecp_gradient` now honour `ExecOptions::screening`** (it was ignored). With the default threshold
+  (1e-14) every matrix element changes by less than the threshold and every gradient component by less than
+  (number of shell pairs) x threshold. What to change on your side: nothing, unless you relied on unscreened
+  values: pass `Screening::off()` for those.
+- No other existing function changed its interface or its results beyond rounding. `StoredJK` files written
+  before are still read.
+
+Additions:
+- `DensityFitter::b_tensor_pairs(orb, pairs, q0, q1, out)`: the columns `[q0, q1)` of the B tensor over a
+  shell-pair list. Saves output memory only: every slice pays the integrals again.
+- `DensityFitter::half_transform_pairs(orb, pairs, nvec, C, Z)`: `Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q]`
+  for both triangles of the listed pairs, without storing B. `Z` is accumulated into: zero it first.
+- `include/bite/stored_jk.hpp` declares `bite::drv::contract_v0` (the old contraction path, for the library's
+  own benchmark). It will be removed again; do not call it.
 
 Planned or likely, not done: nothing decided. Candidates that would break source compatibility when they
 come (see `HANDOVER.md` section 8, item 6): `int natom` and atom indices to `std::size_t`; one name for the

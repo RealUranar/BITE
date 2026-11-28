@@ -21,6 +21,7 @@
 #include "integrals/ecp_kernel.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -242,6 +243,97 @@ void project(int lsh, double d, const Frame& F, double r, double alpha, int l, S
   }
 }
 
+// project() with the angular part cached: in the Gauss-Legendre branch (x < D + 25) the points u (and Y_lm(u))
+// depend only on the frame, l, D and the number n of w points, not on r or the exponent; the table (per point X, Y,
+// Y_lm, |Y_lm|) is built once per key and kept in s.ang. Same points, weights and summation order as project():
+// the result is bit-identical (|f y| = |f| |y| exactly). The Gauss-Laguerre branch (w = t/x) is evaluated directly.
+constexpr std::size_t kAngCacheMax = std::size_t{1} << 23;  // doubles (64 MiB per thread); cleared when exceeded
+
+const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, int n) {
+  AngKey key{{std::bit_cast<std::uint64_t>(F.n[0]), std::bit_cast<std::uint64_t>(F.n[1]),
+              std::bit_cast<std::uint64_t>(F.n[2])},
+             l, D, n};
+  if (auto it = s.ang.find(key); it != s.ang.end()) return it->second;
+  const Tables& T = tables();
+  const int np = D + 1, nm = 2 * l + 1;
+  const std::size_t stride = 2 + 2 * static_cast<std::size_t>(nm);
+  std::vector<double> t(static_cast<std::size_t>(n) * static_cast<std::size_t>(np) * stride);
+  double Y[kMaxLmax * kMaxLmax];
+  double* o = t.data();
+  for (int i = 0; i < n; ++i) {
+    const double w = T.wx[n][static_cast<std::size_t>(i)];
+    const double sq = std::sqrt(std::max(0.0, w * (2.0 - w)));
+    for (int j = 0; j < np; ++j, o += stride) {
+      const double X = sq * T.cph[np][static_cast<std::size_t>(j)], Yv = sq * T.sph[np][static_cast<std::size_t>(j)];
+      double u[3];
+      for (int k = 0; k < 3; ++k) u[k] = X * F.e1[k] + Yv * F.e2[k] + (1.0 - w) * F.n[k];
+      real_ylm(l, u[0], u[1], u[2], Y);
+      o[0] = X;
+      o[1] = Yv;
+      for (int m = 0; m < nm; ++m) {
+        o[2 + m] = Y[l * l + m];
+        o[2 + nm + m] = std::abs(Y[l * l + m]);
+      }
+    }
+  }
+  if (s.ang_doubles + t.size() > kAngCacheMax) {
+    s.ang.clear();
+    s.ang_doubles = 0;
+  }
+  s.ang_doubles += t.size();
+  return s.ang.emplace(key, std::move(t)).first->second;
+}
+
+void project_cached(int lsh, double d, const Frame& F, double r, double alpha, int l, Scratch& s, double* P) {
+  const Tables& T = tables();
+  const int nc = ncart(lsh), nm = 2 * l + 1, D = lsh + l, np = D + 1;
+  const double x = 2.0 * alpha * d * r, dphi = 2.0 * kPi / np, rho = r - d;
+  std::fill(P, P + 2 * nc * nm, 0.0);
+  double* Pabs = P + nc * nm;
+  double mono[(kMaxShellL + 1) * (kMaxShellL + 2) / 2];
+  auto point = [&](double X, double Yv, double w, double wt, const double* y, const double* ya) {
+    const double z = rho - r * w;
+    double v[3];
+    for (int k = 0; k < 3; ++k) v[k] = r * X * F.e1[k] + r * Yv * F.e2[k] + z * F.n[k];
+    monomials(lsh, v, mono);
+    for (int c = 0; c < nc; ++c) {
+      const double f = wt * mono[c], fa = std::abs(f);
+      double* pc = P + c * nm;
+      double* pa = Pabs + c * nm;
+      for (int m = 0; m < nm; ++m) {
+        pc[m] += f * y[m];
+        pa[m] += fa * ya[m];
+      }
+    }
+  };
+  if (x >= D + 25.0) {
+    const int n = D / 2 + 1;
+    double Y[kMaxLmax * kMaxLmax], ya[2 * kMaxLmax - 1];
+    for (int i = 0; i < n; ++i) {
+      const double w = T.lx[n][static_cast<std::size_t>(i)] / x, wt = T.lw[n][static_cast<std::size_t>(i)] / x * dphi;
+      const double sq = std::sqrt(std::max(0.0, w * (2.0 - w)));
+      for (int j = 0; j < np; ++j) {
+        const double X = sq * T.cph[np][static_cast<std::size_t>(j)], Yv = sq * T.sph[np][static_cast<std::size_t>(j)];
+        double u[3];
+        for (int k = 0; k < 3; ++k) u[k] = X * F.e1[k] + Yv * F.e2[k] + (1.0 - w) * F.n[k];
+        real_ylm(l, u[0], u[1], u[2], Y);
+        for (int m = 0; m < nm; ++m) ya[m] = std::abs(Y[l * l + m]);
+        point(X, Yv, w, wt, Y + l * l, ya);
+      }
+    }
+  } else {
+    const int n = std::min(kNw, D / 2 + 1 + static_cast<int>(std::ceil(8.0 + 1.2 * x)));
+    const std::vector<double>& t = ang_table(s, F, l, D, n);
+    const std::size_t stride = 2 + 2 * static_cast<std::size_t>(nm);
+    const double* e = t.data();
+    for (int i = 0; i < n; ++i) {
+      const double w = T.wx[n][static_cast<std::size_t>(i)];
+      const double wt = T.ww[n][static_cast<std::size_t>(i)] * std::exp(-x * w) * dphi;
+      for (int j = 0; j < np; ++j, e += stride) point(e[0], e[1], w, wt, e + 2, e + 2 + nm);
+    }
+  }
+}
+
 // One term c r^npow exp(E0 - p (r - r0)^2) of a radial weight (ECP term times the Gaussian factors of a, b).
 struct RTerm {
   double p, r0, E0, coef;
@@ -405,11 +497,14 @@ void real_ylm(int L, double x, double y, double z, double* out) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// shortcut: the angular quadrature is redone at every radial node of every primitive pair and channel (one side's
-// projections do not depend on the other primitive), no screening of distant pairs / centres, no SIMD; never
-// benchmarked. Optimise when ECPs show up in a profile.
-void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
-                Scratch& s) {
+// kV0: the original path (angular rule and Y_lm rebuilt at every radial node). Otherwise the semi-local projections
+// use the cached angular tables (project_cached); same arithmetic, bit-identical results.
+// shortcut: the radial nodes differ between primitive pairs (intervals) and between the l+1 / l-1 shells of the
+// gradient (degree M), so projections themselves are not shared; no SIMD. See the optimisation backlog.
+namespace {
+template <bool kV0>
+void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
+                     Scratch& s) {
   const int la = a.l, lb = b.l, na = ncart(la), nb = ncart(lb);
   if (la > kMaxShellL || lb > kMaxShellL) throw std::invalid_argument("bite::ecp: shell l too large");
   const std::size_t ldo = static_cast<std::size_t>(b.ncontr) * static_cast<std::size_t>(nb);
@@ -530,14 +625,16 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
             const std::vector<double>& o = one_a[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nam; ++i) Pa[i] = rl * o[i];
           } else {
-            project(la, dA, FA, r, al, l, rule, Pa.data());
+            if constexpr (kV0) project(la, dA, FA, r, al, l, rule, Pa.data());
+            else project_cached(la, dA, FA, r, al, l, s, Pa.data());
           }
           if (dB == 0.0) {
             const double rl = std::pow(r, lb);
             const std::vector<double>& o = one_b[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nbm; ++i) Pb[i] = rl * o[i];
           } else {
-            project(lb, dB, FB, r, be, l, rule, Pb.data());
+            if constexpr (kV0) project(lb, dB, FB, r, be, l, rule, Pb.data());
+            else project_cached(lb, dB, FB, r, be, l, s, Pb.data());
           }
           for (std::size_t ca = 0; ca < static_cast<std::size_t>(na); ++ca)
             for (std::size_t cb = 0; cb < static_cast<std::size_t>(nb); ++cb) {
@@ -577,6 +674,16 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
         }
       }
     }
+}
+}  // namespace
+
+void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
+                Scratch& s) {
+  cart_block_impl<false>(a, b, pot, C, out, s);
+}
+void cart_block_v0(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
+                   Scratch& s) {
+  cart_block_impl<true>(a, b, pot, C, out, s);
 }
 
 }  // namespace bite::ecpk

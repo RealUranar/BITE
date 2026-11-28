@@ -1,6 +1,9 @@
 // Semi-local ECP integrals over cartesian primitives (internal; method in bite/ecp.hpp).
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "bite/basis.hpp"
@@ -15,15 +18,39 @@ inline constexpr int kMaxShellL = 11;  ///< cartesian l the kernel accepts (basi
 /// (Phases differ from the library's solid harmonics; only used where the phase cancels.)
 void real_ylm(int L, double x, double y, double z, double* out);
 
+/// Key of a cached angular table: frame axis (bit pattern of n = (P - C)/|P - C|), channel l, degree D, number of
+/// Gauss-Legendre points in w.
+struct AngKey {
+  std::uint64_t n[3];
+  int l, D, nw;
+  bool operator==(const AngKey&) const = default;
+};
+struct AngKeyHash {
+  std::size_t operator()(const AngKey& k) const noexcept {
+    std::uint64_t h = 1469598103934665603ull;
+    for (std::uint64_t v : {k.n[0], k.n[1], k.n[2], static_cast<std::uint64_t>(k.l * 4096 + k.D * 64 + k.nw)})
+      h = (h ^ v) * 1099511628211ull;
+    return static_cast<std::size_t>(h ^ (h >> 29));
+  }
+};
+
+/// Per-thread work space. ang caches the angular tables of the semi-local projections (points and Y_lm values,
+/// a pure function of the key, so results do not depend on what is cached); it lives across kernel calls, i.e. is
+/// shared between the shell pairs of a row, the shells of one atom and the l+1 / l-1 calls of the gradient.
 struct Scratch {
   std::vector<double> v[12];
+  std::unordered_map<AngKey, std::vector<double>, AngKeyHash> ang;
+  std::size_t ang_doubles = 0;
 };
 
 /// Adds <a|U|b> over the UNNORMALISED cartesian primitives times the internal coefficients of a and b
 /// (ShellView fields used: l, nprim, ncontr, center, exps, coefs) to
 ///     out[(ka*ncart(la) + ca) * (ncontr_b*ncart(lb)) + kb*ncart(lb) + cb].
-/// The potential is that of one centre at C (validated by the caller).
+/// The potential is that of one centre at C (validated by the caller). Bit-identical to cart_block_v0.
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s);
+// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
+void cart_block_v0(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
+                   Scratch& s);
 
 }  // namespace bite::ecpk

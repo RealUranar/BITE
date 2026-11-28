@@ -7,6 +7,7 @@
 #include <string>
 
 #include "drivers/parallel.hpp"
+#include "drivers/screening.hpp"
 #include "integrals/ecp_kernel.hpp"
 #include "math/cart2sph.hpp"
 
@@ -66,21 +67,85 @@ struct DerivShells {
   }
 };
 
+using KernelFn = void (*)(const ShellView&, const ShellView&, const EcpPotential&, const double*, double*,
+                          ecpk::Scratch&);
+
+// ---- screening ------------------------------------------------------------------------------------------------
+// Rigorous bound of |<a|U_C|b>| over all functions of two shells (envelopes |f(r)| <= M exp(-alpha |r - P|^2),
+// drivers/screening.hpp). On the sphere of radius r about C, |r u - (P - C)| >= |r - d|, d = |P - C|, so
+// max_u |f(C + r u)| <= M exp(-alpha (r - d)^2). Local part: |int dOmega U_L f_a f_b| <= 4 pi |U_L| max|f_a| max|f_b|.
+// Channel l: sum_m P_a,m P_b,m <= ||P_l f_a|| ||P_l f_b|| <= ||f_a|| ||f_b|| (L2 norms on the sphere, the
+// projector has norm 1) <= 4 pi max|f_a| max|f_b|, times |U_l - U_L| summed termwise. With
+// r^2 r^(n-2) = r^n and exp(-z r^2 - alpha_a (r - d_a)^2 - alpha_b (r - d_b)^2) = exp(E0 - p (r - r0)^2) (r0 >= 0):
+//     |<a|U_C|b>| <= 4 pi M_a M_b sum_terms |c| exp(E0) I_n,
+//     I_0 = sqrt(pi/p),  I_1 = r0 sqrt(pi/p) + 1/p,  I_2 = (r0^2 + 1/(2p)) sqrt(pi/p)
+// (the integrals over the whole real line of |r|^n exp(-p (r - r0)^2), bounding those over [0, inf)).
+double ecp_bound(const drv::Envelope& a, const drv::Envelope& b, const EcpCenter& c) {
+  if (a.M == 0.0 || b.M == 0.0) return 0.0;
+  constexpr double kPi = 3.14159265358979323846;
+  auto dist = [&](const double* P) {
+    double s = 0.0;
+    for (int k = 0; k < 3; ++k) s += (P[k] - c.position[static_cast<std::size_t>(k)]) * (P[k] - c.position[static_cast<std::size_t>(k)]);
+    return std::sqrt(s);
+  };
+  const double da = dist(a.C), db = dist(b.C), al = a.alpha, be = b.alpha;
+  double sum = 0.0;
+  auto add = [&](const std::vector<EcpTerm>& ts) {
+    for (const EcpTerm& t : ts) {
+      const double z = t.exponent, p = z + al + be, r0 = (al * da + be * db) / p;
+      const double E0 = -(z * (al * da * da + be * db * db) + al * be * (da - db) * (da - db)) / p;
+      const double g = std::sqrt(kPi / p);
+      const double I = t.power == 0 ? g : t.power == 1 ? r0 * g + 1.0 / p : (r0 * r0 + 0.5 / p) * g;
+      sum += std::abs(t.coefficient) * std::exp(E0) * I;
+    }
+  };
+  add(c.potential.local);
+  for (const auto& ts : c.potential.semilocal) add(ts);
+  return 4.0 * kPi * a.M * b.M * sum;
+}
+
+// Envelopes of the centre derivative of every function of a shell (as deriv_drivers.cpp):
+//   |d/dA_x f| <= rs (M+ e^{-a+ |r-A|^2} + l M- e^{-a- |r-A|^2}),
+// cartesian l+1 / l-1 shells of DerivShells, rs = max_m sum_c |C_l[m][c]| (1 for cartesian). ecp_bound is linear in
+// the envelope height, so the bound of <d/dA a|U|b> is rs (bound(plus, b) + l bound(minus, b)).
+struct DerivEnv {
+  drv::Envelope plus, minus;
+  double rs = 1.0, lm = 0.0;
+};
+
+double screen_tau(const ExecOptions& opt) {
+  const Screening& s = opt.screening;
+  return (s.enabled && s.threshold > 0.0 && std::isfinite(s.threshold)) ? s.threshold : 0.0;
+}
+
+double cart2sph_rowsum(int l, Angular ang) {
+  if (ang == Angular::Cartesian) return 1.0;
+  const double* Cm = math::cart2sph_matrix(l);
+  const int nc = ncart(l);
+  double m = 0.0;
+  for (int r = 0; r < nsph(l); ++r) {
+    double s = 0.0;
+    for (int c2 = 0; c2 < nc; ++c2) s += std::fabs(Cm[r * nc + c2]);
+    m = std::max(m, s);
+  }
+  return m;
+}
+
 // d/dX (X = centre of a if side == 0, of b if side == 1) of the cartesian block of one centre:
 // out[x][ka][ca][kb][cb] (cartesian components of the ORIGINAL shells).
 void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCenter& c, double* out, ecpk::Scratch& s,
-                 std::vector<double>& bp, std::vector<double>& bm) {
+                 std::vector<double>& bp, std::vector<double>& bm, KernelFn kern) {
   const ShellView& d = side == 0 ? a : b;
   DerivShells ds(d);
   const ShellView& ap = side == 0 ? ds.plus : a;
   const ShellView& bpv = side == 0 ? b : ds.plus;
   bp.assign(cdim(ap) * cdim(bpv), 0.0);
-  ecpk::cart_block(ap, bpv, c.potential, c.position.data(), bp.data(), s);
+  kern(ap, bpv, c.potential, c.position.data(), bp.data(), s);
   if (d.l > 0) {
     const ShellView& am = side == 0 ? ds.minus : a;
     const ShellView& bmv = side == 0 ? b : ds.minus;
     bm.assign(cdim(am) * cdim(bmv), 0.0);
-    ecpk::cart_block(am, bmv, c.potential, c.position.data(), bm.data(), s);
+    kern(am, bmv, c.potential, c.position.data(), bm.data(), s);
   }
   const int na = ncart(a.l), nb = ncart(b.l), l = d.l;
   const std::size_t blk = cdim(a) * cdim(b);
@@ -111,16 +176,23 @@ void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCent
           }
 }
 
-}  // namespace
-
 // ---------------------------------------------------------------------------------------------------------------
-void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt) {
+// v0: the old path (kernel cart_block_v0, no screening). Otherwise cart_block (cached angular tables) and
+// screening per (shell pair, ECP centre): centres are visited in list order and centre C is skipped while the
+// running sum of the ecp_bound values of the skipped centres of this shell pair stays below the threshold, so every
+// element differs from the unscreened one by less than the threshold (up to the rounding of the bound). The
+// decision depends only on the pair, so results stay bit-identical for every thread count.
+void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt, bool v0) {
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
   if (n != 0 && out == nullptr) throw std::invalid_argument("bite::ecp: output pointer is null");
   std::fill(out, out + n * n, 0.0);
   if (centers.empty()) return;
   const bool sph = basis.angular() == Angular::Spherical;
+  const KernelFn kern = v0 ? ecpk::cart_block_v0 : ecpk::cart_block;
+  const double tau = v0 ? 0.0 : screen_tau(opt);
+  std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
+  for (std::size_t i = 0; i < env.size(); ++i) env[i] = drv::shell_envelope(basis.shell(i), basis.angular());
   drv::parallel_tasks(ns, opt.nthreads, [&](std::size_t t, ThreadState& st) {
     thread_local ecpk::Scratch s;
     const std::size_t i = ns - 1 - t;  // largest rows first
@@ -129,7 +201,17 @@ void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, co
       const ShellView b = basis.shell(j);
       std::vector<double>& cart = st.blk;
       cart.assign(cdim(a) * cdim(b), 0.0);
-      for (const EcpCenter& c : centers) ecpk::cart_block(a, b, c.potential, c.position.data(), cart.data(), s);
+      double skipped = 0.0;
+      for (const EcpCenter& c : centers) {
+        if (tau > 0.0) {
+          const double bound = ecp_bound(env[i], env[j], c);
+          if (skipped + bound < tau) {
+            skipped += bound;
+            continue;
+          }
+        }
+        kern(a, b, c.potential, c.position.data(), cart.data(), s);
+      }
       const double* blk = cart.data();
       if (sph) {
         st.tmp.resize(cart.size());
@@ -150,17 +232,16 @@ void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, co
   });
 }
 
-std::vector<double> ecp(const Basis& basis, std::span<const EcpCenter> centers, const ExecOptions& opt) {
-  std::vector<double> r(basis.nbf() * basis.nbf());
-  ecp(basis, centers, r.data(), opt);
-  return r;
-}
-
-// shortcut: 4 full kernel calls (shells l+-1 of both functions) per shell pair and centre; the l+1 and l-1 shells
-// share every radial node and angular point and could be done in one pass, and D is not folded in early. Never
-// benchmarked.
-void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
-                  const ExecOptions& opt) {
+// shortcut: 4 kernel calls (shells l+-1 of both functions) per shell pair and centre; they share the cached angular
+// tables (Scratch::ang) but not the radial nodes (the degree M, hence the interval, differs between l+1 and l-1),
+// and D is not folded in early.
+// Screening (not v0): per shell pair, centre C is skipped while the running sum over the skipped centres of
+//     G_C = sum_e |w_e| (bound <dA a|U_C|b> + bound <a|U_C|dB b>)      (w: the density weights of the pair)
+// stays below the threshold. G_C bounds |gs[0][x]| + |gs[1][x]|, so the skipped part of one shell pair changes every
+// gradient component (function atoms and ECP atom) by less than the threshold; the whole gradient by less than
+// (number of shell pairs) x threshold per component.
+void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
+                       const ExecOptions& opt, bool v0) {
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
   if (natom < 0) throw std::invalid_argument("bite::ecp_gradient: natom must be >= 0");
@@ -177,6 +258,26 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
   std::fill(out, out + g, 0.0);
   if (centers.empty() || ns == 0) return;
   const bool sph = basis.angular() == Angular::Spherical;
+  const KernelFn kern = v0 ? ecpk::cart_block_v0 : ecpk::cart_block;
+  const double tau = v0 ? 0.0 : screen_tau(opt);
+  std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
+  std::vector<DerivEnv> denv(env.size());
+  for (std::size_t i = 0; i < env.size(); ++i) {
+    const ShellView sv = basis.shell(i);
+    env[i] = drv::shell_envelope(sv, basis.angular());
+    const DerivShells dsh(sv);
+    denv[i].plus = drv::shell_envelope(dsh.plus, Angular::Cartesian);
+    if (sv.l > 0) {
+      denv[i].minus = drv::shell_envelope(dsh.minus, Angular::Cartesian);
+      denv[i].lm = static_cast<double>(sv.l);
+    }
+    denv[i].rs = cart2sph_rowsum(sv.l, basis.angular());
+  }
+  auto dbound = [&](const DerivEnv& d, const drv::Envelope& o, const EcpCenter& c) {
+    double q = ecp_bound(d.plus, o, c);
+    if (d.lm > 0.0) q += d.lm * ecp_bound(d.minus, o, c);
+    return d.rs * q;
+  };
   std::vector<double> part(ns * g, 0.0);  // one [natom][3] slot per shell row, summed in row order
   drv::parallel_tasks(ns, opt.nthreads, [&](std::size_t t, ThreadState& st) {
     thread_local ecpk::Scratch s;
@@ -195,11 +296,21 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
           const std::size_t mu = a.offset + x, nu = b.offset + y;
           st.w[x * db + y] = i == j ? D[mu * n + nu] : D[mu * n + nu] + D[nu * n + mu];
         }
+      double wsum = 0.0, skipped = 0.0;
+      if (tau > 0.0)
+        for (std::size_t e = 0; e < da * db; ++e) wsum += std::abs(st.w[e]);
       for (const EcpCenter& c : centers) {
+        if (tau > 0.0) {
+          const double bound = wsum * (dbound(denv[i], env[j], c) + dbound(denv[j], env[i], c));
+          if (skipped + bound < tau) {
+            skipped += bound;
+            continue;
+          }
+        }
         double gs[2][3];
         for (int side = 0; side < 2; ++side) {
           dc.assign(3 * blk, 0.0);
-          deriv_block(a, b, side, c, dc.data(), s, bp, bm);
+          deriv_block(a, b, side, c, dc.data(), s, bp, bm, kern);
           for (int x = 0; x < 3; ++x) {
             const double* v = dc.data() + static_cast<std::size_t>(x) * blk;
             if (sph) {
@@ -223,6 +334,35 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
   });
   for (std::size_t r = 0; r < ns; ++r)
     for (std::size_t e = 0; e < g; ++e) out[e] += part[r * g + e];
+}
+
+}  // namespace
+
+namespace drv {
+// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
+void ecp_v0(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt) {
+  ecp_impl(basis, centers, out, opt, true);
+}
+// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
+void ecp_gradient_v0(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
+                     const ExecOptions& opt) {
+  ecp_gradient_impl(basis, centers, D, natom, out, opt, true);
+}
+}  // namespace drv
+
+void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt) {
+  ecp_impl(basis, centers, out, opt, false);
+}
+
+std::vector<double> ecp(const Basis& basis, std::span<const EcpCenter> centers, const ExecOptions& opt) {
+  std::vector<double> r(basis.nbf() * basis.nbf());
+  ecp(basis, centers, r.data(), opt);
+  return r;
+}
+
+void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
+                  const ExecOptions& opt) {
+  ecp_gradient_impl(basis, centers, D, natom, out, opt, false);
 }
 
 std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, std::span<const double> D,

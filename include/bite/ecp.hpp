@@ -53,8 +53,10 @@
 //    No per-case parameters.
 //  * function-centre derivatives from the shells l+1 (coefficients 2a c) and l-1; the ECP-centre derivative
 //    by translational invariance, dC = -(dA + dB).
-// opt.screening is ignored: the only skipping is the fixed a-priori test above (below 1e-17 per element), which
-// does not depend on options or threads. Tests: tests/properties/test_ecp.cpp.
+// opt.screening (default 1e-14) skips (shell pair, ECP centre) blocks with a rigorous Gaussian-envelope bound:
+// every element changes by less than the threshold, every gradient component by less than npairs x threshold;
+// Screening::off() is exact. The fixed a-priori test above (below 1e-17 per element) stays; neither depends on
+// threads. Tests: tests/properties/test_ecp.cpp.
 //
 // REPRODUCIBILITY. One task per shell row; every block is computed by one call whose arguments do not
 // depend on the thread count, centres are summed in list order: results are BIT-IDENTICAL for every
