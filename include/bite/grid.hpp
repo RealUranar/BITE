@@ -18,8 +18,9 @@
 // columns); inside a shell the order is the usual one (contraction slow, angular component fast).
 //
 // THREADS. The functions are serial and re-entrant: call them from your own parallel region, one
-// call per grid block. No shared mutable state; no allocation per call (one small thread_local
-// buffer grows once per thread).
+// call per grid block. No shared mutable state; no allocation per call (two thread_local buffers grow
+// to their largest size once per thread; the larger holds one batch of 4 points (AVX2):
+// 32 * ao_ncomp(deriv) * nbf bytes, 138 KB at deriv 2 with 432 functions).
 #pragma once
 
 #include <cstddef>

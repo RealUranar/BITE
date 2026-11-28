@@ -161,6 +161,46 @@ TEST_CASE("ao_values: a point's values do not depend on the block it is evaluate
   }
 }
 
+namespace bite::drv {
+void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
+                  int deriv, double* out);
+}
+
+TEST_CASE("ao_values: batch-buffered stores equal the old per-shell stores bit for bit") {
+  // the new path stores a batch through a [comp][column] buffer with 4 x 4 transposes: column counts of every
+  // residue mod 4, tail batches, a big call before small ones (buffer reuse), both angular kinds, every deriv.
+  // shortcut: compares against drv::ao_values_v0; delete this case together with ao_values_v0
+  std::mt19937_64 rng(4242);
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 1}, {2, 2, 2}, {3, 1, 1}, {4, 2, 1}}, ang);
+    std::uniform_real_distribution<double> u(-2.5, 2.5);
+    std::vector<double> pts(3 * 37);
+    for (double& x : pts) x = u(rng);
+    std::vector<std::vector<std::size_t>> lists;
+    for (std::size_t s0 = 0; s0 < b.nshell(); ++s0) lists.push_back({s0});
+    std::vector<std::size_t> all(b.nshell()), rev;
+    for (std::size_t s = 0; s < b.nshell(); ++s) all[s] = s;
+    rev.assign(all.rbegin(), all.rend());
+    lists.insert(lists.begin(), all);  // largest first
+    lists.push_back(rev);
+    lists.push_back({0, 2, 2, b.nshell() - 1});
+    std::vector<int> residues(4, 0);
+    bool same = true;
+    for (const auto& L : lists)
+      for (std::size_t np : {std::size_t{37}, std::size_t{1}, std::size_t{4}, std::size_t{6}})
+        for (int d = 0; d <= 2; ++d) {
+          const std::size_t nb = ao_nbf(b, L), sz = ao_ncomp(d) * np * nb;
+          residues[nb % 4] = 1;
+          std::vector<double> a(sz, -1.0), o(sz, -2.0);
+          ao_values(b, L, np, pts.data(), d, a.data());
+          drv::ao_values_v0(b, L, np, pts.data(), d, o.data());
+          for (std::size_t i = 0; i < sz; ++i) same = same && a[i] == o[i];
+        }
+    CHECK(same);
+    CHECK(residues[0] + residues[1] + residues[2] + residues[3] >= 3);
+  }
+}
+
 TEST_CASE("ao_shell_radii: values are below the threshold outside the radius") {
   std::mt19937_64 rng(7);
   std::normal_distribution<double> n01(0.0, 1.0);
