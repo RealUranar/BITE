@@ -1,11 +1,14 @@
 // scf cases for point_potential / contract_point_potential (included by bench/suite_scf.hpp): the current path against
-// the previous one (drv::*_v0, src/drivers/point_potential.cpp) on the same basis and points, same binary,
+// the previous ones (drv::*_v0 and *_v1, the R step before R8, src/drivers/point_potential.cpp) on the same basis and points, same binary,
 // interleaved, 1 and 8 threads. Deterministic grid (golden-ratio sequence around the atoms) and deterministic F.
 
 }  // leave main.cpp's anonymous namespace: the v0 functions have external linkage
 namespace bite::drv {
 void point_potential_v0(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt);
 void contract_point_potential_v0(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
+                                 const ExecOptions& opt);
+void point_potential_v1(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt);
+void contract_point_potential_v1(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
                                  const ExecOptions& opt);
 }  // namespace bite::drv
 namespace {
@@ -47,6 +50,8 @@ void scf_cases_pointpot(Ctx& c) {
              static_cast<double>(m.np), "pt", {1, 8},
              [&](int nt, double* G) { contract_point_potential(b, m.np, P.data(), F.data(), G, opt_nt(nt)); },
              {{"old", [&](int nt, double* G) { bite::drv::contract_point_potential_v0(b, m.np, P.data(), F.data(), G, opt_nt(nt)); },
+               1e-12},
+              {"v1", [&](int nt, double* G) { bite::drv::contract_point_potential_v1(b, m.np, P.data(), F.data(), G, opt_nt(nt)); },
                1e-12}});
   }
   {
@@ -56,6 +61,7 @@ void scf_cases_pointpot(Ctx& c) {
     const std::vector<double> P = make_pts(mol, np);
     scf_case(c, "pointpot dense benzene/def2-SVP 100pt", np * n * n, static_cast<double>(np), "pt", {1, 8},
              [&](int nt, double* A) { point_potential(b, np, P.data(), A, opt_nt(nt)); },
-             {{"old", [&](int nt, double* A) { bite::drv::point_potential_v0(b, np, P.data(), A, opt_nt(nt)); }, 1e-12}});
+             {{"old", [&](int nt, double* A) { bite::drv::point_potential_v0(b, np, P.data(), A, opt_nt(nt)); }, 1e-12},
+              {"v1", [&](int nt, double* A) { bite::drv::point_potential_v1(b, np, P.data(), A, opt_nt(nt)); }, 1e-12}});
   }
 }

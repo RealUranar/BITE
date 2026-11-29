@@ -5,9 +5,9 @@
 // pair-data memory; per chunk the pair data are built in parallel, then the point blocks are processed in
 // parallel, each task looping over the chunk's pairs in list order. A G row / A slice is touched only by the task
 // owning its point block, always in the same pair order: bit-identical for any thread count.
-// Per (pair, block): R tables of every primitive pair from md::hermite_r_batch_common_alpha (SIMD across the
-// points, unsummed per-point variant of the nuclear batch), scaled by 2 pi / p_k and permuted to the box layout of
-// the pair data, then one gemm per (pair, block) turns the Hermite-space potentials of all points into the
+// Per (pair, block): R tables of every primitive pair, scaled by 2 pi / p_k, in the box layout of the pair data,
+// written by md::hermite_r_point_box (SIMD across the points; omega != 0: md::hermite_r_batch_common_alpha, then
+// scaled and permuted, the v1 R step), then one gemm per (pair, block) turns the Hermite-space potentials of all points into the
 // contracted (spherical) AO blocks (dense: A[point][row]; contracted: transposed At[row][point], so that the
 // products with F run along the points). run_v0 below is the previous path (loop-nest hermite_apply, per-point
 // matrix-vector products), kept for the same-binary comparison and the new-against-old test.
@@ -28,6 +28,7 @@
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
 #include "md/hermite_box.hpp"
+#include "md/hermite_point_batch.hpp"
 
 namespace bite {
 namespace {
@@ -219,8 +220,10 @@ void run_v0(const Basis& basis, size_t npts, const double* pts, const double* F,
   }
 }
 
-// F == nullptr: dense out[g][mu][nu]; else out = G[g][mu].
-void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt) {
+// F == nullptr: dense out[g][mu][nu]; else out = G[g][mu]. v1: the R step of the previous version (per-block Boys
+// calls of md::hermite_r_batch_common_alpha, scaled and permuted afterwards), kept for the same-binary comparison.
+void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt,
+         bool v1 = false) {
   const Shells S(basis);
   const size_t n = S.nbf, ns = S.size();
   const bool dense = F == nullptr;
@@ -321,25 +324,47 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
         const int L = d.L, nh = d.nherm, nk = d.nprim, nrows = d.nrows;
         const size_t ldh = sz(nk) * sz(nh), ldr = (m + 7) & ~size_t{7};
         double* Vt = ws.alloc(ldh * ldr);  // Hermite-space potential [k*nherm + h][point]: the gemm's transposed A
-        double* R = ws.alloc(sz(nh) * ldr);
-        double* scr = ws.alloc(md::hermite_r_batch_scratch_size(L));
-        double* PCx = ws.alloc(m);
-        double* PCy = ws.alloc(m);
-        double* PCz = ws.alloc(m);
-        const int* perm = box_to_herm(L).data();
-        for (int k = 0; k < nk; ++k) {
-          for (size_t j = 0; j < m; ++j) {
-            const double* r = pts + 3 * (g0 + idx[j]);
-            PCx[j] = d.Px[k] - r[0];
-            PCy[j] = d.Py[k] - r[1];
-            PCz[j] = d.Pz[k] - r[2];
+        if (!v1 && omega == 0.0) {
+          // Points of the block gathered once per (pair, block) (padding lanes: point 0 of the block, finite); per
+          // primitive pair one md::hermite_r_point_box call: Boys values of the whole block in one call, scale folded
+          // into the seeds, rows written straight into Vt in box order (no R buffer, no permuting copy).
+          // shortcut: erf / erfc (omega != 0) still take the v1 R step, upgrade when range-separated exchange is profiled.
+          double* rx = ws.alloc(3 * ldr);
+          double* ry = rx + ldr;
+          double* rz = ry + ldr;
+          double* scr = ws.alloc(md::hermite_r_point_box_scratch(L, m));
+          for (size_t j = 0; j < ldr; ++j) {
+            const double* r = pts + 3 * (g0 + idx[j < m ? j : 0]);
+            rx[j] = r[0];
+            ry[j] = r[1];
+            rz[j] = r[2];
           }
-          md::hermite_r_batch_common_alpha(L, m, d.p[k], PCx, PCy, PCz, omega, R, ldr, scr);
-          const double s = 2.0 * kPi / d.p[k];
-          for (int h = 0; h < nh; ++h) {
-            double* v = Vt + (sz(k) * sz(nh) + sz(h)) * ldr;
-            const double* r = R + sz(perm[h]) * ldr;
-            for (size_t j = 0; j < m; ++j) v[j] = s * r[j];
+          for (int k = 0; k < nk; ++k) {
+            const double P[3] = {d.Px[k], d.Py[k], d.Pz[k]};
+            md::hermite_r_point_box(L, m, d.p[k], 2.0 * kPi / d.p[k], P, rx, ry, rz, Vt + sz(k) * sz(nh) * ldr, ldr,
+                                    scr);
+          }
+        } else {  // v1 R step
+          double* R = ws.alloc(sz(nh) * ldr);
+          double* scr = ws.alloc(md::hermite_r_batch_scratch_size(L));
+          double* PCx = ws.alloc(m);
+          double* PCy = ws.alloc(m);
+          double* PCz = ws.alloc(m);
+          const int* perm = box_to_herm(L).data();
+          for (int k = 0; k < nk; ++k) {
+            for (size_t j = 0; j < m; ++j) {
+              const double* r = pts + 3 * (g0 + idx[j]);
+              PCx[j] = d.Px[k] - r[0];
+              PCy[j] = d.Py[k] - r[1];
+              PCz[j] = d.Pz[k] - r[2];
+            }
+            md::hermite_r_batch_common_alpha(L, m, d.p[k], PCx, PCy, PCz, omega, R, ldr, scr);
+            const double s = 2.0 * kPi / d.p[k];
+            for (int h = 0; h < nh; ++h) {
+              double* v = Vt + (sz(k) * sz(nh) + sz(h)) * ldr;
+              const double* r = R + sz(perm[h]) * ldr;
+              for (size_t j = 0; j < m; ++j) v[j] = s * r[j];
+            }
           }
         }
         // A[point][row] = sum_{kh} Vt[kh][point] E[kh][row]: one gemm per (pair, block) instead of the loop nest of
@@ -440,6 +465,19 @@ void contract_point_potential_v0(const Basis& basis, std::size_t npts, const dou
   if (F == nullptr && npts * basis.nbf() != 0) throw std::invalid_argument("bite: F pointer is null");
   if (npts * basis.nbf() == 0) return;
   run_v0(basis, npts, points, F, G, opt);
+}
+// Previous R step (v1, see run), same purpose.
+void point_potential_v1(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt);
+void contract_point_potential_v1(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
+                                 const ExecOptions& opt);
+void point_potential_v1(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt) {
+  run(basis, npts, points, nullptr, out, opt, true);
+}
+void contract_point_potential_v1(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
+                                 const ExecOptions& opt) {
+  if (F == nullptr && npts * basis.nbf() != 0) throw std::invalid_argument("bite: F pointer is null");
+  if (npts * basis.nbf() == 0) return;
+  run(basis, npts, points, F, G, opt, true);
 }
 }  // namespace drv
 
