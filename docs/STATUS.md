@@ -242,7 +242,7 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   "build_jk scaling") has to repeat every A/B before a number goes into `docs/benchmarks.md` and before the
   `_v0` copies are deleted. The verification builds do not compile `bite_bench`.
 
-## Quiet timing run of the wave and clean-up (night of 2026-11-28, morning of 2026-11-29; local, nothing pushed)
+## Quiet timing run of the wave and clean-up (night of 2026-11-28, morning of 2026-11-29; pushed 2026-11-29 09:50, `origin/main` = 808ff6a)
 
 - The run: 22:00–01:22 six rounds of the `scf` suite (every old/new comparison of the wave in one binary, built
   at 0f12df1), 01:22–06:28 84 rounds of suite `all`, binary of eb8e903 and the new one alternating. No failed

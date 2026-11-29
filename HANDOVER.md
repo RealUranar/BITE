@@ -94,18 +94,43 @@ the wave and clean-up", says in ten lines what was confirmed. All `drv::*_v0` pa
 tensor was not faster, so `b_tensor_packed` and `b_tensor_pairs(orb, pairs, out)` are two-pass again and the
 batched code serves the Q-range overload and `half_transform_pairs` only. F1 is fixed for ECP, F2 is
 documented, F3 did not reproduce under AddressSanitizer. Verified by the coordinator on the final tree:
-default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0 warning lines, 0 excerpt problems. `main` is at ec96094
-plus one commit that corrects this sentence, clean, 19 commits ahead of GitHub (fetched 08:10, nobody else pushed). `build\t-bench` holds `bite_bench` of the final tree;
+default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0 warning lines, 0 excerpt problems. All of it was pushed on
+2026-11-29 09:50 on Lukas's word (`origin/main` = 808ff6a); only the commit of this paragraph is local. `build\t-bench` holds `bite_bench` of the final tree;
 `build\t-bench-eb8e903` is the comparison binary of 2026-11-26 (keep it).
-NEXT: ask Lukas for the push (remind him that DUSK drops its `half_transform_pairs` item if the push is not
-allowed by Sunday 12:00). After the push nothing is owed; candidates in order of value are in the backlog
-(K3 is hardware-bound; the B-tensor transformation for large molecules; the fused `pnucp` kernel; ECP
-projections). One-off scripts of this phase are not tracked. `tools\overnight_summary.py` reads the "vs old"
+The DUSK session was told once at 09:55 (its phase 4 gate; no reply expected).
+NEXT: the list "Today" below, phase A first. One-off scripts of this phase are not tracked. `tools\overnight_summary.py` reads the "vs old"
 case names as they are (first side = new). Passing `-Compare ''` to `tools\run_bench.ps1` through
 `powershell -File` from another script loses the empty argument: pass `-Compare none`.
 Before deleting any agent worktree: each contains a `.mambaenv`
 JUNCTION to the main checkout's toolchain; remove the junction itself first (`cmd /c rmdir <worktree>\.mambaenv`),
-never delete the worktree directory recursively through it. The paragraph below describes the wave as it ran.
+never delete the worktree directory recursively through it. The paragraphs after "Today" describe the wave of
+2026-11-28 as it ran.
+
+**Today, 2026-11-29 (Lukas at 09:45: "add some items you can work on today"; nothing of it is started).**
+Meter at 09:50: weekly all models 18 %, Fable 32 %. Weekend rules above still hold (no new phase above 35 %,
+stop at 40 %, plan ends Monday 2026-11-30 09:00); one phase per session; timing counts only at night; nothing
+is pushed without Lukas's word.
+- Phase A (small; coordinator and one haiku agent):
+  - A1. Rerun BITE's test suite on the cluster for the pushed tree (clang 22 + MKL and GCC 11.5, expected
+    71/71 each; how: `Claude-Notes/Cluster/software/bite.md`). The clean-up was pushed without a Linux run.
+  - A2. Rest of F1: `release_memory()` also frees the `thread_local` batch buffers of `src/core/ao_grid.cpp`;
+    `retained_bytes()` counts them and the ECP scratch; one test that the count is 0 after the release.
+- Phase B (one wave as on 2026-11-28: three agents in worktrees, disjoint files, each with a same-binary
+  old/new case in the `scf` suite and its old path kept as `drv::<name>_v0` until the night run):
+  - B1. B-tensor transformation (backlog 4, 6): on eicosane it costs 12–13 times the bare integrals. Profile
+    it first, then cut flops (skip auxiliary blocks that are screened to zero; a batched 3c entry point so
+    that the batched path loses its per-batch set-up). `src/drivers/density_fit.cpp`. Largest gain for DUSK.
+  - B2. Fused `pnucp` kernel (backlog 9): the four l±1 blocks from one pair set-up and one Boys evaluation
+    (now 3.8–5.2 times `nuclear` at 1 thread). `src/drivers/pnucp.cpp`.
+  - B3. `point_potential` (backlog 7, 8; never benchmarked, COSX calls it once per SCF iteration): a benchmark
+    case first, then reusable pair data and one `gemm` per block of points. `src/drivers/point_potential.cpp`.
+- Phase C (night, quiet machine, to be evaluated before Monday 09:00): `tools\overnight_bench.ps1` with the
+  full `scf` suite of the final tree and the A/B cases of B1–B3, plus what the last run left out (ECP screening
+  on a large molecule, B tensor on sucrose and at 32 threads). Then numbers into the docs, settled `_v0` paths
+  deleted, `tools\verify3.ps1`, and ask Lukas for the push.
+- Not planned unless Lukas asks: F2 (sequential MKL calls for the metric root: bit-identical B, set-up 0.17 s
+  instead of 0.045 s at n = 3000), backlog 10 (`coulomb_4c_gradient`), F3 under memory pressure, removing the
+  old worktrees listed under "Left over" (needs his word).
 
 **The wave A–E below, started 14:20, time box 2 h (A and C 2.5 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`: A ECP `af753ed35a013bd50` (opus), B B tensor
