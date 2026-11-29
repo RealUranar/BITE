@@ -237,10 +237,35 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
 - NOT a speed-up: the batched B tensor (no difference under load). Open findings F1–F3 in the backlog
   (memory not freed by `release_memory`, B tensor not bit-identical across thread counts with MKL, one
   unreproduced SIGSEGV in `ref.test_one_electron_fast`).
-- All timings of the wave were taken on a busy machine. Every changed function keeps its old path as
+- (Done on 2026-11-29, see the next section.) All timings of the wave were taken on a busy machine. Every changed function keeps its old path as
   `drv::<name>_v0`; the quiet timing run (`bite_bench --suite scf`, cases in `bench/scf_cases_*.hpp` and
   "build_jk scaling") has to repeat every A/B before a number goes into `docs/benchmarks.md` and before the
   `_v0` copies are deleted. The verification builds do not compile `bite_bench`.
+
+## Quiet timing run of the wave and clean-up (night of 2026-11-28, morning of 2026-11-29; local, nothing pushed)
+
+- The run: 22:00–01:22 six rounds of the `scf` suite (every old/new comparison of the wave in one binary, built
+  at 0f12df1), 01:22–06:28 84 rounds of suite `all`, binary of eb8e903 and the new one alternating. No failed
+  job, load 4–7 %. Numbers with n and 95 % intervals: `docs/benchmarks.md`, section "Second machine, night of
+  2026-11-28"; full tables `docs/bench-2026-11-28-second-machine.md`; per backlog entry at the top of
+  `docs/optimization-backlog.md`.
+- Confirmed faster: `build_jk` screening hoist 0.83–0.90 at 1–32 threads; `ao_values` 0.86 / 0.78 / 0.73
+  (values / gradients / second derivatives); `pnucp` 0.91 at 1 thread and 0.32–0.42 at 8; ECP 0.61–0.81;
+  `StoredJK::contract` 0.78–0.91 where J matters and 0.58–0.64 for `nonsymmetric_k` with symmetric densities,
+  otherwise no difference. Their old paths (`drv::*_v0`) are deleted.
+- NOT faster: the batched B tensor (1 thread 4–8 % slower on benzene, decane and eicosane; 8 and 16 threads
+  slower on benzene, faster on decane, no difference on eicosane, which was timed in an extra sitting on
+  2026-11-29). `b_tensor_packed` and `b_tensor_pairs(orb, pairs, out)` therefore use the two-pass path again;
+  the batched path serves the Q-range overload and `half_transform_pairs` only.
+- No kernel regression: eb8e903 against 0f12df1, 49 single-thread cases, all within 0.979–1.037; against the
+  final tree of 2026-11-29 (18 pairs) all within 0.976–1.023.
+- Verified on the final tree by the coordinator: default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0
+  warning lines, 0 excerpt problems; quick `scf` benchmark 105 cases, 0 failed.
+- Findings: F1 fixed for ECP (`release_memory()` frees its scratch), `ao_values` buffers left; F2 documented as
+  the one exception to bit-identical results across thread counts; F3 not reproduced under AddressSanitizer
+  (21 runs).
+- NOT timed: the full `scf` suite on the final tree, ECP screening on a large molecule, the B tensor on sucrose.
+  NOT run: the Linux builds after the clean-up (last Linux run: dde336b).
 
 ## Linux and macOS, as reported by the DUSK session (2026-11-28; nothing of this was run in this repository)
 

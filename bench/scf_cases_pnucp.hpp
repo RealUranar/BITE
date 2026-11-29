@@ -1,12 +1,5 @@
-// scf cases for pnucp (included by bench/suite_scf.hpp): the shell-pair/threaded pnucp ("new") against the
-// dense-auxiliary-matrix path drv::pnucp_v0 ("old") and against nuclear() on the same basis, same binary,
-// interleaved, 1 and 8 threads. Molecules and bases as the "pnucp benzene" case of suite_scf_threaded.
-
-}  // namespace (bench/main.cpp's anonymous namespace)
-namespace bite::drv {
-void pnucp_v0(const Basis& basis, std::span<const PointCharge> charges, double* out, const ExecOptions& opt);
-}  // namespace bite::drv
-namespace {
+// scf cases for pnucp (included by bench/suite_scf.hpp): the shell-pair/threaded pnucp against
+// nuclear() on the same basis, same binary, interleaved, 1 and 8 threads. Molecules and bases as the "pnucp benzene" case of suite_scf_threaded.
 
 void scf_cases_pnucp(Ctx& c) {
   const auto benz = testing::benzene();
@@ -22,7 +15,6 @@ void scf_cases_pnucp(Ctx& c) {
     const std::size_t nb2 = o.nbf() * o.nbf();
     scf_case(c, std::string("pnucp A/B benzene/") + orb, nb2, static_cast<double>(nb2), "elem", {1, 8},
              [&](int nt, double* out) { pnucp(o, q, out, opt_nt(nt)); },
-             {{"old", [&](int nt, double* out) { drv::pnucp_v0(o, q, out, opt_nt(nt)); }, 1e-12},
-              {"nuclear", [&](int nt, double* out) { nuclear(o, q, out, opt_nt(nt)); }, -1.0}});
+             {{"nuclear", [&](int nt, double* out) { nuclear(o, q, out, opt_nt(nt)); }, -1.0}});
   }
 }

@@ -46,11 +46,8 @@ struct Scratch {
 /// Adds <a|U|b> over the UNNORMALISED cartesian primitives times the internal coefficients of a and b
 /// (ShellView fields used: l, nprim, ncontr, center, exps, coefs) to
 ///     out[(ka*ncart(la) + ca) * (ncontr_b*ncart(lb)) + kb*ncart(lb) + cb].
-/// The potential is that of one centre at C (validated by the caller). Bit-identical to cart_block_v0.
+/// The potential is that of one centre at C (validated by the caller).
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s);
-// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
-void cart_block_v0(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
-                   Scratch& s);
 
 }  // namespace bite::ecpk

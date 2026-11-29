@@ -60,11 +60,6 @@
 
 namespace bite {
 
-class StoredJK;
-namespace drv {
-void contract_v0(const StoredJK& s, std::size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt);
-}
-
 class StoredJK {
  public:
   /// Exact bytes the object will hold (stored integrals + index; what bytes() returns after create /
@@ -100,7 +95,6 @@ class StoredJK {
   struct Impl;  ///< implementation detail (opaque)
 
  private:
-  friend void drv::contract_v0(const StoredJK&, std::size_t, const double*, double*, double*, const ExecOptions&);
   explicit StoredJK(std::unique_ptr<Impl> p);
   std::unique_ptr<Impl> p_;
 };

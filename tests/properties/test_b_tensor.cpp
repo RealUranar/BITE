@@ -93,7 +93,7 @@ TEST_CASE("b_tensor: batched transform equals T X (Cholesky and eigen path), pac
   }
 }
 
-TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full output") {
+TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range batched output") {
   const Sys s;
   const std::size_t m = s.aux.nbf();
   for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
@@ -101,7 +101,10 @@ TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full output")
     const std::vector<ShellPair> pairs = coulomb_3c_significant_pairs(s.orb, s.aux, fit.options().exec);
     const std::size_t rows = pair_blocks_size(s.orb, s.aux, pairs) / m;
     Vec full(rows * m);
-    fit.b_tensor_pairs(s.orb, pairs, full.data());
+    fit.b_tensor_pairs(s.orb, pairs, 0, m, full.data());
+    Vec two(rows * m);  // the default overload makes two passes: equal to rounding, not to the bit
+    fit.b_tensor_pairs(s.orb, pairs, two.data());
+    CHECK(max_diff(full, two) <= 1e-12 * max_abs_of(two));
     REQUIRE(m > 256);
     for (auto [q0, q1] : {std::pair<std::size_t, std::size_t>{0, m}, {0, 1}, {5, 200}, {128, 256}, {127, 129}, {m - 1, m}, {m - 70, m}, {7, 7}}) {
       Vec sl(rows * (q1 - q0), -1.0);

@@ -308,16 +308,14 @@ TEST_CASE("StoredJK: save / load round trip and rejection of foreign files") {
   std::filesystem::remove(path);
 }
 
-TEST_CASE("StoredJK: symmetric input with nonsymmetric_k takes the default path; J agrees with the old contraction") {
+TEST_CASE("StoredJK: symmetric input with nonsymmetric_k takes the default path; J agrees with build_jk") {
   const Basis orb = load_basis(ammonia(), "def2-svp");
   const StoredJK s = make(orb, opts());
   const Vec Dsym = cat(random_density(orb, 61), random_density(orb, 62));
   const JKResult a = run(s, Dsym, true, true, opts(0.0, false)), b = run(s, Dsym, true, true, opts(0.0, true));
   CHECK(bit_equal(a.J, b.J));
   CHECK(bit_equal(a.K, b.K));
-  const std::size_t n2 = orb.nbf() * orb.nbf();
-  Vec J0(2 * n2), K0(2 * n2);
-  bite::drv::contract_v0(s, 2, Dsym.data(), J0.data(), K0.data(), opts());
-  CHECK(rel_err(a.J, J0) <= 1e-13);
-  CHECK(rel_err(a.K, K0) <= 1e-13);
+  const JKResult ref = build_jk(orb, Dsym, true, true, opts());
+  CHECK(rel_err(a.J, ref.J) <= 1e-12);
+  CHECK(rel_err(a.K, ref.K) <= 1e-12);
 }

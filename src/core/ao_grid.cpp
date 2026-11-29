@@ -65,9 +65,9 @@ inline void store_block(const vd* v, std::size_t n, int nv, double* dst, std::si
   store_rows(v + m, static_cast<int>(n - m), nv, dst + m, stride);
 }
 
-// V0: the store path before 2026-11-28 (per shell, lane by lane); otherwise the values of one batch go to a
-// [comp][column] buffer of vectors first and leave it row by row with whole-vector stores (store_block).
-template <int D, bool V0>
+// The values of one batch go to a [comp][column] buffer of vectors first and leave it row by row with
+// whole-vector stores (store_block).
+template <int D>
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
           const double* pts, double* out) {
   constexpr int nc = ao_ncomp(D);
@@ -75,9 +75,9 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
   const std::size_t plane = npts * nbf_out;
   thread_local std::vector<vd> radial;  // R0, R1, R2 per contraction
   radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
-  thread_local std::vector<vd> obuf;  // [comp][column] of one batch (new path)
-  if constexpr (!V0) obuf.resize(nc * nbf_out);
-  vd cart[nc][kMaxCart], sbuf[nc][kMaxSph], o[nc][kMaxCart];
+  thread_local std::vector<vd> obuf;  // [comp][column] of one batch
+  obuf.resize(nc * nbf_out);
+  vd cart[nc][kMaxCart], sbuf[nc][kMaxSph];
   vd px[max_angular_momentum + 1], py[max_angular_momentum + 1], pz[max_angular_momentum + 1];
   px[0] = py[0] = pz[0] = simd::set1(1.0);
   const vd zero = simd::set1(0.0);
@@ -164,8 +164,8 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
 
       for (int k = 0; k < sh.ncontr; ++k) {
         const std::size_t ck = col + static_cast<std::size_t>(k) * static_cast<std::size_t>(nf);
-        vd* op[nc];  // the new path writes straight into the batch buffer
-        for (int c = 0; c < nc; ++c) op[c] = V0 ? o[c] : obuf.data() + c * nbf_out + ck;
+        vd* op[nc];  // writes straight into the batch buffer
+        for (int c = 0; c < nc; ++c) op[c] = obuf.data() + c * nbf_out + ck;
         const vd R0 = R[3 * k], R1 = R[3 * k + 1], R2 = R[3 * k + 2];
         for (int m = 0; m < nf; ++m) {
           const vd s0 = S(0, m);
@@ -186,38 +186,24 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
             }
           }
         }
-        if constexpr (V0)
-          for (int c = 0; c < nc; ++c) store_rows(o[c], nf, nv, rows + c * plane + ck, nbf_out);
       }
       col += static_cast<std::size_t>(sh.nfunc);
     }
-    if constexpr (!V0)
-      for (int c = 0; c < nc; ++c) store_block(obuf.data() + c * nbf_out, nbf_out, nv, rows + c * plane, nbf_out);
+    for (int c = 0; c < nc; ++c) store_block(obuf.data() + c * nbf_out, nbf_out, nv, rows + c * plane, nbf_out);
   }
 }
 
-template <bool V0>
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
           const double* pts, int deriv, double* out) {
   switch (deriv) {
-    case 0: return eval<0, V0>(basis, shells, nsh, nbf_out, npts, pts, out);
-    case 1: return eval<1, V0>(basis, shells, nsh, nbf_out, npts, pts, out);
-    case 2: return eval<2, V0>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 0: return eval<0>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 1: return eval<1>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 2: return eval<2>(basis, shells, nsh, nbf_out, npts, pts, out);
     default: throw std::invalid_argument("bite::ao_values: deriv must be 0, 1 or 2");
   }
 }
 
 }  // namespace
-
-namespace drv {
-// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
-void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
-                  int deriv, double* out);
-void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
-                  int deriv, double* out) {
-  eval<true>(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out);
-}
-}  // namespace drv
 
 std::size_t ao_nbf(const Basis& basis, std::span<const std::size_t> shells) {
   std::size_t n = 0;
@@ -229,12 +215,12 @@ std::size_t ao_nbf(const Basis& basis, std::span<const std::size_t> shells) {
 }
 
 void ao_values(const Basis& basis, std::size_t npts, const double* points, int deriv, double* out) {
-  eval<false>(basis, nullptr, basis.nshell(), basis.nbf(), npts, points, deriv, out);
+  eval(basis, nullptr, basis.nshell(), basis.nbf(), npts, points, deriv, out);
 }
 
 void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
                int deriv, double* out) {
-  eval<false>(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out);
+  eval(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out);
 }
 
 std::vector<double> ao_shell_radii(const Basis& basis, double threshold) {

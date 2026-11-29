@@ -34,8 +34,6 @@ Additions:
   shell-pair list. Saves output memory only: every slice pays the integrals again.
 - `DensityFitter::half_transform_pairs(orb, pairs, nvec, C, Z)`: `Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q]`
   for both triangles of the listed pairs, without storing B. `Z` is accumulated into: zero it first.
-- `include/bite/stored_jk.hpp` declares `bite::drv::contract_v0` (the old contraction path, for the library's
-  own benchmark). It will be removed again; do not call it.
 
 Planned or likely, not done: nothing decided. Candidates that would break source compatibility when they
 come (see `HANDOVER.md` section 8, item 6): `int natom` and atom indices to `std::size_t`; one name for the

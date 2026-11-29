@@ -683,13 +683,7 @@ TEST_CASE("ecp: real def2 ECPs, long scan" * doctest::skip()) {
 }
 
 // ------------------------------------------------------------------------------------------------------------
-// Cached angular tables and screening (backlog 11 / 12): the new path against the old one kept in this binary.
-namespace bite::drv {
-void ecp_v0(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt);
-void ecp_gradient_v0(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
-                     const ExecOptions& opt);
-}  // namespace bite::drv
-
+// Screening (backlog 12).
 namespace {
 ExecOptions no_screen(int nt = 1) {
   ExecOptions o;
@@ -697,56 +691,7 @@ ExecOptions no_screen(int nt = 1) {
   o.screening = Screening::off();
   return o;
 }
-// new vs old with screening off: required 1e-12 relative + 1e-15 absolute per element; the cached kernel does the
-// same arithmetic, so it is checked to be bit-identical as well.
-void check_same(const std::string& what, const DVec& n, const DVec& o) {
-  REQUIRE(n.size() == o.size());
-  double worst = 0.0;
-  for (std::size_t i = 0; i < n.size(); ++i) worst = std::max(worst, std::abs(n[i] - o[i]) / (1e-12 * std::abs(o[i]) + 1e-15));
-  INFO(what);
-  CHECK(worst <= 1.0);
-  CHECK(std::memcmp(n.data(), o.data(), n.size() * sizeof(double)) == 0);
-}
 }  // namespace
-
-TEST_CASE("ecp: cached angular tables give the old results (screening off)") {
-  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
-    // matrix: l <= 4 functions on three centres, three ECP centres (two made-up, Rb), 4 threads (cache per thread)
-    const std::vector<Shell> sh = mixed_shells(4);
-    const std::vector<EcpCenter> cs = {mixed_center(kA, 0, 4), mixed_center(kC, 2, 2), rb_center({1.0, -1.2, 0.4}, 3)};
-    const Basis b(sh, ang);
-    DVec o(b.nbf() * b.nbf());
-    drv::ecp_v0(b, cs, o.data(), no_screen());
-    check_same("matrix, mixed shells", ecp(b, cs, no_screen(4)), o);
-    // gradient: the set-up of the finite-difference test
-    const std::vector<Shell> gs = {shell(0, kA, {40.0, 2.0, 0.3}, {0.2, 0.6, 0.4}, 1, 0),
-                                   shell(1, kA, {1.4, 0.25}, {0.6, 0.5, -0.4, 1.0}, 2, 0),
-                                   shell(2, kB, {1.1}, {1.0}, 1, 1), shell(3, kC, {0.8}, {1.0}, 1, 2),
-                                   shell(0, kC, {0.5}, {1.0}, 1, 2)};
-    const std::vector<EcpCenter> gc = {mixed_center(kA, 0, 2), mixed_center({1.5, -1.0, 0.6}, 3, 3), rb_center(kC, 2)};
-    const Basis gb(gs, ang);
-    const DVec D = random_density(gb.nbf(), 5);
-    DVec og(12);
-    drv::ecp_gradient_v0(gb, gc, D.data(), 4, og.data(), no_screen());
-    check_same("gradient, mixed shells", ecp_gradient(gb, gc, D, no_screen(4)), og);
-  }
-  // real def2-SVP / def2 ECP: RbH and I-C (tight functions off the ECP centre)
-  const Def2& d = def2();
-  for (const auto& [z1, z2, r] : {std::tuple{37, 1, 3.3}, std::tuple{53, 6, 3.8}}) {
-    const std::vector<Atom> at = diatomic(z1, z2, r);
-    const Basis b = make_basis(at, d.basis, Angular::Spherical);
-    const std::vector<EcpCenter> c = make_ecp(at, d.ecps);
-    DVec o(b.nbf() * b.nbf());
-    drv::ecp_v0(b, c, o.data(), no_screen());
-    check_same("def2 matrix Z " + std::to_string(z1) + "-" + std::to_string(z2), ecp(b, c, no_screen()), o);
-    if (z2 == 1) {
-      const DVec D = random_density(b.nbf(), 3);
-      DVec og(6);
-      drv::ecp_gradient_v0(b, c, D.data(), 2, og.data(), no_screen());
-      check_same("def2 gradient RbH", ecp_gradient(b, c, D, no_screen()), og);
-    }
-  }
-}
 
 // Screening per (shell pair, ECP centre): every element of the screened matrix is within the threshold of the
 // unscreened one (rigorous bound, see src/drivers/ecp.cpp); gradient components within (number of shell pairs) x

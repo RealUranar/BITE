@@ -353,6 +353,7 @@ void require_coulomb(const FitOptions& o) {
     throw std::invalid_argument("bite::DensityFitter::b_tensor: needs FitMetric::Coulomb");
 }
 
+// shortcut: batched path is not faster than two passes (docs/optimization-backlog.md, entries 4 and 6), revisit with a batched 3c entry point
 // ---- batched integrals + transformation ------------------------------------------------------------
 constexpr size_t kBatchDoubles = size_t{1} << 17;  // integrals per batch (1 MiB): batch (+ result) stay in the L2 cache
 
@@ -453,26 +454,8 @@ void DensityFitter::b_tensor_packed(const Basis& orb, double* out) const {
   const size_t n = impl_->n, nb = orb.nbf();
   drv::ctr::require_ptr(out, nb * (nb + 1) / 2 * n, "output");
   if (n == 0 || nb == 0) return;
-  std::vector<ShellPair> pairs;
-  for (size_t i = 0; i < orb.nshell(); ++i)
-    for (size_t j = 0; j <= i; ++j) pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
-  const Plan pl = plan_batches(orb, pairs, n);
-  std::atomic<bool> failed{false};
-  run_batches(pl.pb.size() - 1, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
-    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
-    const size_t ldr = n;
-    size_t row = 0;
-    for (size_t p = pl.pb[b]; p < pl.pb[b + 1]; ++p) {
-      const ShellView a = orb.shell(pairs[p].i), c = orb.shell(pairs[p].j);
-      const bool diag = pairs[p].i == pairs[p].j;
-      for (int x = 0; x < a.nfunc; ++x)
-        for (int y = 0; y < c.nfunc; ++y, ++row) {
-          if (diag && y > x) continue;
-          std::copy(R + row * ldr, R + (row + 1) * ldr,
-                    out + packed_pair_index(a.offset + static_cast<size_t>(x), c.offset + static_cast<size_t>(y)) * n);
-        }
-    }
-  });
+  coulomb_3c_packed(orb, impl_->aux, out, impl_->opt.exec);
+  apply_inverse_root(nb * (nb + 1) / 2, out);
 }
 
 std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
@@ -482,7 +465,13 @@ std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
 }
 
 void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, double* out) const {
-  b_tensor_pairs(orb, pairs, 0, impl_->n, out);
+  require_coulomb(impl_->opt);
+  const size_t n = impl_->n;
+  const size_t len = pair_blocks_size(orb, impl_->aux, pairs);  // also validates the list
+  if (n == 0 || len == 0) return;
+  drv::ctr::require_ptr(out, len, "output");
+  coulomb_3c_pairs(orb, impl_->aux, pairs, out, impl_->opt.exec);
+  apply_inverse_root(len / n, out);
 }
 
 void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t q0, std::size_t q1,
@@ -556,25 +545,6 @@ void DensityFitter::half_transform_pairs(const Basis& orb, std::span<const Shell
     for (const std::uint32_t s : touch[b]) cursor[s].fetch_add(1, std::memory_order_release);
   });
 }
-
-// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
-namespace drv {
-void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out);
-void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
-// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
-void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out) {
-  require_coulomb(df.options());
-  coulomb_3c_packed(orb, df.aux(), out, df.options().exec);
-  df.apply_inverse_root(orb.nbf() * (orb.nbf() + 1) / 2, out);
-}
-// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
-void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out) {
-  require_coulomb(df.options());
-  const size_t len = pair_blocks_size(orb, df.aux(), pairs);
-  coulomb_3c_pairs(orb, df.aux(), pairs, out, df.options().exec);
-  if (df.naux()) df.apply_inverse_root(len / df.naux(), out);
-}
-}  // namespace drv
 
 std::vector<double> fit_density(const Basis& orb, const Basis& aux, std::span<const double> D, const FitOptions& opt,
                                 std::vector<FitResult>* results) {

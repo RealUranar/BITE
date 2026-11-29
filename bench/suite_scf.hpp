@@ -508,17 +508,9 @@ void suite_scf_threaded(Ctx& c) {
   }
 }
 
-}  // namespace (bench/main.cpp's anonymous namespace)
-namespace bite::drv {
-// src/drivers/jk_direct.cpp: the build_jk before the thread-scaling rework, kept for the same-binary A/B below
-void build_jk_v0(const Basis& orb, std::size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt);
-}  // namespace bite::drv
-namespace {
-
 // build_jk thread scaling (K3): J + K for one core-Hamiltonian density of molecules of sucrose size (water18:
-// compact, 432 functions; eicosane: linear, 490) and of decane (250), at 1 .. 32 threads; the present build_jk
-// ("new") against build_jk_v0 ("old") in this binary, after one untimed warm-up pair, order alternating, best /
-// median / max of 5. Efficiency is against the 1-thread time of the same case, which runs at single-core boost
+// compact, 432 functions; eicosane: linear, 490) and of decane (250), at 1 .. 32 threads; the present build_jk,
+// after one untimed warm-up run, best / median / max of 5. Efficiency is against the 1-thread time of the same case, which runs at single-core boost
 // clock: on the i9-13900 sustained all-core load is power-limited (P-core about 4.8 GHz at 1 thread, 3.8 at 8,
 // 2.8 at 24), so it is not an algorithmic efficiency. One case per (system, thread count): --filter "@8t" or
 // "water18" selects. Not in --quick.
@@ -547,55 +539,34 @@ void suite_scf_jk_scaling(Ctx& c) {
     const std::size_t nb2 = o.nbf() * o.nbf();
     const std::vector<double> D = testing::core_density(o, atoms);
     std::printf("[scf  ] %s: %zu functions, %zu shells\n", base.c_str(), o.nbf(), o.nshell());
-    std::vector<double> a(2 * nb2), b(2 * nb2);
+    std::vector<double> a(2 * nb2);
     double t1 = 0.0;
     for (int nt : {1, 2, 4, 8, 16, 24, 32}) {
       const std::string name = base + " @" + std::to_string(nt) + "t";
       if (!c.opt.filter.empty() && ("scf/" + name).find(c.opt.filter) == std::string::npos) continue;
       ExecOptions eo;
       eo.nthreads = nt;
-      std::vector<double> tn, to;
-      // r = 0 is an untimed warm-up pair: the first seconds of all-core load run at a higher clock than the
-      // sustained (power-limited) state that an SCF sees, so it would favour whichever side runs first. The
-      // order of the two sides alternates between repetitions for the same reason.
+      std::vector<double> tn;
+      // r = 0 is an untimed warm-up: the first seconds of all-core load run at a higher clock than the
+      // sustained (power-limited) state that an SCF sees.
       for (int r = 0; r <= 5; ++r) {
-        for (int side = 0; side < 2; ++side) {
-          const bool run_new = (side == 0) == (r % 2 == 0);
-          const double t0 = now_s();
-          if (run_new) build_jk(o, 1, D.data(), a.data(), a.data() + nb2, eo);
-          else drv::build_jk_v0(o, 1, D.data(), b.data(), b.data() + nb2, eo);
-          if (r > 0) (run_new ? tn : to).push_back(now_s() - t0);
-        }
-        if (r == 0) {
-          double dmax = 0.0, amax = 0.0;
-          for (std::size_t i = 0; i < a.size(); ++i) {
-            dmax = std::max(dmax, std::fabs(a[i] - b[i]));
-            amax = std::max(amax, std::fabs(a[i]));
-          }
-          const bool ok = dmax <= 1e-12 * amax && std::isfinite(dmax);
-          std::printf("[scf  ] %-44s new vs old max|diff| %.2e = %.1e relative %s\n", name.c_str(), dmax, dmax / amax,
-                      ok ? "ok" : "MISMATCH");
-          if (!ok) c.failures.push_back("scf/" + name);
-        }
+        const double t0 = now_s();
+        build_jk(o, 1, D.data(), a.data(), a.data() + nb2, eo);
+        if (r > 0) tn.push_back(now_s() - t0);
       }
       const double nmin = *std::min_element(tn.begin(), tn.end()), nmax = *std::max_element(tn.begin(), tn.end());
-      const double omin = *std::min_element(to.begin(), to.end()), omax = *std::max_element(to.begin(), to.end());
       if (nt == 1) t1 = nmin;
-      std::printf("[scf  ] %-44s new %7.3f s [med %7.3f max %7.3f]", name.c_str(), nmin, detail::median(tn), nmax);
+      std::printf("[scf  ] %-44s %7.3f s [med %7.3f max %7.3f]", name.c_str(), nmin, detail::median(tn), nmax);
       if (t1 > 0.0) std::printf(" x%5.2f eff %3.0f%%", t1 / nmin, 100.0 * t1 / nmin / nt);
-      std::printf("  old %7.3f s [med %7.3f max %7.3f]  new/old %.3f (med %.3f)  N=5\n", omin, detail::median(to), omax,
-                  nmin / omin, detail::median(tn) / detail::median(to));
+      std::printf("  N=5\n");
       std::fflush(stdout);
       Result res;
       res.suite = "scf";
-      res.name = name + " vs old";
+      res.name = name;
       res.n_tuples = res.n_timed = 1;
       res.n_integrals = std::pow(static_cast<double>(o.nbf()), 4) / 8.0;
       res.gt_min = nmin;
       res.gt_med = detail::median(tn);
-      res.lc_min = omin;
-      res.lc_med = detail::median(to);
-      res.ratio = nmin / omin;
       c.results.push_back(std::move(res));
     }
   }

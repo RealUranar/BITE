@@ -40,6 +40,7 @@ struct ThreadState {
   kernel::Workspace ws, pair_ws;
   std::vector<double> blk, tmp, buf, w;
   std::vector<std::uint32_t> ibuf;
+  std::shared_ptr<void> ecp;  ///< ecp.cpp's per-thread scratch (type erased); freed with the state by release_memory()
 
   /// doubles held (workspaces + vectors)
   std::size_t held() const noexcept {

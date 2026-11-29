@@ -253,9 +253,8 @@ inline double dot4(const double* x, const double* y, size_t n) {
 }
 }  // namespace
 
-// legacy = true: the contraction before the J rework (scalar J update inside the K loop, full n x n J buffers,
-// no symmetric-input shortcut for nonsymmetric_k). Fixed accumulation orders per mode: bit-identical per thread count.
-static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, const double* D, double* J, double* K,
+// Fixed accumulation orders per mode: bit-identical per thread count.
+static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D, double* J, double* K,
                           const ExecOptions& opt) {
   const Shells O(m.basis);
   const size_t n = O.nbf, n2 = n * n;
@@ -267,7 +266,7 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
   const bool scr = tau > 0.0;
 
   // symmetrised densities (+ antisymmetric parts for nonsymmetric_k) and shell-block maxima, as build_jk
-  const bool nsk = wantK && opt.nonsymmetric_k && (legacy || any_nonsymmetric(D, ndens, n));
+  const bool nsk = wantK && opt.nonsymmetric_k && any_nonsymmetric(D, ndens, n);
   const size_t ndk = nsk ? 2 * ndens : ndens;
   std::vector<double> Ds(ndk * n2);
   for (size_t d = 0; d < ndens; ++d)
@@ -311,7 +310,7 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
   // new J: accumulated in pair-packed layout (pair p at cum[p], a*dj+b), S = sum f_p doubles per density
   const size_t S = static_cast<size_t>(m.cum.back());
   std::vector<double> Dp;
-  if (wantJ && !legacy) {
+  if (wantJ) {
     Dp.resize(ndens * S);
     for (size_t d = 0; d < ndens; ++d)
       for (size_t p = 0; p < np; ++p) {
@@ -321,7 +320,7 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
             Dp[d * S + m.cum[p] + a * dj + b] = Ds[d * n2 + (O.v[m.pairs[p].i].offset + a) * n + O.v[m.pairs[p].j].offset + b];
       }
   }
-  const size_t lenJ = wantJ ? ndens * (legacy ? n2 : S) : 0, lenK = wantK ? ndk * n2 : 0;
+  const size_t lenJ = wantJ ? ndens * S : 0, lenK = wantK ? ndk * n2 : 0;
   std::vector<double> acc(lenJ + lenK, 0.0);
   OrderedFold fold(nch, lenJ + lenK, acc.data());
   // memory window on the chunk buffers alive at a time, as in build_jk (decides only WHEN a chunk runs)
@@ -347,8 +346,7 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
         // build_jk's update (jk_direct.cpp), on deg * (ab|cd) as stored
         // shortcut: scalar loop per density as in build_jk; a blocked multi-density kernel would reuse v better
         for (size_t d = 0; d < ndk; ++d) {
-          const bool doJ = legacy && wantJ && d < ndens;
-          if (!legacy && wantJ && d < ndens) {  // J as matrix-vector products over the stored block
+          if (wantJ && d < ndens) {  // J as matrix-vector products over the stored block
             const double* Db = Dp.data() + d * S + m.cum[p];
             const double* Dk = Dp.data() + d * S + m.cum[q];
             double* Jb = buf + d * S + m.cum[p];
@@ -362,27 +360,12 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
             }
           }
           const double* Dd = Ds.data() + d * n2;
-          double* Ja = buf + d * n2;
           double* Ka = buf + lenJ + d * n2;
           for (size_t a = 0; a < di; ++a) {
             const size_t ia = oi + a;
             for (size_t b = 0; b < dj; ++b) {
               const size_t ib = oj + b;
               const double* vab = v + (a * dj + b) * skl;
-              if (doJ) {
-                const double dab = Dd[ia * n + ib];
-                double s = 0.0;
-                for (size_t cc = 0; cc < dk; ++cc) {
-                  const double* vr = vab + cc * dl;
-                  const double* Dr = Dd + (ok + cc) * n + ol;
-                  double* Jr = Ja + (ok + cc) * n + ol;
-                  for (size_t dd = 0; dd < dl; ++dd) {
-                    s += vr[dd] * Dr[dd];
-                    Jr[dd] += vr[dd] * dab;
-                  }
-                }
-                Ja[ia * n + ib] += s;
-              }
               if (wantK) {
                 const double* Da = Dd + ia * n;
                 const double* Db = Dd + ib * n;
@@ -436,7 +419,7 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
   });
 
   std::vector<double> Afull;  // new J: unpack the packed accumulators to the (lower shell pair) matrix positions
-  if (wantJ && !legacy) {
+  if (wantJ) {
     Afull.assign(ndens * n2, 0.0);
     for (size_t d = 0; d < ndens; ++d)
       for (size_t p = 0; p < np; ++p) {
@@ -450,7 +433,7 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
     for (size_t a = 0; a < n; ++a)
       for (size_t b = 0; b < n; ++b) {
         if (wantJ) {
-          const double* A = (legacy ? acc.data() : Afull.data()) + d * n2;
+          const double* A = Afull.data() + d * n2;
           J[d * n2 + a * n + b] = 0.25 * (A[a * n + b] + A[b * n + a]);
         }
         if (wantK) {
@@ -465,15 +448,8 @@ static void contract_impl(const StoredJK::Impl& m, bool legacy, size_t ndens, co
 }
 
 void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
-  contract_impl(*p_, false, ndens, D, J, K, opt);
+  contract_impl(*p_, ndens, D, J, K, opt);
 }
-
-namespace drv {
-// shortcut: old path kept for the same-binary A/B in bite_bench; remove after the quiet timing run
-void contract_v0(const StoredJK& s, size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) {
-  contract_impl(*s.p_, true, ndens, D, J, K, opt);
-}
-}  // namespace drv
 
 void StoredJK::save(const std::filesystem::path& path) const {
   const Impl& m = *p_;

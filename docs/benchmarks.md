@@ -276,3 +276,92 @@ points benzene def2-SVP 3.16 s (1 thread), 0.57 s (8 threads); `coulomb_4c_gradi
 
 Not measured: ECP integrals (no benchmark case), `build_jk` beyond benzene and decane, thread counts other than
 1, 8 and 32.
+
+## Second machine, night of 2026-11-28 (speed wave; binary built at 0f12df1)
+
+Full tables: `docs/bench-2026-11-28-second-machine.md`; raw files in the git-ignored
+`bench/results/overnight-2026-11-28-scf/` and `-ab/`. Same machine and method as on 2026-11-26. 22:00–01:22: 6
+rounds of the `scf` suite; 01:22–06:28: 84 rounds of suite `all`, the binary of eb8e903 and the new one
+alternating (168 pairs). Every job exit code 0, background load 4–7 % of all cores. The Linux fixes committed
+after 0f12df1 are not in the timed binary.
+
+Old path against new path in the same binary (`drv::<name>_v0`, deleted after this run; ratio = new / old,
+95 % interval in brackets, n = 6 rounds):
+
+| Change | Case | 1 thread | 8 threads | Other thread counts |
+|---|---|---|---|---|
+| `build_jk`: screening test hoisted | water18 def2-SVP (432 functions) | 0.83 [0.81, 0.85] | 0.84 [0.84, 0.85] | 2–32: 0.83–0.84 |
+| | eicosane def2-SVP (490) | 0.88 [0.84, 0.91] | 0.89 [0.87, 0.90] | 2–32: 0.87–0.88 |
+| | decane def2-SVP (250) | 0.90 [0.88, 0.91] | 0.88 [0.86, 0.90] | 16: 0.86, 24: 0.86, 32: 0.84 [0.83, 0.85] |
+| `pnucp` per shell pair, threaded | benzene def2-SVP | 0.91 [0.89, 0.92] | 0.42 [0.40, 0.44] | |
+| | benzene def2-TZVP | 0.96 [0.84, 1.10]: no difference | 0.32 [0.29, 0.37] | |
+| `ao_values` stores, values | benzene, decane, water18 def2-SVP | 0.86–0.87 (each ±0.02 or better) | | |
+| `ao_values`, with gradients | same | 0.77–0.79 (±0.02) | | |
+| `ao_values`, with second derivatives | same | 0.73–0.74 (±0.01) | | |
+| `ecp`: angular cache | RbH def2-SVP + ECP (29 functions) | 0.74 [0.68, 0.81] | 0.67 [0.55, 0.81] | |
+| | CH3I def2-SVP + ECP (55) | 0.74 [0.71, 0.76] | 0.78 [0.70, 0.87] | |
+| `ecp_gradient` | RbH | 0.77 [0.73, 0.83] | 0.61 [0.55, 0.68] | |
+| | CH3I | 0.78 [0.77, 0.79] | 0.81 [0.77, 0.85] | |
+| `StoredJK::contract`, J only | water cc-pVTZ | 0.78 [0.77, 0.80] | 0.83 [0.79, 0.88] | |
+| | benzene def2-SVP | 0.95 [0.86, 1.03]: no difference | 0.94 [0.88, 1.00]: no difference | |
+| `StoredJK::contract`, K only | both | 0.98, 1.03: no difference | 0.99, 1.03: no difference | |
+| `StoredJK::contract`, J + K | water cc-pVTZ | 0.88 [0.87, 0.89] | 0.91 [0.87, 0.94] | |
+| | benzene def2-SVP | 0.98 [0.94, 1.03]: no difference | 0.96 [0.86, 1.08]: no difference | |
+| `StoredJK::contract`, `nonsymmetric_k` with symmetric densities | water cc-pVTZ | 0.58 [0.55, 0.60] | 0.60 [0.59, 0.62] | |
+| | benzene def2-SVP | 0.64 [0.57, 0.71] | 0.64 [0.61, 0.67] | |
+| B tensor in batches, `b_tensor_packed` | benzene def2-SVP + jkfit | 1.06 [1.01, 1.12]: slower | 1.15 [1.06, 1.25]: slower | 16: 1.28 [1.18, 1.39]: slower |
+| | decane def2-SVP + jkfit | 1.06 [1.05, 1.07]: slower | 0.83 [0.74, 0.92] | 16: 0.95 [0.90, 0.99] |
+| B tensor in batches, `b_tensor_pairs` | benzene def2-SVP + jkfit | 1.08 [1.05, 1.10]: slower | 1.14 [1.06, 1.22]: slower | 16: 1.24 [1.18, 1.31]: slower |
+| | decane def2-SVP + jkfit | 1.04 [1.02, 1.06]: slower | 0.80 [0.76, 0.83] | 16: 0.95 [0.91, 0.99] |
+| `b_tensor_packed`, measured 2026-11-29 (see below) | eicosane def2-SVP + jkfit (490 functions) | 1.05 [1.03, 1.07]: slower | 1.00 [0.97, 1.04]: no difference | 16: 1.01 [1.00, 1.02]: no difference |
+| `b_tensor_pairs`, measured 2026-11-29 | eicosane def2-SVP + jkfit | 1.05 [1.05, 1.06]: slower | 1.02 [1.00, 1.05]: slower | 16: 0.98 [0.96, 1.01]: no difference |
+
+The eicosane rows were measured on 2026-11-29, 06:34–06:48, in a separate sitting of 6 rounds (binary of commit
+43907d0, load 4–5 %, raw files `bench/results/btensor-eicosane-2026-11-29/`), because benzene and decane
+disagreed. Reading: the batched B tensor is 4–8 % slower at 1 thread for all three molecules, faster only for
+decane at 8 threads, and no different for the largest molecule at 8 and 16 threads. Consequence: `b_tensor_packed`
+and `b_tensor_pairs(orb, pairs, out)` use the two-pass path again; the batched path remains for the Q-range
+overload and `half_transform_pairs`. On eicosane the B tensor costs 11.7–13.2 times the bare three-index
+integrals for the packed form and 6.9–7.4 times for the pair list (2.1–2.8 on benzene): for large molecules the
+transformation with the inverse root is the whole cost.
+
+Other comparisons of that run (n = 6):
+
+- ECP screening on against off (new path): no difference in 7 of 8 cases (0.83–1.02, every interval contains 1);
+  CH3I `ecp` at 8 threads 0.91 [0.84, 0.99]. Molecules of two to five atoms have nothing to screen.
+- `StoredJK::contract` with `nonsymmetric_k` on against off, symmetric densities: 0.99–1.01, no difference.
+- `pnucp` / `nuclear` (each case is in the suite twice): 3.8–4.0 and 3.9–5.2 at 1 thread (the 5.2 is def2-TZVP
+  with the interval [4.4, 6.3]; was 4.5–4.8), 3.6–4.5 at 8 threads (was 9–12.6).
+- `b_tensor_packed` / bare `coulomb_3c_packed`: benzene 2.1–2.2 (1 and 8 threads), 2.8 at 16; decane 4.1 / 3.4 / 3.8.
+- `build_jk` wall time, new path, median of minima, 1 / 8 / 16 / 32 threads: water18 23.7 / 5.41 / 3.72 / 2.76 s,
+  eicosane 27.0 / 6.21 / 4.36 / 3.23 s, decane 5.43 / 1.23 / 0.87 / 0.66 s. The speed-up from 1 to 8 threads is
+  4.3–4.4, from 1 to 32 threads 8.2–8.6; the old path scales nearly the same (new / old is constant over the
+  thread counts for water18 and eicosane; for decane it goes from 0.90 at 1 thread to 0.84 at 32).
+- `ao_values` called from N threads at once (water18 def2-SVP, gradients, 1728 blocks of 256 points; medians of
+  the 6 rounds; "sum" = time inside the calls summed over the threads; wall time and time per element are from
+  round 1):
+
+  | Threads | Reused output buffer: sum (s) | wall (s) | ns per point and function | New `std::vector` per block: sum (s) | wall (s) |
+  |---|---|---|---|---|---|
+  | 1 | 0.64 | 0.65 | 6.4 | 1.13 | 1.23 |
+  | 4 | 0.83 | 0.20 | 8.0 | 1.44 | 0.40 |
+  | 8 | 1.03 | 0.14 | 10.6 | 2.06 | 0.27 |
+  | 16 | 1.80 | 0.11 | 17.5 | 3.41 | 0.23 |
+  | 24 | 2.38 | 0.10 | 23.8 | 4.53 | 0.22 |
+
+  The summed time grows 3.7 times from 1 to 24 threads with a reused buffer too, and the thread CPU time equals
+  the time inside the calls, so the threads are computing, not waiting. A fresh output vector per block costs
+  1.7–2.0 times more at every thread count. Wall time still falls up to 24 threads (6.3 times faster than 1
+  thread with a reused buffer).
+
+Binary of eb8e903 against the new binary, suite `all` (49 single-thread cases, 168 pairs each): every ratio new /
+base is between 0.979 and 1.037. 19 cases show no difference, 15 are faster (0.979–0.999) and 15 slower
+(1.001–1.028; largest: dipole 1.028 [1.027, 1.029], (ab\|P) benzene def2-SVP 1.025 [1.024, 1.027]). The wave
+changed none of these kernels on purpose; where the differences of up to 3 % come from was not investigated.
+
+The same comparison for the tree after the clean-up of 2026-11-29 (old paths deleted, Linux fixes and the memory
+check in `Engine` included; 07:36–08:08, 9 rounds = 18 pairs, load 4–5 %, raw files
+`bench/results/ab-final-2026-11-29/`): every ratio is between 0.976 and 1.023; 36 of 49 cases show no
+difference, 5 are faster (largest: (ab\|P) benzene def2-SVP 0.976 [0.974, 0.979]), 8 slower (largest: dipole and
+second moment 1.023 [1.021, 1.025]). The micro cases, which go through `Engine` block by block, are within 0.4 %.
+The `scf` suite was not repeated on this tree (quick run only: 105 cases, 0 failed).

@@ -1,17 +1,10 @@
-// ECP integrals (backlog 11 / 12): ecp and ecp_gradient, present path ("new": cached angular tables, default
-// screening) against the old path kept in this binary (drv::ecp_v0 / ecp_gradient_v0: no cache, no screening) and
-// against the new path with screening off ("noscr"), RbH and CH3I with def2-SVP + def2 ECP, 1 and 8 threads.
+// ECP integrals (backlog 11 / 12): ecp and ecp_gradient, present path (cached angular tables, default
+// screening) against the same path with screening off ("noscr"), RbH and CH3I with def2-SVP + def2 ECP, 1 and 8 threads.
 // Included by bench/suite_scf.hpp (inside bench/main.cpp's anonymous namespace).
 #pragma once
 
 }  // namespace (bench/main.cpp's anonymous namespace)
 #include "bite/ecp.hpp"
-namespace bite::drv {
-// src/drivers/ecp.cpp: the ECP drivers before backlog 11 / 12, kept for the same-binary A/B below
-void ecp_v0(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt);
-void ecp_gradient_v0(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
-                     const ExecOptions& opt);
-}  // namespace bite::drv
 namespace {
 
 void scf_cases_ecp(Ctx& c) {
@@ -50,16 +43,13 @@ void scf_cases_ecp(Ctx& c) {
       return o;
     };
     const std::string tag = std::string(label) + "/def2-SVP+ECP (" + std::to_string(n) + " bf)";
-    // tolerances: old vs new (screening off) must agree to 1e-15 absolute (they are bit-identical); with default
-    // screening every element is within 1e-14 (matrix) and every gradient component within npairs x 1e-14.
+    // tolerances: with default screening every element is within 1e-14 (matrix) and every gradient component within npairs x 1e-14.
     const double npairs = 0.5 * static_cast<double>(b.nshell() * (b.nshell() + 1));
     scf_case(c, "ecp " + tag, n2, static_cast<double>(n2), "elem", {1, 8},
              [&](int nt, double* out) { ecp(b, cs, out, opt(nt, true)); },
-             {{"old", [&](int nt, double* out) { drv::ecp_v0(b, cs, out, opt(nt, false)); }, 1e-14},
-              {"noscr", [&](int nt, double* out) { ecp(b, cs, out, opt(nt, false)); }, 1e-14}});
+             {{"noscr", [&](int nt, double* out) { ecp(b, cs, out, opt(nt, false)); }, 1e-14}});
     scf_case(c, "ecp_gradient " + tag, 3 * static_cast<std::size_t>(natom), static_cast<double>(n2), "elem", {1, 8},
              [&](int nt, double* out) { ecp_gradient(b, cs, D.data(), natom, out, opt(nt, true)); },
-             {{"old", [&](int nt, double* out) { drv::ecp_gradient_v0(b, cs, D.data(), natom, out, opt(nt, false)); }, npairs * 1e-14},
-              {"noscr", [&](int nt, double* out) { ecp_gradient(b, cs, D.data(), natom, out, opt(nt, false)); }, npairs * 1e-14}});
+             {{"noscr", [&](int nt, double* out) { ecp_gradient(b, cs, D.data(), natom, out, opt(nt, false)); }, npairs * 1e-14}});
   }
 }

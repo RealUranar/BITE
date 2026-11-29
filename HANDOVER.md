@@ -87,28 +87,23 @@ Windows machine is ours (one 5-minute DUSK test run through the lock on Sunday a
 pushed without Lukas's word. DUSK uses `half_transform_pairs` / the Q range only after a BITE push and drops
 that item if the push is not allowed by Sunday 12:00: say so when asking Lukas for the push.
 
-**If you start from a cleared context before the timing run has ended (Lukas reset the context at about 19:30
-on 2026-11-28):** nothing is left to do before it ends, and nothing may be built between 22:00 and 06:30.
-Put ONE background waiter in place and end the turn; it wakes you when the run is over (no polling):
-`Wait-Process -Id 70884 -ErrorAction SilentlyContinue; Get-Content D:\bench_running.lock -TotalCount 1`
-(PowerShell tool, `run_in_background`; 70884 is the PowerShell process of `build\tonight.ps1`; if it no longer
-exists the run is over, or it died: check `build\tonight-1.log`, `build\tonight-2.log` and both `driver.log`).
-Then do the NEXT list below as phase 2 of the weekend plan (meter reading into `D:\usage_ledger.txt` first;
-last reading 14 % at 19:20). Local `main` is at dde336b, 16 commits ahead of GitHub, clean.
-
-**RUNNING: the quiet timing run, night of 2026-11-28 (window chosen by Lukas: "tonight").** Started detached
-at 15:31 (`build\tonight.ps1`, not tracked; it waits for 22:00). Do NOT rebuild `build\t-bench` or
-`build\t-bench-eb8e903` before it has ended, and build nothing between 22:00 and 06:30.
-- Part 1, 22:00–02:00: `scf` suite in rounds (all old/new comparisons of the wave and "build_jk scaling"),
-  results `bench\results\overnight-2026-11-28-scf\` (`scf-rNN.json`, `driver.log`, `DONE` when finished).
-- Part 2, until 06:30: suite `all`, the binary of 2026-11-26 (`build\t-bench-eb8e903`, commit eb8e903) and the
-  new one alternating, results `bench\results\overnight-2026-11-28-ab\` (`ab2-base-N-rNN.json`, `ab2-new-N-rNN.json`).
-- The driver writes HELD / RELEASED into `D:\bench_running.lock` itself (changed in cc58d0d).
-NEXT (fresh session, after 06:30): check both `driver.log` files (rounds done, load), summarise with
-`py -3.12 tools\overnight_summary.py` (written for the run of 2026-11-26; check that it reads the "vs old"
-case names), put the numbers with n and 95 % intervals into `docs/benchmarks.md` and the backlog, delete each
-`_v0` path whose comparison is settled (for the B tensor: if there is no difference, keep the simpler old path
-for the two existing functions), look at F1–F3, run `tools\verify3.ps1`, and only then ask Lukas for the push. Before deleting any agent worktree: each contains a `.mambaenv`
+**Update 2026-11-29 morning (fourth coordinating session): phase 2 of the weekend plan is done.** The quiet
+timing run ended at 06:28 without a failed job. Its numbers are in `docs/benchmarks.md` (section "Second
+machine, night of 2026-11-28") and at the top of the backlog; `docs/STATUS.md`, section "Quiet timing run of
+the wave and clean-up", says in ten lines what was confirmed. All `drv::*_v0` paths are deleted. The batched B
+tensor was not faster, so `b_tensor_packed` and `b_tensor_pairs(orb, pairs, out)` are two-pass again and the
+batched code serves the Q-range overload and `half_transform_pairs` only. F1 is fixed for ECP, F2 is
+documented, F3 did not reproduce under AddressSanitizer. Verified by the coordinator on the final tree:
+default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0 warning lines, 0 excerpt problems. `main` is at the
+commit of this update, clean, 17 commits ahead of GitHub. `build\t-bench` holds `bite_bench` of the final tree;
+`build\t-bench-eb8e903` is the comparison binary of 2026-11-26 (keep it).
+NEXT: ask Lukas for the push (remind him that DUSK drops its `half_transform_pairs` item if the push is not
+allowed by Sunday 12:00). After the push nothing is owed; candidates in order of value are in the backlog
+(K3 is hardware-bound; the B-tensor transformation for large molecules; the fused `pnucp` kernel; ECP
+projections). One-off scripts of this phase are not tracked. `tools\overnight_summary.py` reads the "vs old"
+case names as they are (first side = new). Passing `-Compare ''` to `tools\run_bench.ps1` through
+`powershell -File` from another script loses the empty argument: pass `-Compare none`.
+Before deleting any agent worktree: each contains a `.mambaenv`
 JUNCTION to the main checkout's toolchain; remove the junction itself first (`cmd /c rmdir <worktree>\.mambaenv`),
 never delete the worktree directory recursively through it. The paragraph below describes the wave as it ran.
 

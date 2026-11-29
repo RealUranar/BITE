@@ -497,12 +497,10 @@ void real_ylm(int L, double x, double y, double z, double* out) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// kV0: the original path (angular rule and Y_lm rebuilt at every radial node). Otherwise the semi-local projections
-// use the cached angular tables (project_cached); same arithmetic, bit-identical results.
+// The semi-local projections use the cached angular tables (project_cached).
 // shortcut: the radial nodes differ between primitive pairs (intervals) and between the l+1 / l-1 shells of the
 // gradient (degree M), so projections themselves are not shared; no SIMD. See the optimisation backlog.
 namespace {
-template <bool kV0>
 void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                      Scratch& s) {
   const int la = a.l, lb = b.l, na = ncart(la), nb = ncart(lb);
@@ -625,16 +623,14 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
             const std::vector<double>& o = one_a[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nam; ++i) Pa[i] = rl * o[i];
           } else {
-            if constexpr (kV0) project(la, dA, FA, r, al, l, rule, Pa.data());
-            else project_cached(la, dA, FA, r, al, l, s, Pa.data());
+            project_cached(la, dA, FA, r, al, l, s, Pa.data());
           }
           if (dB == 0.0) {
             const double rl = std::pow(r, lb);
             const std::vector<double>& o = one_b[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nbm; ++i) Pb[i] = rl * o[i];
           } else {
-            if constexpr (kV0) project(lb, dB, FB, r, be, l, rule, Pb.data());
-            else project_cached(lb, dB, FB, r, be, l, s, Pb.data());
+            project_cached(lb, dB, FB, r, be, l, s, Pb.data());
           }
           for (std::size_t ca = 0; ca < static_cast<std::size_t>(na); ++ca)
             for (std::size_t cb = 0; cb < static_cast<std::size_t>(nb); ++cb) {
@@ -679,11 +675,7 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
 
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s) {
-  cart_block_impl<false>(a, b, pot, C, out, s);
-}
-void cart_block_v0(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
-                   Scratch& s) {
-  cart_block_impl<true>(a, b, pot, C, out, s);
+  cart_block_impl(a, b, pot, C, out, s);
 }
 
 }  // namespace bite::ecpk
