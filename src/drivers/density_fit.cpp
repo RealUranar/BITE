@@ -336,6 +336,8 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
   // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
   const bool tri = im.info.method == FitInfo::Method::Cholesky;
   constexpr size_t bs = 64;
+  // shortcut: column tile of the triangular product fixed at 256 (measured on one CPU, MKL), upgrade to a per-machine choice if the quiet run says so
+  constexpr int kTile = 256;
   // Rows that are exact zeros (screened orbital pairs) stay zeros (0 X = 0) and are skipped: blocks are bs
   // NONZERO rows, gathered into a contiguous buffer where they are not consecutive. The blocks depend only on
   // which rows are zero, so the result is the same for every thread count.
@@ -354,13 +356,13 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
     const int nri = static_cast<int>(nr);
     const bool run = rows[k0 + nr - 1] - rows[k0] == nr - 1;  // consecutive rows: in place
     if (tri && run) {
-      la::trmm_right_upper(nri, ni, X.data(), T + rows[k0] * n, 1);
+      la::trmm_right_upper_tiled(nri, ni, X.data(), T + rows[k0] * n, kTile, 1);
       return;
     }
     st.tmp.resize(nr * n);
     for (size_t k = 0; k < nr; ++k) std::copy(T + rows[k0 + k] * n, T + (rows[k0 + k] + 1) * n, st.tmp.data() + k * n);
     if (tri) {
-      la::trmm_right_upper(nri, ni, X.data(), st.tmp.data(), 1);
+      la::trmm_right_upper_tiled(nri, ni, X.data(), st.tmp.data(), kTile, 1);
       for (size_t k = 0; k < nr; ++k) std::copy(st.tmp.data() + k * n, st.tmp.data() + (k + 1) * n, T + rows[k0 + k] * n);
       return;
     }
@@ -506,6 +508,8 @@ void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> 
 namespace drv {
 void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out);
 void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
+void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
+void b_tensor_pairs_v1(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
 
 namespace {
 void apply_inverse_root_v0(const DensityFitter& df, size_t nrow, double* T) {
@@ -524,6 +528,55 @@ void apply_inverse_root_v0(const DensityFitter& df, size_t nrow, double* T) {
     la::gemm(false, false, static_cast<int>(nr), ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, T + r0 * n, ni, 1);
   });
 }
+
+// v1: zero rows skipped, 64-row dtrmm blocks (the code before the tiled product)
+void apply_inverse_root_v1(const DensityFitter& df, size_t nrow, double* T) {
+  const size_t n = df.naux();
+  if (n == 0 || nrow == 0) return;
+  ctr::require_ptr(T, nrow * n, "tensor");
+  const std::span<const double> X = df.inverse_root();
+  const int ni = static_cast<int>(n);
+  // fixed blocks of rows, one single-threaded product each: the result does not depend on the thread count.
+  // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
+  const bool tri = df.info().method == FitInfo::Method::Cholesky;
+  constexpr size_t bs = 64;
+  // Rows that are exact zeros (screened orbital pairs) stay zeros (0 X = 0) and are skipped: blocks are bs
+  // NONZERO rows, gathered into a contiguous buffer where they are not consecutive. The blocks depend only on
+  // which rows are zero, so the result is the same for every thread count.
+  std::vector<std::uint8_t> nz(nrow);
+  parallel_for((nrow + 1023) / 1024, df.options().exec.nthreads, [&](size_t b, ThreadState&) {
+    for (size_t r = b * 1024, re = std::min(nrow, r + 1024); r < re; ++r)
+      nz[r] = std::any_of(T + r * n, T + (r + 1) * n, [](double v) { return v != 0.0; });
+  });
+  std::vector<size_t> rows;
+  rows.reserve(nrow);
+  for (size_t r = 0; r < nrow; ++r)
+    if (nz[r]) rows.push_back(r);
+  const size_t nnz = rows.size();
+  parallel_for((nnz + bs - 1) / bs, df.options().exec.nthreads, [&](size_t b, ThreadState& st) {
+    const size_t k0 = b * bs, nr = std::min(bs, nnz - k0);
+    const int nri = static_cast<int>(nr);
+    const bool run = rows[k0 + nr - 1] - rows[k0] == nr - 1;  // consecutive rows: in place
+    if (tri && run) {
+      la::trmm_right_upper(nri, ni, X.data(), T + rows[k0] * n, 1);
+      return;
+    }
+    st.tmp.resize(nr * n);
+    for (size_t k = 0; k < nr; ++k) std::copy(T + rows[k0 + k] * n, T + (rows[k0 + k] + 1) * n, st.tmp.data() + k * n);
+    if (tri) {
+      la::trmm_right_upper(nri, ni, X.data(), st.tmp.data(), 1);
+      for (size_t k = 0; k < nr; ++k) std::copy(st.tmp.data() + k * n, st.tmp.data() + (k + 1) * n, T + rows[k0 + k] * n);
+      return;
+    }
+    if (run) {
+      la::gemm(false, false, nri, ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, T + rows[k0] * n, ni, 1);
+      return;
+    }
+    std::vector<double> R(nr * n);
+    la::gemm(false, false, nri, ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, R.data(), ni, 1);
+    for (size_t k = 0; k < nr; ++k) std::copy(R.data() + k * n, R.data() + (k + 1) * n, T + rows[k0 + k] * n);
+  });
+}
 }  // namespace
 
 void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out) {
@@ -538,6 +591,19 @@ void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<cons
   if (df.naux() == 0 || len == 0) return;
   coulomb_3c_pairs(orb, df.aux(), pairs, out, df.options().exec);
   apply_inverse_root_v0(df, len / df.naux(), out);
+}
+void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out) {
+  const size_t nb = orb.nbf();
+  if (df.naux() == 0 || nb == 0) return;
+  coulomb_3c_packed(orb, df.aux(), out, df.options().exec);
+  apply_inverse_root_v1(df, nb * (nb + 1) / 2, out);
+}
+
+void b_tensor_pairs_v1(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out) {
+  const size_t len = pair_blocks_size(orb, df.aux(), pairs);
+  if (df.naux() == 0 || len == 0) return;
+  coulomb_3c_pairs(orb, df.aux(), pairs, out, df.options().exec);
+  apply_inverse_root_v1(df, len / df.naux(), out);
 }
 }  // namespace drv
 

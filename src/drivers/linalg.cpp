@@ -451,6 +451,27 @@ void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads) {
   cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, m, n, 1.0, U, n, B, n);
 }
 
+void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int tile, int nthreads) {
+  require_size(m);
+  require_size(n);
+  if (m == 0 || n == 0) return;
+  if (tile <= 0 || tile >= n) {
+    trmm_right_upper(m, n, U, B, nthreads);
+    return;
+  }
+  MklThreads g(nthreads);
+  // column tiles right to left: B[:,J] <- B[:,J] U[J,J] (dtrmm) + B[:,0:j0] U[0:j0,J] (one dgemm). The tiles to the
+  // left are still the input when tile J is written, so the product is in place without a buffer.
+  const int nt = (n + tile - 1) / tile;
+  for (int t = nt - 1; t >= 0; --t) {
+    const int j0 = t * tile, w = std::min(tile, n - j0);
+    cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, m, w, 1.0, U + at(j0, j0, n), n,
+                B + j0, n);
+    if (j0 > 0)
+      cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, m, w, j0, 1.0, B, n, U + j0, n, 1.0, B + j0, n);
+  }
+}
+
 void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, const double* x, double beta, double* y,
           int nthreads) {
   require_size(m);
@@ -490,6 +511,7 @@ void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, cons
   fallback::gemv(trans, m, n, alpha, A, lda, x, beta, y);
 }
 void trmm_right_upper(int m, int n, const double* U, double* B, int) { fallback::trmm_right_upper(m, n, U, B); }
+void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int, int) { fallback::trmm_right_upper(m, n, U, B); }
 int invert_lower(int n, double* A, int) { return fallback::invert_lower(n, A); }
 int eigh(int n, double* A, double* w, int) { return fallback::eigh(n, A, w); }
 double cholesky_condition(int n, const double* L, double anorm1, int) {

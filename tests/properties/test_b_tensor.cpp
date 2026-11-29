@@ -19,6 +19,11 @@
 using namespace bite;
 using namespace bite::testing;
 
+namespace bite::drv {  // the previous transformation (src/drivers/density_fit.cpp)
+void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
+void b_tensor_pairs_v1(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
+}  // namespace bite::drv
+
 namespace {
 
 bool same_bits(const Vec& a, const Vec& b) {
@@ -211,4 +216,24 @@ TEST_CASE("b_tensor and half_transform_pairs: identical bits at 1 and 4 threads"
   f1.half_transform_pairs(s.orb, pairs, nvec, C.data(), Z1.data());
   f4.half_transform_pairs(s.orb, pairs, nvec, C.data(), Z4.data());
   check(Z1, Z4);
+}
+
+TEST_CASE("b_tensor: tiled triangular product agrees with the 64-row dtrmm version (v1), packed and pairs") {
+  const Sys s;
+  for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
+    const DensityFitter fit(s.aux, fit_opts(2, solver));
+    const Vec B = fit.b_tensor_packed(s.orb);
+    Vec V(B.size());
+    drv::b_tensor_packed_v1(fit, s.orb, V.data());
+    const double rel = max_diff(B, V) / max_abs_of(B);
+    MESSAGE("packed: max |new - v1| / max |new| = " << rel);
+    CHECK(rel <= 1e-12);
+    const std::vector<ShellPair> pairs = coulomb_3c_significant_pairs(s.orb, s.aux, fit.options().exec);
+    Vec P(pair_blocks_size(s.orb, s.aux, pairs)), PV(P.size());
+    fit.b_tensor_pairs(s.orb, pairs, P.data());
+    drv::b_tensor_pairs_v1(fit, s.orb, pairs, PV.data());
+    const double relp = max_diff(P, PV) / max_abs_of(P);
+    MESSAGE("pairs: max |new - v1| / max |new| = " << relp);
+    CHECK(relp <= 1e-12);
+  }
 }
