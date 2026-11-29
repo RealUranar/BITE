@@ -138,12 +138,37 @@ transformation rate for nonzero rows `ae046582b12c788dc` (sonnet; `src/drivers/d
 `ad4132eaa4bf9d3c1` (opus; `src/drivers/jk_gradient.cpp`, new files in `src/integrals`,
 `bench/deriv_cases_jkgrad.hpp`). Finished agents that keep re-sending their report have leftover background
 work: stop them (TaskStop) once their branch is merged.
-**Phase C plan (tonight, machine is ours):** after the merges rebuild `build\t-bench`, quick run with 0
-failed, then one detached driver: `tools\overnight_bench.ps1 -Exe build\t-bench\bench\bite_bench.exe
--BaseExe build\t-bench-808ff6a\bench\bite_bench.exe -ABFilter ao_values -StartAt 22:00 -Deadline 06:30
--OutDir bench\results\overnight-2026-11-29 -Only scf,ab,deriv,all`; summary with
-`tools\overnight_summary.py`; then numbers into the docs, `_v0` paths deleted, line numbers in
-`docs/implementation.md` refreshed, `tools\verify3.ps1`, and ask Lukas for the push.
+**Update 12:30: third wave closed, phase C is armed.** R7 merged (3ae5577), R8 merged (f09b13c), R9
+NEGATIVE and not merged (branch `worktree-agent-ad4132eaa4bf9d3c1`, e85b140, keeps the fused kernel).
+Verified 72/73/72 on the tree with R7 and R8; `bite_bench` of that tree, quick: `scf` 182 cases and the 8
+gradient cases of `deriv`, 0 failed. Meter 12:25: all models 24 %, Fable 40 % (the long coordinating
+session is what costs Fable; no fourth wave was started for that reason).
+**The night run is started and waits for 22:00** (driver process 32376, hidden PowerShell, started 12:28;
+log `bench\results\overnight-2026-11-29\driver.log`; it writes `DONE` there at the end and releases
+`D:\bench_running.lock`). Command: `tools\overnight_bench.ps1 -Exe build\t-bench-night\bench\bite_bench.exe
+-BaseExe build\t-bench-808ff6a\bench\bite_bench.exe -ABFilter ao_values -BaseExe2 <the same 808ff6a exe>
+-ABFilter2 / -ABSuite2 all -StartAt 22:00 -Deadline 06:30 -OutDir bench\results\overnight-2026-11-29
+-Only scf,ab,ab2,deriv`. `build\t-bench-night` is a copy of `build\t-bench` at f09b13c: do not touch it or
+`build\t-bench-808ff6a` before the run has ended. Do not build or test on this machine between 22:00 and
+06:30. A full `scf` round is much longer than last night's 33 minutes (182 cases, sucrose and 12 CH3I
+among them), so expect 4 to 5 rounds.
+**What the run has to answer** (summary: `py -3.12 tools\overnight_summary.py`, see its usage line; side
+names as the cases print them: "old" = `_v0`, the code before today; "v1" = the code after the first wave):
+1. B tensor: zero-row skip (v1 against old) and the tiled product (new against v1), packed and pairs, benzene /
+   decane / eicosane / sucrose, up to 32 threads. R7's indicative run had decane pairs at 8 threads SLOWER
+   (1.18): if the quiet run confirms it for any case, make the tile product conditional or take R7 out.
+2. `pnucp` fused kernel against old; `point_potential` gemm (v1 against old) and R step (new against v1);
+   `StoredJK` screening tables against old; `ao_values` hard-coded cart->sph against old (same binary) and
+   the whole of today's `ao_values` changes, lease included, against the 808ff6a binary (job `ab`).
+3. `coulomb_4c_gradient` against old and against libcint (job `deriv`).
+4. ECP screening on 12 CH3I ("night ecp ..." cases, side "noscreen").
+5. Whole library against 808ff6a (job `ab2`, suite `all`): no regression above about 3 %.
+**Then:** numbers with n and 95 % intervals into `docs/benchmarks.md` (new section), the backlog rows and
+`docs/STATUS.md`; delete every settled `drv::*_v0` / `_v1` path with its bench side and its
+new-against-old test (keep what was not settled and say so); refresh the line numbers that
+`docs/implementation.md` quotes for the changed files; `tools\verify3.ps1`; a Linux run of the final tree;
+then ask Lukas for the push (nothing is pushed without his word; `docs/breaking-changes.md` already has the
+section for it: one addition, `ao_shell_radii(…, deriv)`).
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
