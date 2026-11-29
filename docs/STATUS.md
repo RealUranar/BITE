@@ -309,6 +309,19 @@ profiles and what is left: `docs/optimization-backlog.md`, "Open" table (rows 4,
 Second wave verified by the coordinator (tree with R6): default 72/72, shared 73/73, OpenMP-off/BLAS-none
 72/72, 0 warning lines, 0 excerpt problems.
 
+Third wave (11:50–12:25; second steps on functions of the first wave, chosen by the coordinator from the
+agents' open points; the code of the morning is kept as `drv::<name>_v1` next to `_v0`, bench sides "v1" and
+"old"). Indicative timings again:
+
+| Item | Change | Indicative new / v1 |
+|---|---|---|
+| R7 B tensor | `la::trmm_right_upper_tiled`: `dtrmm` on diagonal tiles of 256, `dgemm` on the rest, in place | eicosane 0.87–0.88 (1 thread), pairs 0.81 (8 threads), no difference at 16; decane pairs at 8 threads 1.18 (SLOWER, to be settled by the quiet run) |
+| R8 `point_potential` | `md::hermite_r_point_box`: R written straight into the `gemm` layout (not for `omega` != 0) | median 0.51–0.57 at 1 and 8 threads |
+| R9 `coulomb_4c_gradient` | NEGATIVE, not merged: a fused kernel with one R evaluation was slower (1.12–1.31; 8 threads on water no difference). Branch `worktree-agent-ad4132eaa4bf9d3c1` keeps it | - |
+
+Verified by the coordinator (tree with R7 and R8): default 72/72, shared 73/73, OpenMP-off/BLAS-none 72/72,
+0 warning lines, 0 excerpt problems.
+
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
 on Linux. R4 (F3 under memory pressure) is not started.
