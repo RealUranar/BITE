@@ -121,7 +121,11 @@ and two wiring lines in `bench/suite_scf.hpp`; B1 and B2 extend their existing c
 path as `drv::<name>_v0` and writes `AGENT_REPORT.md` (untracked) in its worktree root; a missing report
 means it did not finish. Merge as described under "The wave A–E" below (`git diff <merge-base> <branch>`,
 `git apply --3way`, backlog and breaking-changes text from the report, `tools\verify3.ps1`, commit), one
-commit per agent. R5 (backlog "Open" table) is done. If this session is gone: check each worktree for the
+commit per agent. R5 (backlog "Open" table) is done. Reserve agents started about 10:35 from c83992c, same
+rules: R1 `coulomb_4c_gradient` `a3896539e9d13cdad` (opus; `src/drivers/jk_gradient.cpp`, new
+`bench/deriv_cases_jkgrad.hpp` wired in `bench/main.cpp`, `deriv` suite), R2 `StoredJK` K update
+`a6ec4ff4a2f445ded` (sonnet; `src/drivers/stored_jk.cpp`, `bench/scf_cases_storedjk.hpp`). R3, R4, R6 are
+not started. If this session is gone: check each worktree for the
 report and a commit on its branch, merge what is finished, restart what is not.
 NEXT after the merges: phase C (read the meter first; no new phase above 35 % all models). For the
 `ao_values` case of phase C: A2 changed `src/core/ao_grid.cpp` (one `StateLease` per call), so the night run
