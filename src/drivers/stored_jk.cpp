@@ -253,9 +253,10 @@ inline double dot4(const double* x, const double* y, size_t n) {
 }
 }  // namespace
 
-// Fixed accumulation orders per mode: bit-identical per thread count.
+// Fixed accumulation orders per mode: bit-identical per thread count. v0: the previous scalar K loop and
+// the quartet-wise screening lookups (kept as drv::contract_v0 for the same-binary old/new benchmark).
 static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D, double* J, double* K,
-                          const ExecOptions& opt) {
+                          const ExecOptions& opt, bool v0) {
   const Shells O(m.basis);
   const size_t n = O.nbf, n2 = n * n;
   require_ptr(D, ndens * n2, "density");
@@ -299,6 +300,14 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     return m.q[p] * m.q[q] * std::min(1.0, w) < tau;
   };
 
+  // new path: the same skip decision with fewer lookups: per bra row Mp[k] = max(Dmax[i][k], Dmax[j][k]) and
+  // per pair Dpair[q] = Dmax[k.i][k.j]; w = max of the very same Dmax entries as in `skip`
+  std::vector<double> Dpair;
+  if (scr && !v0) {
+    Dpair.resize(m.pairs.size());
+    for (size_t q = 0; q < m.pairs.size(); ++q) Dpair[q] = Dmax[m.pairs[q].i * ns + m.pairs[q].j];
+  }
+
   // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
   // shortcut: a chunk is at least one bra row (coarse balance if a few rows dominate), split rows if needed
   const size_t np = m.pairs.size();
@@ -333,20 +342,32 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   bool aborted = false;
   auto chunk_body = [&](size_t c) {
     double* buf = fold.acquire();
+    std::vector<double> Mp((v0 || !scr) ? 0 : ns);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
+      double wb = 0.0;
+      if (!v0 && scr) {
+        wb = Dmax[I * ns + Jn];
+        for (size_t k = 0; k < ns; ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
+      }
       for (size_t q = 0; q < m.nq[p]; ++q) {
-        if (skip(p, q)) continue;
         const PairIJ ket = m.pairs[q];
+        if (v0) {
+          if (skip(p, q)) continue;
+        } else if (scr) {
+          double w = 0.0;
+          if (wantJ) w = std::max(wb, Dpair[q]);
+          if (wantK) w = std::max(std::max(w, Mp[ket.i]), Mp[ket.j]);
+          if (m.q[p] * m.q[q] * std::min(1.0, w) < tau) continue;
+        }
         const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = O.dim[Ln];
         const size_t ok = O.v[Kn].offset, ol = O.v[Ln].offset, skl = dk * dl;
         const double* v = m.val.get() + m.rowoff[p] + fp * m.cum[q];
         // build_jk's update (jk_direct.cpp), on deg * (ab|cd) as stored
-        // shortcut: scalar loop per density as in build_jk; a blocked multi-density kernel would reuse v better
-        for (size_t d = 0; d < ndk; ++d) {
-          if (wantJ && d < ndens) {  // J as matrix-vector products over the stored block
+        if (wantJ)
+          for (size_t d = 0; d < ndens; ++d) {  // J as matrix-vector products over the stored block
             const double* Db = Dp.data() + d * S + m.cum[p];
             const double* Dk = Dp.data() + d * S + m.cum[q];
             double* Jb = buf + d * S + m.cum[p];
@@ -359,6 +380,10 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
               Jb[ab] += s;
             }
           }
+        if (!wantK) continue;
+        // shortcut: scalar loop per density as in build_jk (short inner loops over dl); a blocked kernel with
+        // expanded density vectors was measured slower, see AGENT_REPORT, upgrade only with a different formulation
+        for (size_t d = 0; d < ndk; ++d) {
           const double* Dd = Ds.data() + d * n2;
           double* Ka = buf + lenJ + d * n2;
           for (size_t a = 0; a < di; ++a) {
@@ -366,26 +391,24 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
             for (size_t b = 0; b < dj; ++b) {
               const size_t ib = oj + b;
               const double* vab = v + (a * dj + b) * skl;
-              if (wantK) {
-                const double* Da = Dd + ia * n;
-                const double* Db = Dd + ib * n;
-                double* Kra = Ka + ia * n;
-                double* Krb = Ka + ib * n;
-                for (size_t cc = 0; cc < dk; ++cc) {
-                  const size_t kc = ok + cc;
-                  const double* vr = vab + cc * dl;
-                  const double dac = Da[kc], dbc = Db[kc];
-                  double sac = 0.0, sbc = 0.0;
-                  for (size_t dd = 0; dd < dl; ++dd) {
-                    const double x = vr[dd];
-                    sac += x * Db[ol + dd];   // K[a][c] += (ab|cd) D[b][d]
-                    sbc += x * Da[ol + dd];   // K[b][c] += (ab|cd) D[a][d]
-                    Krb[ol + dd] += x * dac;  // K[b][d] += (ab|cd) D[a][c]
-                    Kra[ol + dd] += x * dbc;  // K[a][d] += (ab|cd) D[b][c]
-                  }
-                  Kra[kc] += sac;
-                  Krb[kc] += sbc;
+              const double* Da = Dd + ia * n;
+              const double* Db = Dd + ib * n;
+              double* Kra = Ka + ia * n;
+              double* Krb = Ka + ib * n;
+              for (size_t cc = 0; cc < dk; ++cc) {
+                const size_t kc = ok + cc;
+                const double* vr = vab + cc * dl;
+                const double dac = Da[kc], dbc = Db[kc];
+                double sac = 0.0, sbc = 0.0;
+                for (size_t dd = 0; dd < dl; ++dd) {
+                  const double x = vr[dd];
+                  sac += x * Db[ol + dd];   // K[a][c] += (ab|cd) D[b][d]
+                  sbc += x * Da[ol + dd];   // K[b][c] += (ab|cd) D[a][d]
+                  Krb[ol + dd] += x * dac;  // K[b][d] += (ab|cd) D[a][c]
+                  Kra[ol + dd] += x * dbc;  // K[a][d] += (ab|cd) D[b][c]
                 }
+                Kra[kc] += sac;
+                Krb[kc] += sbc;
               }
             }
           }
@@ -447,9 +470,25 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       }
 }
 
-void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
-  contract_impl(*p_, ndens, D, J, K, opt);
+namespace {
+thread_local bool g_v0 = false;  // set by drv::contract_v0 on the calling thread, read at entry of contract()
 }
+
+void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
+  contract_impl(*p_, ndens, D, J, K, opt, g_v0);
+}
+
+namespace drv {
+/// The scalar K loop and quartet-wise screening of the previous version (old side of the benchmark).
+void contract_v0(const StoredJK& s, size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt);
+void contract_v0(const StoredJK& s, size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) {
+  struct Reset {
+    ~Reset() { g_v0 = false; }
+  } reset;
+  g_v0 = true;
+  s.contract(ndens, D, J, K, opt);
+}
+}  // namespace drv
 
 void StoredJK::save(const std::filesystem::path& path) const {
   const Impl& m = *p_;
