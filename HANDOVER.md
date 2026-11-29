@@ -106,7 +106,17 @@ JUNCTION to the main checkout's toolchain; remove the junction itself first (`cm
 never delete the worktree directory recursively through it. The paragraphs after "Today" describe the wave of
 2026-11-28 as it ran.
 
-**Today, 2026-11-29 (Lukas at 09:45: "add some items you can work on today"; nothing of it is started).**
+**Update 2026-11-29, fifth coordinating session: phase A is done.** A1: 808ff6a gives 71/71 in both Linux
+trees (job 1947503). A2: committed as 22aff74, verified 71/72/71 on Windows, not run on Linux, not timed.
+Details: `docs/STATUS.md`, section "Phase A of 2026-11-29". `main` is `origin/main` (808ff6a) plus local
+commits; nothing pushed. Meter at the start of the session: weekly all models 19 %, Fable 34 %.
+NEXT: phase B below, in a fresh session (read the meter first; no new phase above 35 % all models). For the
+`ao_values` case of phase C: A2 changed `src/core/ao_grid.cpp` (one `StateLease` per call), so the night run
+should time `ao_values` against `build\t-bench` of 808ff6a (copy that directory before rebuilding it).
+On the cluster `~/source/bite-linux/src-27da1a2` is the previous extract (kept, small; delete when Lukas
+agrees); a later Linux run of the tree with A2 can send changed files only, as the cluster note says.
+
+**Today, 2026-11-29 (Lukas at 09:45: "add some items you can work on today"; phase A done, B–C and the reserve open).**
 Meter at 09:50: weekly all models 18 %, Fable 32 %. Weekend rules above still hold (no new phase above 35 %,
 stop at 40 %, plan ends Monday 2026-11-30 09:00); one phase per session; timing counts only at night; nothing
 is pushed without Lukas's word.

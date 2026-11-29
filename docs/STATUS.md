@@ -261,11 +261,29 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   final tree of 2026-11-29 (18 pairs) all within 0.976–1.023.
 - Verified on the final tree by the coordinator: default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0
   warning lines, 0 excerpt problems; quick `scf` benchmark 105 cases, 0 failed.
-- Findings: F1 fixed for ECP (`release_memory()` frees its scratch), `ao_values` buffers left; F2 documented as
+- Findings: F1 fixed for ECP (`release_memory()` frees its scratch), `ao_values` buffers left (fixed later
+  that day, see the next section); F2 documented as
   the one exception to bit-identical results across thread counts; F3 not reproduced under AddressSanitizer
   (21 runs).
 - NOT timed: the full `scf` suite on the final tree, ECP screening on a large molecule, the B tensor on sucrose.
   NOT run: the Linux builds after the clean-up (last Linux run: dde336b).
+
+## Phase A of 2026-11-29 (fifth coordinating session; local, not pushed: `main` = `origin/main` + 3 commits)
+
+- **A1, Linux run of the pushed tree 808ff6a** (AKL007, full `git archive` into a fresh `src/`, both trees
+  rebuilt from it, 0 warning lines; Slurm job 1947503 on AKL008, Xeon Platinum 8160, 16 threads, one run):
+  clang 22 + MKL 71/71, GCC 11.5 71/71. On the node 70/71 and 69/71 as before (`ref.no_cint_symbols`, and
+  `install.consumer` in the GCC tree, need tools the node image lacks); those passed on the login node. Suite
+  time 224 s (clang) and 269 s (GCC), one run each, no comparison. Logs:
+  `/work/akkleemiss/lukas/agent-work/bite-linux/2026-11-29_808ff6a/`. The commits after 808ff6a (A2) have NOT
+  run on Linux.
+- **A2, rest of F1** (22aff74): the two batch buffers of `ao_values` live in the calling thread's kept
+  `ThreadState` (`ThreadState::ao`, next to `ThreadState::ecp`), so `release_memory()` frees them;
+  `drv::retained_bytes()` counts both kinds of scratch; `unit.test_release_memory` has the case. Verified by
+  the coordinator: default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0 warning lines, 0 excerpt
+  problems. No interface change. NOT timed: `ao_values` takes one lease (one atomic exchange) per call; its
+  `scf` case belongs in the next night run. Weak point of the test: after `ecp` the count is above 0 also
+  without the ECP scratch (the driver keeps a block buffer), so only the `ao_values` half proves the counting.
 
 ## Linux and macOS, as reported by the DUSK session (2026-11-28; nothing of this was run in this repository)
 
