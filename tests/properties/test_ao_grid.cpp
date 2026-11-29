@@ -192,3 +192,83 @@ TEST_CASE("ao_shell_radii: values are below the threshold outside the radius") {
     }
   }
 }
+
+namespace bite::drv {
+void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points, int deriv,
+                  double* out);
+}
+
+TEST_CASE("ao_values: hard-coded cart->sph (l <= 3) equals the generic loop (ao_values_v0)") {
+  std::mt19937_64 rng(5);
+  std::uniform_real_distribution<double> u(-3.0, 3.0);
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 2}, {2, 3, 2}, {3, 2, 3}, {4, 2, 1}, {5, 1, 1}}, ang);
+    std::vector<std::size_t> all(b.nshell());
+    for (std::size_t s = 0; s < all.size(); ++s) all[s] = s;
+    const std::size_t np = 37;
+    std::vector<double> pts(3 * np);
+    for (double& x : pts) x = u(rng);
+    for (int deriv = 0; deriv <= 2; ++deriv) {
+      std::vector<double> a(ao_ncomp(deriv) * np * b.nbf()), o(a.size());
+      ao_values(b, all, np, pts.data(), deriv, a.data());
+      drv::ao_values_v0(b, all, np, pts.data(), deriv, o.data());
+      bool same = true;  // == : a -0 equals +0
+      for (std::size_t i = 0; i < a.size(); ++i) same = same && a[i] == o[i];
+      CHECK(same);
+    }
+  }
+}
+
+TEST_CASE("ao_shell_radii: deriv = 0 unchanged, deriv bounds values and derivatives") {
+  std::mt19937_64 rng(11);
+  std::normal_distribution<double> n01(0.0, 1.0);
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 2}, {2, 3, 2}, {3, 3, 2}, {4, 2, 3}}, ang);
+    for (double thr : {1e-6, 1e-12}) {
+      const std::vector<double> r0 = ao_shell_radii(b, thr, 0), rdef = ao_shell_radii(b, thr);
+      CHECK(r0 == rdef);
+      // the value-only formula of before the deriv argument (same operations)
+      for (std::size_t s = 0; s < b.nshell(); ++s) {
+        const ShellView sh = b.shell(s);
+        std::vector<double> cm(static_cast<std::size_t>(sh.nprim), 0.0);
+        for (int p = 0; p < sh.nprim; ++p)
+          for (int k = 0; k < sh.ncontr; ++k) cm[p] = std::max(cm[p], std::abs(sh.coefs[k * sh.nprim + p]));
+        const double an = ang == Angular::Spherical ? std::sqrt((2 * sh.l + 1) / 12.566370614359172954) : 1.0;
+        const auto bound = [&](double r) {
+          double v = 0.0;
+          for (int p = 0; p < sh.nprim; ++p) v += cm[p] * std::exp(-sh.exps[p] * r * r);
+          return an * std::pow(r, sh.l) * v;
+        };
+        CHECK(bound(r0[s]) < thr);  // the old bisection ended on the side below threshold
+        CHECK(bound(r0[s] * (1.0 - 1e-9)) >= thr);
+      }
+      std::vector<double> prev = r0;
+      for (int deriv = 1; deriv <= 2; ++deriv) {
+        const std::vector<double> rad = ao_shell_radii(b, thr, deriv);
+        const int nc = ao_ncomp(deriv);
+        for (std::size_t s = 0; s < b.nshell(); ++s) {
+          CAPTURE(s);
+          CAPTURE(deriv);
+          CHECK(rad[s] >= prev[s]);
+          const ShellView sv = b.shell(s);
+          const std::vector<std::size_t> one = {s};
+          std::vector<double> v(static_cast<std::size_t>(nc * sv.nfunc));
+          double outside = 0.0;
+          for (int t = 0; t < 400; ++t) {
+            double d[3] = {n01(rng), n01(rng), n01(rng)};
+            const double nrm = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            for (double f : {1.0001, 1.3}) {
+              const double p[3] = {sv.center[0] + f * rad[s] * d[0] / nrm, sv.center[1] + f * rad[s] * d[1] / nrm,
+                                   sv.center[2] + f * rad[s] * d[2] / nrm};
+              ao_values(b, one, 1, p, deriv, v.data());
+              for (double x : v) outside = std::max(outside, std::abs(x));
+            }
+          }
+          CHECK(outside < thr);
+        }
+        prev = rad;
+      }
+    }
+  }
+  CHECK_THROWS_AS(ao_shell_radii(random_basis(rng, {{0, 1, 1}}, Angular::Spherical), 1e-6, 3), std::invalid_argument);
+}

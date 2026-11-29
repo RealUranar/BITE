@@ -46,11 +46,13 @@ void ao_values(const Basis& basis, std::size_t npts, const double* points, int d
 void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
                int deriv, double* out);
 
-/// Radius R_i per shell such that |chi(r)| < threshold for every function of shell i at every point
-/// with |r - centre_i| > R_i (rigorous bound on the VALUE: r^l sum_p max_k |c_kp| exp(-a_p r^2) times
-/// the largest angular factor). Derivatives are not bounded by threshold: they decay with the same
-/// Gaussians but carry factors of a and r; use a threshold one or two orders tighter when
-/// derivatives are needed. A shell that is below threshold everywhere gets radius 0.
-std::vector<double> ao_shell_radii(const Basis& basis, double threshold);
+/// Radius R_i per shell such that |d^alpha chi(r)| < threshold for every function of shell i, every derivative
+/// of order <= deriv (0, 1 or 2, the same orders as ao_values) at every point with |r - centre_i| > R_i
+/// (rigorous bound: r^l sum_p max_k |c_kp| exp(-a_p r^2) times the largest angular factor for the value, and
+/// the Leibniz / Hermite bound derived at ao_shell_radii in src/core/ao_grid.cpp for the derivatives). With
+/// deriv = 0 only the VALUE is bounded, as before: derivatives decay with the same Gaussians but carry factors
+/// of a and r, so pass the order you evaluate. A shell that is below threshold everywhere gets radius 0.
+/// Throws std::invalid_argument for deriv outside 0..2.
+std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int deriv = 0);
 
 }  // namespace bite

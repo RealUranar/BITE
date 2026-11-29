@@ -19,10 +19,15 @@
 // at deriv 1 and 2 (sections switched off in turn, 2026-11-28); the transposes alone, without writing
 // straight into the buffer, were neutral (2026-11-26 and 2026-11-28). Also measured neutral: skipping
 // primitives whose exponential underflows in every lane.
-// shortcut: cart->sph is the generic sparse-table loop per component (about 8 % at deriv 2 after the store
-// change, exponentials about 10 %); hard-coded transforms for small l might gain a few per cent.
+// CART->SPH. For l <= 3 (spherical basis) the transform is hard-coded (sph_hc): the same non-zeros of
+// math/cart2sph_tables.inc, in the same order, accumulated left to right, so every value equals the generic
+// sparse-table loop of drv::ao_values_v0 bit for bit (the generic loop starts from +0, so a result that is
+// -0 here is +0 there; no other difference). l >= 4 and cartesian shells use the generic loop.
+// shortcut: l >= 4 cart->sph is the generic sparse-table loop, exponentials are about 10 % at deriv 2;
+// extend sph_hc to l = 4 if g functions become common in the target basis sets.
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 
 #include "bite/grid.hpp"
@@ -66,6 +71,34 @@ inline void store_block(const vd* v, std::size_t n, int nv, double* dst, std::si
   store_rows(v + m, static_cast<int>(n - m), nv, dst + m, stride);
 }
 
+/// Spherical components of one shell from its cartesian ones, l = 0..3, constants and order of
+/// math/cart2sph_tables.inc (rows m = -l..l, non-zeros in column order).
+template <int L>
+inline void sph_hc(const vd* c, vd* s) {
+  const auto K = [](double v) { return simd::set1(v); };
+  if constexpr (L == 0) {
+    s[0] = K(0.28209479177387814) * c[0];
+  } else if constexpr (L == 1) {
+    s[0] = K(0.48860251190291992) * c[1];
+    s[1] = K(0.48860251190291992) * c[2];
+    s[2] = K(0.48860251190291992) * c[0];
+  } else if constexpr (L == 2) {
+    s[0] = K(1.0925484305920792) * c[1];
+    s[1] = K(1.0925484305920792) * c[4];
+    s[2] = K(-0.31539156525251999) * c[0] + K(-0.31539156525251999) * c[3] + K(0.63078313050503998) * c[5];
+    s[3] = K(1.0925484305920792) * c[2];
+    s[4] = K(0.54627421529603959) * c[0] + K(-0.54627421529603959) * c[3];
+  } else {
+    s[0] = K(1.7701307697799304) * c[1] + K(-0.59004358992664352) * c[6];
+    s[1] = K(2.8906114426405543) * c[4];
+    s[2] = K(-0.45704579946446572) * c[1] + K(-0.45704579946446572) * c[6] + K(1.8281831978578629) * c[8];
+    s[3] = K(-1.1195289977703462) * c[2] + K(-1.1195289977703462) * c[7] + K(0.7463526651802308) * c[9];
+    s[4] = K(-0.45704579946446572) * c[0] + K(-0.45704579946446572) * c[3] + K(1.8281831978578629) * c[5];
+    s[5] = K(1.4453057213202771) * c[2] + K(-1.4453057213202771) * c[7];
+    s[6] = K(0.59004358992664352) * c[0] + K(-1.7701307697799304) * c[3];
+  }
+}
+
 // The two buffers of eval, kept in the calling thread's ThreadState so that release_memory() frees them.
 struct AoWork final : drv::Retained {
   std::vector<vd> radial, obuf;
@@ -74,7 +107,7 @@ struct AoWork final : drv::Retained {
 
 // The values of one batch go to a [comp][column] buffer of vectors first and leave it row by row with
 // whole-vector stores (store_block).
-template <int D>
+template <int D, bool HC>
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
           const double* pts, double* out) {
   constexpr int nc = ao_ncomp(D);
@@ -162,7 +195,14 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
             }
           }
         }
-      if (sph) {
+      if (sph && HC && l <= 3) {
+        for (int c = 0; c < nc; ++c) switch (l) {
+            case 0: sph_hc<0>(cart[c], sbuf[c]); break;
+            case 1: sph_hc<1>(cart[c], sbuf[c]); break;
+            case 2: sph_hc<2>(cart[c], sbuf[c]); break;
+            default: sph_hc<3>(cart[c], sbuf[c]); break;
+          }
+      } else if (sph) {
         const math::Cart2SphRow* srow = math::cart2sph_sparse(l);
         for (int c = 0; c < nc; ++c)
           for (int m = 0; m < nf; ++m) {
@@ -205,11 +245,11 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
 }
 
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
-          const double* pts, int deriv, double* out) {
+          const double* pts, int deriv, double* out, bool hc = true) {
   switch (deriv) {
-    case 0: return eval<0>(basis, shells, nsh, nbf_out, npts, pts, out);
-    case 1: return eval<1>(basis, shells, nsh, nbf_out, npts, pts, out);
-    case 2: return eval<2>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 0: return hc ? eval<0, true>(basis, shells, nsh, nbf_out, npts, pts, out) : eval<0, false>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 1: return hc ? eval<1, true>(basis, shells, nsh, nbf_out, npts, pts, out) : eval<1, false>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 2: return hc ? eval<2, true>(basis, shells, nsh, nbf_out, npts, pts, out) : eval<2, false>(basis, shells, nsh, nbf_out, npts, pts, out);
     default: throw std::invalid_argument("bite::ao_values: deriv must be 0, 1 or 2");
   }
 }
@@ -234,10 +274,35 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
   eval(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out);
 }
 
-std::vector<double> ao_shell_radii(const Basis& basis, double threshold) {
+namespace drv {
+/// The generic sparse-table cart->sph loop for every l (the code before sph_hc); for the old/new bench cases.
+void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
+                  int deriv, double* out);
+void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
+                  int deriv, double* out) {
+  eval(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out, false);
+}
+}  // namespace drv
+
+// Radius bound. chi = S g with g = sum_p c_p G_p, G_p = exp(-a_p r^2), S homogeneous of degree l. For a
+// derivative alpha of order n (Leibniz, sum over beta <= alpha of C(alpha,beta) = C(n,k) for |beta| = k):
+//   |d^alpha chi| <= sum_p |c_p| G_p sum_k C(n,k) Sb_k r^(l-k) q_(n-k)(a_p, r),
+// where Sb_0 = angular factor of the value bound, Sb_k = Cabs l!/(l-k)! (k <= l; a monomial differentiated k times
+// has a coefficient of at most l!/(l-k)! and is at most r^(l-k); Cabs = 1 cartesian, the largest row sum of |C| of
+// the cart->sph table spherical), and q_m bounds every |d^gamma G / G|, |gamma| = m, with |x_i| <= r: the
+// derivative of exp(-a x^2) is (-sqrt a)^k H_k(sqrt a x) G, and |H_k| is below the polynomial with absolute
+// coefficients, giving q_0 = 1, q_1 = 2 a r, q_2 = 4 a^2 r^2 + 2 a. All terms are c a^j r^m G_p, which decrease
+// beyond sqrt(m / 2a) <= sqrt((l + deriv) / 2 amin), and are at most c a^j (m/2a)^(m/2) e^(-m/2) everywhere.
+std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int deriv) {
+  if (deriv < 0 || deriv > 2) throw std::invalid_argument("bite::ao_shell_radii: deriv must be 0, 1 or 2");
   constexpr double four_pi = 12.566370614359172954;
+  struct Term {
+    double coef;
+    int j, m;  // coef * a^j * r^m * G
+  };
   std::vector<double> radii(basis.nshell());
   std::vector<double> cmax;
+  std::vector<Term> terms[3];
   for (std::size_t s = 0; s < basis.nshell(); ++s) {
     const ShellView sh = basis.shell(s);
     cmax.assign(static_cast<std::size_t>(sh.nprim), 0.0);
@@ -247,22 +312,68 @@ std::vector<double> ao_shell_radii(const Basis& basis, double threshold) {
       for (int k = 0; k < sh.ncontr; ++k) cmax[p] = std::max(cmax[p], std::abs(sh.coefs[k * sh.nprim + p]));
     }
     // |Y_lm| <= sqrt((2l+1)/4pi); a cartesian monomial is at most r^l
-    const double ang = basis.angular() == Angular::Spherical ? std::sqrt((2 * sh.l + 1) / four_pi) : 1.0;
+    const bool sph = basis.angular() == Angular::Spherical;
+    const double ang = sph ? std::sqrt((2 * sh.l + 1) / four_pi) : 1.0;
+    double cabs = 1.0;
+    if (sph) {
+      const math::Cart2SphRow* rows = math::cart2sph_sparse(sh.l);
+      cabs = 0.0;
+      for (int m = 0; m < sh.nfunc_per_contr; ++m) {
+        double sum = 0.0;
+        for (int t = 0; t < rows[m].count; ++t) sum += std::abs(rows[m].val[t]);
+        cabs = std::max(cabs, sum);
+      }
+    }
+    for (int n = 0; n <= deriv; ++n) {
+      terms[n].clear();
+      double binom = 1.0, fall = 1.0;  // C(n,k), l!/(l-k)!
+      for (int k = 0; k <= std::min(n, sh.l); ++k) {
+        if (k > 0) {
+          binom = binom * (n - k + 1) / k;
+          fall *= sh.l - k + 1;
+        }
+        const double sk = k == 0 ? ang : cabs * fall;
+        const int mq = n - k;  // order of the Gaussian derivative
+        if (mq == 0) terms[n].push_back({binom * sk, 0, sh.l - k});
+        else if (mq == 1) terms[n].push_back({binom * sk * 2.0, 1, sh.l - k + 1});
+        else {
+          terms[n].push_back({binom * sk * 4.0, 2, sh.l - k + 2});
+          terms[n].push_back({binom * sk * 2.0, 1, sh.l - k});
+        }
+      }
+    }
     const auto bound = [&](double r) {
-      double v = 0.0;
-      for (int p = 0; p < sh.nprim; ++p) v += cmax[p] * std::exp(-sh.exps[p] * r * r);
-      return ang * std::pow(r, sh.l) * v;
+      double V[3] = {0.0, 0.0, 0.0};  // sum_p cmax a^j exp(-a r^2)
+      for (int p = 0; p < sh.nprim; ++p) {
+        const double e = std::exp(-sh.exps[p] * r * r), a = sh.exps[p], pa[3] = {1.0, a, a * a};
+        for (int j = 0; j <= 2; ++j) V[j] += cmax[p] * pa[j] * e;
+      }
+      double best = 0.0;
+      for (int n = 0; n <= deriv; ++n) {
+        double acc = 0.0;
+        for (const Term& t : terms[n]) acc += t.coef * std::pow(r, t.m) * V[t.j];
+        best = std::max(best, acc);
+      }
+      return best;
     };
-    // every term r^l exp(-a r^2) decreases beyond sqrt(l/2a), so the bound decreases beyond r0
-    const double r0 = std::sqrt(sh.l / (2.0 * amin));
+    // every term decreases beyond sqrt(m/2a), so the bound decreases beyond r0
+    const double r0 = std::sqrt((sh.l + deriv) / (2.0 * amin));
     if (!(bound(r0) >= threshold)) {
       // below threshold from r0 on; inside r0 each term is at most its value at its own maximum
       double peak = 0.0;
-      for (int p = 0; p < sh.nprim; ++p) {
-        const double rp = std::sqrt(sh.l / (2.0 * sh.exps[p]));
-        peak += cmax[p] * std::pow(rp, sh.l) * std::exp(-0.5 * sh.l);
+      for (int n = 0; n <= deriv; ++n) {
+        double acc = 0.0;
+        for (const Term& t : terms[n]) {
+          double v = 0.0;
+          for (int p = 0; p < sh.nprim; ++p) {
+            const double a = sh.exps[p], pa[3] = {1.0, a, a * a};
+            v += cmax[p] * pa[t.j] * std::pow(std::sqrt(t.m / (2.0 * a)), t.m) * std::exp(-0.5 * t.m);
+          }
+          acc += t.coef * v;
+        }
+        peak = std::max(peak, acc);
       }
-      radii[s] = ang * peak < threshold ? 0.0 : r0;
+      radii[s] = peak < threshold ? 0.0 : r0;
       continue;
     }
     double lo = r0, hi = std::max(2.0 * r0, 1.0);

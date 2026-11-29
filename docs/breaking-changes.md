@@ -20,7 +20,23 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ---
 
-## Not yet released (after 5914ed0)
+## Not yet released (after 808ff6a)
+
+- No existing function changed its interface or its results beyond rounding (wave of 2026-11-29: B tensor,
+  `pnucp`, `point_potential`, `coulomb_4c_gradient`, `StoredJK::contract`, `ao_values`; largest difference
+  from the previous code 1.1e-13 at max|B| 1.87 in the B tensor, 1e-14 or less elsewhere).
+  What to change on your side: nothing.
+
+Additions:
+- `ao_shell_radii(basis, threshold, deriv = 0)`: with `deriv` 1 or 2 the radius bounds the value and every
+  derivative up to that order below the threshold (rigorous, conservative). The default is the old result,
+  bit for bit. On your side (DUSK XC): pass the derivative order you evaluate (1 for GGA, 2 for meta-GGA or a
+  Laplacian) and use the physical threshold instead of one tightened by hand; the shell lists get somewhat
+  longer than with `deriv = 0` at the same threshold.
+
+---
+
+## 808ff6a (pushed 2026-11-29; changes since 5914ed0)
 
 - **`ecp` and `ecp_gradient` now honour `ExecOptions::screening`** (it was ignored). With the default threshold
   (1e-14) every matrix element changes by less than the threshold and every gradient component by less than

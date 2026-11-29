@@ -302,6 +302,12 @@ profiles and what is left: `docs/optimization-backlog.md`, "Open" table (rows 4,
 | R1 `coulomb_4c_gradient` | adc4c05 | kernel calls chosen by atom coincidence; first libcint comparison (`bench/deriv_cases_jkgrad.hpp`, `deriv` suite) | water cc-pVTZ 0.53–0.72; benzene def2-SVP no difference. Old code / libcint 0.27–0.45 (N = 1) |
 | R2 `StoredJK::contract` | 2ee94b9 | quartet screening from tables (bit-identical). A blocked K kernel was 1.1–2.3 times SLOWER and was removed | benzene K 0.76–0.85, water K 0.85–0.89 |
 | R5 backlog | c83992c | "Open" table: one current row per entry | - |
+| R6 `ao_values` | second wave, 11:25–11:45 | hard-coded cart->sph for spherical l <= 3 (bit-identical); `ao_shell_radii(basis, threshold, deriv = 0)` bounds derivatives too (addition, `docs/breaking-changes.md`) | values no difference, gradients 0.79–0.89, second derivatives 0.73–0.90 |
+| R3 ECP kernel | nothing committed | NEGATIVE: one radial grid for all semi-local channels was slower in all 8 cases (1.12–1.57); cached angular points of the local part no difference (0.96–1.03). Both removed; profile in the backlog, row 11 | - |
+| N1 night cases | 5292bda | `bench/scf_cases_night.hpp`: ECP screening on 12 CH3I (660 functions), B tensor on sucrose at 1/8/16/32 threads, eicosane at 32 threads | - |
+
+Second wave verified by the coordinator (tree with R6): default 72/72, shared 73/73, OpenMP-off/BLAS-none
+72/72, 0 warning lines, 0 excerpt problems.
 
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
