@@ -126,6 +126,18 @@ projections `ae05fa66ded4e1596` (opus; `src/integrals/ecp_kernel.*`, `src/driver
 interface addition for `docs/breaking-changes.md`), N1 night cases `af7b650e49aaea2d1` (sonnet; new
 `bench/scf_cases_night.hpp` + two wiring lines: ECP screening on 12 CH3I, B tensor on sucrose and at 32
 threads). R4 is not started (needs a job memory limit; the finding is closed unless it recurs).
+**Update 11:50: second wave closed.** R6 merged (958c37b, verified 72/73/72); N1 merged (5292bda); R3
+NEGATIVE, nothing committed (numbers in the backlog, row 11).
+**Third wave started 11:50 from 958c37b** (items the coordinator took from the agents' open points, since
+the list of the morning was used up; second steps on functions of the first wave, so each keeps the code
+of this morning as `drv::<name>_v1` NEXT TO `_v0`, with bench sides "v1" and "old"): R7 B-tensor
+transformation rate for nonzero rows `ae046582b12c788dc` (sonnet; `src/drivers/density_fit.cpp`,
+`src/math/linalg.*`, `bench/scf_cases_btensor.hpp`), R8 Hermite R of `point_potential`
+`ac52a24889a2c1964` (opus; `src/drivers/point_potential.cpp`, new files in `src/md`,
+`bench/scf_cases_pointpot.hpp`), R9 one R evaluation for both derivative calls of `coulomb_4c_gradient`
+`ad4132eaa4bf9d3c1` (opus; `src/drivers/jk_gradient.cpp`, new files in `src/integrals`,
+`bench/deriv_cases_jkgrad.hpp`). Finished agents that keep re-sending their report have leftover background
+work: stop them (TaskStop) once their branch is merged.
 **Phase C plan (tonight, machine is ours):** after the merges rebuild `build\t-bench`, quick run with 0
 failed, then one detached driver: `tools\overnight_bench.ps1 -Exe build\t-bench\bench\bite_bench.exe
 -BaseExe build\t-bench-808ff6a\bench\bite_bench.exe -ABFilter ao_values -StartAt 22:00 -Deadline 06:30
