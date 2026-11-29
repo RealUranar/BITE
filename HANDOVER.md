@@ -174,10 +174,15 @@ new-against-old test (keep what was not settled and say so); refresh the line nu
 then ask Lukas for the push (nothing is pushed without his word; `docs/breaking-changes.md` already has the
 section for it: one addition, `ao_shell_radii(…, deriv)`).
 
-**From DUSK, 2026-11-29 afternoon (backlog entry 15):** on the cluster `half_transform_pairs` was about 6
-times slower than `b_tensor_pairs` + DUSK's own `dgemm` (105.2 s against 16.6 s per run); DUSK does not use it.
-Two likely causes are in the backlog row (read from the code, not measured). Open decision for Lukas: delete
-the call or repair it. Nothing was changed in the code except a `shortcut:` comment.
+**Lukas, 2026-11-29 about 15:00, two decisions** (his words: "Yes deleted the function and please Push after
+the Timing confirmed all changes"):
+1. `DensityFitter::half_transform_pairs` is REMOVED (DUSK measured it about 6 times slower than
+   `b_tensor_pairs` + its own `dgemm` and does not use it; `docs/breaking-changes.md`, STATUS, backlog wish W2).
+2. The push to `origin main` is ALLOWED once the night run is evaluated, without asking again. My reading:
+   push when every merged change is confirmed by the quiet run, the clean-up of the steps above is done and
+   `tools\verify3.ps1` plus the Linux run pass. If the run does NOT confirm a change (for example the tiled
+   product on decane pairs at 8 threads), do not push: report it and ask Lukas what to do with that change.
+   An ordinary push only, never `--force`.
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:

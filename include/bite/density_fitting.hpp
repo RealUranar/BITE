@@ -192,7 +192,7 @@ class DensityFitter {
   /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (bite/drivers.hpp);
   /// nbf (nbf + 1) / 2 * naux doubles.
   /// b_tensor_packed and the full-range b_tensor_pairs make two passes: the integrals, then
-  /// apply_inverse_root (zero rows skipped). The Q-range b_tensor_pairs and half_transform_pairs work in
+  /// apply_inverse_root (zero rows skipped). The Q-range b_tensor_pairs works in
   /// batches of consecutive shell pairs (about 1 MiB of integrals per batch): one thread computes the integrals
   /// of a batch single-threaded and transforms it with X while it is still in cache. The batches depend only
   /// on the pair list and naux, so the result is bit-identical for every thread count (given X). Whole rows
@@ -211,15 +211,6 @@ class DensityFitter {
   /// slices pays the integrals once per slice.
   void b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t q0, std::size_t q1,
                       double* out) const;
-  /// Half transform without storing B: Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q] for i < nvec, for every mu
-  /// and nu of the listed shell pairs, BOTH triangles (a listed pair (a, b), a > b, contributes its block to
-  /// the rows of a (nu in b) and, transposed, to the rows of b (nu in a); a diagonal pair once). C: nbf * nvec
-  /// (row-major, [nu][i]); Z: nbf * nvec * naux (row-major, [mu][i][Q], ACCUMULATED into: zero it first).
-  /// Pairs may be listed in any order, with repeats (each listing adds again). Bit-identical for every thread
-  /// count: contributions to the rows of a shell are added in list order. Cost: the integrals, the
-  /// transformation and nbf-pair * nvec * naux multiply-adds; memory: Z and naux^2 for X.
-  void half_transform_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t nvec, const double* C,
-                            double* Z) const;
 
  private:
   struct Impl;

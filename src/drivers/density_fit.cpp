@@ -22,7 +22,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -624,59 +623,6 @@ void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> 
       const double* src = R + r * n + q0;
       std::copy(src, src + nq, out + (pl.rowb[b] + r) * nq);
     }
-  });
-}
-
-// shortcut: about 6 times slower than b_tensor_pairs + one large gemm in the consumer (docs/optimization-backlog.md, entry 15), fix or delete before anyone uses it
-void DensityFitter::half_transform_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t nvec,
-                                         const double* C, double* Z) const {
-  require_coulomb(impl_->opt);
-  const size_t n = impl_->n, nb = orb.nbf();
-  const size_t len = pair_blocks_size(orb, impl_->aux, pairs);
-  drv::ctr::require_ptr(C, nb * nvec, "C");
-  drv::ctr::require_ptr(Z, nb * nvec * n, "Z");
-  if (n == 0 || len == 0 || nvec == 0) return;
-  const Plan pl = plan_batches(orb, pairs, n);
-  const size_t nbatch = pl.pb.size() - 1;
-  // Z rows of a shell are updated by the batches touching it in batch order (a ticket per shell), so the
-  // sums do not depend on the thread count; batches on disjoint shells update concurrently.
-  const size_t ns = orb.nshell();
-  std::vector<std::vector<std::uint32_t>> order(ns), touch(nbatch);
-  for (size_t b = 0; b < nbatch; ++b) {
-    for (size_t p = pl.pb[b]; p < pl.pb[b + 1]; ++p)
-      for (const size_t s : {static_cast<size_t>(pairs[p].i), static_cast<size_t>(pairs[p].j)})
-        if (std::find(touch[b].begin(), touch[b].end(), s) == touch[b].end()) touch[b].push_back(static_cast<std::uint32_t>(s));
-    for (const std::uint32_t s : touch[b]) order[s].push_back(static_cast<std::uint32_t>(b));
-  }
-  const std::unique_ptr<std::atomic<size_t>[]> cursor(new std::atomic<size_t>[ns]);
-  for (size_t s = 0; s < ns; ++s) cursor[s].store(0);
-  std::atomic<bool> failed{false};
-  run_batches(nbatch, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
-    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
-    const size_t ldr = n;
-    for (const std::uint32_t s : touch[b])
-      while (order[s][cursor[s].load(std::memory_order_acquire)] != b) {
-        if (failed.load(std::memory_order_relaxed)) return;
-        std::this_thread::yield();
-      }
-    const int nv = static_cast<int>(nvec), ni = static_cast<int>(n), li = static_cast<int>(ldr);
-    size_t row = 0;
-    for (size_t p = pl.pb[b]; p < pl.pb[b + 1]; ++p) {
-      const ShellView a = orb.shell(pairs[p].i), c = orb.shell(pairs[p].j);
-      const size_t da = static_cast<size_t>(a.nfunc), dc = static_cast<size_t>(c.nfunc);
-      const double* Rb = R + row * ldr;
-      // Z[mu in a][i][Q] += sum_{nu in c} C[nu][i] B[mu nu][Q]
-      for (size_t x = 0; x < da; ++x)
-        la::gemm(true, false, nv, ni, static_cast<int>(dc), 1.0, C + c.offset * nvec, nv, Rb + x * dc * ldr, li, 1.0,
-                 Z + (a.offset + x) * nvec * n, ni, 1);
-      // the transposed triangle: Z[nu in c][i][Q] += sum_{mu in a} C[mu][i] B[mu nu][Q]
-      if (pairs[p].i != pairs[p].j)
-        for (size_t y = 0; y < dc; ++y)
-          la::gemm(true, false, nv, ni, static_cast<int>(da), 1.0, C + a.offset * nvec, nv, Rb + y * ldr,
-                   static_cast<int>(dc * ldr), 1.0, Z + (c.offset + y) * nvec * n, ni, 1);
-      row += da * dc;
-    }
-    for (const std::uint32_t s : touch[b]) cursor[s].fetch_add(1, std::memory_order_release);
   });
 }
 

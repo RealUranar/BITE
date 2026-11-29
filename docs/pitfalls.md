@@ -500,8 +500,8 @@ shells l ≤ 9 (an exception, not silent).
 ### R1. Reproducibility
 **Confirmed by run** (thread counts) and **From source** (builds). Driver results are bit-identical for every thread
 count (test: `coulomb_3c` and `build_jk` with 1 and 7 threads). One exception: with MKL, everything behind the
-`DensityFitter` factorisation (fit coefficients, `inverse_root`, `b_tensor_packed`, `b_tensor_pairs`,
-`half_transform_pairs`) agrees between thread counts to rounding only (`properties.test_b_tensor` allows 1e-9
+`DensityFitter` factorisation (fit coefficients, `inverse_root`, `b_tensor_packed`, `b_tensor_pairs`)
+agrees between thread counts to rounding only (`properties.test_b_tensor` allows 1e-9
 relative); compare `B B^T` or J/K, not `B` element by element. Identical results between different builds (compiler,
 `BITE_ARCH`, SIMD width, OpenMP on/off, BLAS back-end) are not claimed (`docs/guide.md:370-378`). Regression tests
 across machines or builds need a tolerance, not bit equality.

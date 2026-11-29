@@ -1,8 +1,7 @@
 // DensityFitter::b_tensor_packed / b_tensor_pairs (batched: integrals transformed while in cache), the Q slices
-// of b_tensor_pairs and half_transform_pairs:
+// of b_tensor_pairs:
 //   * against T X with T = coulomb_3c_packed and X = inverse_root() in plain loops (Cholesky and eigen path)
 //   * Q slices equal the columns of the full output exactly
-//   * half_transform_pairs against an explicit contraction of the full B, pair list in scrambled order
 //   * identical bits at 1 and 4 threads (given the same X)
 #include <doctest.h>
 
@@ -154,44 +153,8 @@ TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range ba
   }
 }
 
-TEST_CASE("half_transform_pairs equals the explicit contraction of the full B") {
+TEST_CASE("b_tensor: identical bits at 1 and 4 threads") {
   const Sys s;
-  const std::size_t n = s.orb.nbf(), m = s.aux.nbf(), nvec = 5;
-  const DensityFitter fit(s.aux, fit_opts(3, FitOptions::Solver::Auto));
-  std::vector<ShellPair> pairs = coulomb_3c_significant_pairs(s.orb, s.aux, fit.options().exec);
-  // scrambled order, one repeat (adds again)
-  std::mt19937_64 rng(11);
-  std::shuffle(pairs.begin(), pairs.end(), rng);
-  pairs.push_back(pairs.front());
-  const Vec B = fit.b_tensor_packed(s.orb);  // symmetric full tensor through the packed rows
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
-  Vec C(n * nvec);
-  for (double& x : C) x = u(rng);
-  Vec Zref(n * nvec * m, 0.0), Z(n * nvec * m, 0.0);
-  for (const ShellPair& pr : pairs) {
-    const ShellView si = s.orb.shell(pr.i), sj = s.orb.shell(pr.j);
-    for (int a = 0; a < si.nfunc; ++a)
-      for (int b = 0; b < sj.nfunc; ++b) {
-        const std::size_t mu = si.offset + static_cast<std::size_t>(a), nu = sj.offset + static_cast<std::size_t>(b);
-        const double* row = &B[packed_pair_index(std::max(mu, nu), std::min(mu, nu)) * m];
-        for (std::size_t i = 0; i < nvec; ++i)
-          for (std::size_t Q = 0; Q < m; ++Q) {
-            Zref[(mu * nvec + i) * m + Q] += C[nu * nvec + i] * row[Q];
-            if (pr.i != pr.j) Zref[(nu * nvec + i) * m + Q] += C[mu * nvec + i] * row[Q];
-          }
-      }
-  }
-  fit.half_transform_pairs(s.orb, pairs, nvec, C.data(), Z.data());
-  CHECK(max_diff(Z, Zref) <= 1e-11 * max_abs_of(Zref));
-  // accumulates: a second call doubles
-  fit.half_transform_pairs(s.orb, pairs, nvec, C.data(), Z.data());
-  for (double& x : Zref) x *= 2.0;
-  CHECK(max_diff(Z, Zref) <= 1e-11 * max_abs_of(Zref));
-}
-
-TEST_CASE("b_tensor and half_transform_pairs: identical bits at 1 and 4 threads") {
-  const Sys s;
-  const std::size_t n = s.orb.nbf(), m = s.aux.nbf(), nvec = 4;
   const DensityFitter f1(s.aux, fit_opts(1, FitOptions::Solver::Auto)), f4(s.aux, fit_opts(4, FitOptions::Solver::Auto));
   // X comes from LAPACK and may differ in the last bits between thread counts: the batched code is bit-identical
   // given X, so with a different X only closeness is required (and said)
@@ -208,14 +171,6 @@ TEST_CASE("b_tensor and half_transform_pairs: identical bits at 1 and 4 threads"
   f1.b_tensor_pairs(s.orb, pairs, 3, 200, p1.data());
   f4.b_tensor_pairs(s.orb, pairs, 3, 200, p4.data());
   check(p1, p4);
-  std::mt19937_64 rng(5);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
-  Vec C(n * nvec);
-  for (double& x : C) x = u(rng);
-  Vec Z1(n * nvec * m, 0.0), Z4(n * nvec * m, 0.0);
-  f1.half_transform_pairs(s.orb, pairs, nvec, C.data(), Z1.data());
-  f4.half_transform_pairs(s.orb, pairs, nvec, C.data(), Z4.data());
-  check(Z1, Z4);
 }
 
 TEST_CASE("b_tensor: tiled triangular product agrees with the 64-row dtrmm version (v1), packed and pairs") {

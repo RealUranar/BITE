@@ -26,6 +26,11 @@ How to find the commit you built against: the commit hash of the BITE checkout y
   `pnucp`, `point_potential`, `coulomb_4c_gradient`, `StoredJK::contract`, `ao_values`; largest difference
   from the previous code 1.1e-13 at max|B| 1.87 in the B tensor, 1e-14 or less elsewhere).
   What to change on your side: nothing.
+- REMOVED: `DensityFitter::half_transform_pairs` (added in 808ff6a). On a cluster node it was about 6 times
+  slower than `b_tensor_pairs` followed by one `dgemm` in the consumer (DUSK, sucrose, 23 threads: 105.2 s
+  against 16.6 s per run), and nobody used it.
+  What to change on your side: call `b_tensor_pairs(orb, pairs, out)` for a batch of shell pairs and do the
+  half transform yourself with one `dgemm` per batch (what DUSK does).
 
 Additions:
 - `ao_shell_radii(basis, threshold, deriv = 0)`: with `deriv` 1 or 2 the radius bounds the value and every

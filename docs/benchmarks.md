@@ -321,7 +321,7 @@ The eicosane rows were measured on 2026-11-29, 06:34–06:48, in a separate sitt
 disagreed. Reading: the batched B tensor is 4–8 % slower at 1 thread for all three molecules, faster only for
 decane at 8 threads, and no different for the largest molecule at 8 and 16 threads. Consequence: `b_tensor_packed`
 and `b_tensor_pairs(orb, pairs, out)` use the two-pass path again; the batched path remains for the Q-range
-overload and `half_transform_pairs`. On eicosane the B tensor costs 11.7–13.2 times the bare three-index
+overload and `half_transform_pairs` (removed on 2026-11-29). On eicosane the B tensor costs 11.7–13.2 times the bare three-index
 integrals for the packed form and 6.9–7.4 times for the pair list (2.1–2.8 on benzene): for large molecules the
 transformation with the inverse root is the whole cost.
 

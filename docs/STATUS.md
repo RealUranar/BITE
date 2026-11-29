@@ -332,6 +332,11 @@ and 70/72 as always, the remaining tests passed on the login node). Suite time 3
 The night run (22:00–06:30, `bench\results\overnight-2026-11-29`) was started at 12:28 and waits for its
 window; what it has to answer and what follows is in `HANDOVER.md`, section 0.
 
+Afternoon: `DensityFitter::half_transform_pairs` is REMOVED on Lukas's word (interface change, see
+`docs/breaking-changes.md`). The DUSK session measured it about 6 times slower than `b_tensor_pairs` plus its
+own `dgemm` (cluster node, sucrose, 23 threads: 105.2 s against 16.6 s per run) and does not use it. The
+batched code now serves the Q-range `b_tensor_pairs` only.
+
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
 on Linux. R4 (F3 under memory pressure) is not started.
