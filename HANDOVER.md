@@ -216,6 +216,9 @@ written above (a change the night run does not confirm is reported, not pushed).
 NOT his word: the 30 `worktree-agent-*` branches and worktrees are removed only after he confirms it in this
 session (asked 23:00; two of them, `…a26a3232bd72d66c4` libecpint reference and `…ad4132eaa4bf9d3c1` fused
 gradient kernel, hold code that is nowhere else). Junction first, see above.
+**Lukas, here, 23:05: "Keep the two".** So AFTER the push: remove the other 28 `worktree-agent-*` worktrees and
+local branches (per worktree: `cmd /c rmdir <worktree>\.mambaenv` first, then `git worktree remove`, then
+`git branch -D`), keep the two named above with their worktrees. Not during the night run (disk load).
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
