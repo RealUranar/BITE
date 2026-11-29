@@ -93,6 +93,35 @@ TEST_CASE("b_tensor: batched transform equals T X (Cholesky and eigen path), pac
   }
 }
 
+TEST_CASE("apply_inverse_root: zero rows are skipped and stay exact zeros, the rest equals T X") {
+  const Sys s;
+  const std::size_t m = s.aux.nbf(), nrow = 300;
+  // rows 0..69 nonzero (one consecutive block, in place), then every third row nonzero (gathered blocks),
+  // rows 250.. zero
+  auto nonzero = [](std::size_t r) { return r < 70 || (r < 250 && r % 3 == 0); };
+  std::mt19937_64 rng(3);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  Vec T(nrow * m, 0.0);
+  for (std::size_t r = 0; r < nrow; ++r)
+    if (nonzero(r))
+      for (std::size_t P = 0; P < m; ++P) T[r * m + P] = u(rng);
+  for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
+    const DensityFitter f1(s.aux, fit_opts(1, solver)), f4(s.aux, fit_opts(4, solver));
+    const Vec ref = times_root(T, f1.inverse_root(), nrow, m);
+    Vec B1 = T, B4 = T;
+    f1.apply_inverse_root(nrow, B1.data());
+    f4.apply_inverse_root(nrow, B4.data());
+    CHECK(max_diff(B1, ref) <= 1e-12 * max_abs_of(ref));
+    bool zeros = true;
+    for (std::size_t r = 0; r < nrow; ++r)
+      if (!nonzero(r))
+        for (std::size_t Q = 0; Q < m; ++Q) zeros = zeros && B1[r * m + Q] == 0.0 && !std::signbit(B1[r * m + Q]);
+    CHECK(zeros);
+    const std::span<const double> X1 = f1.inverse_root(), X4 = f4.inverse_root();
+    if (std::memcmp(X1.data(), X4.data(), X1.size() * sizeof(double)) == 0) CHECK(same_bits(B1, B4));
+  }
+}
+
 TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range batched output") {
   const Sys s;
   const std::size_t m = s.aux.nbf();

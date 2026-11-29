@@ -185,14 +185,16 @@ class DensityFitter {
 
   /// X[P][Q], naux x naux row-major (computed on first use, then kept).
   std::span<const double> inverse_root() const;
-  /// In place T[row][P] -> sum_P T[row][P] X[P][Q] for nrow rows of length naux (any row meaning).
+  /// In place T[row][P] -> sum_P T[row][P] X[P][Q] for nrow rows of length naux (any row meaning). Rows that
+  /// are all zeros (screened orbital pairs) are skipped and stay exact zeros.
   void apply_inverse_root(std::size_t nrow, double* T) const;
   /// Full tensor over function pairs mu >= nu: out[packed_pair_index(mu, nu)][Q] with
   /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (bite/drivers.hpp);
   /// nbf (nbf + 1) / 2 * naux doubles.
-  /// All three tensor functions below work in batches of consecutive shell pairs (about 1 MiB of integrals
-  /// per batch): one thread computes the integrals of a batch single-threaded and transforms it with X while
-  /// it is still in cache, then stores it; there is no second pass over the output. The batches depend only
+  /// b_tensor_packed and the full-range b_tensor_pairs make two passes: the integrals, then
+  /// apply_inverse_root (zero rows skipped). The Q-range b_tensor_pairs and half_transform_pairs work in
+  /// batches of consecutive shell pairs (about 1 MiB of integrals per batch): one thread computes the integrals
+  /// of a batch single-threaded and transforms it with X while it is still in cache. The batches depend only
   /// on the pair list and naux, so the result is bit-identical for every thread count (given X). Whole rows
   /// are transformed (triangular product on the Cholesky path, general product on the eigen path), so a Q
   /// slice equals the same columns of the full tensor exactly.
