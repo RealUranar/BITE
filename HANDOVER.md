@@ -128,9 +128,26 @@ is pushed without Lukas's word.
   full `scf` suite of the final tree and the A/B cases of B1–B3, plus what the last run left out (ECP screening
   on a large molecule, B tensor on sucrose and at 32 threads). Then numbers into the docs, settled `_v0` paths
   deleted, `tools\verify3.ps1`, and ask Lukas for the push.
+- Reserve (Lukas, 10:05: "add a few items for if you are faster than you think, so you do not idle"). Take
+  them in this order whenever a phase ends early or agents of phase B are still running and the coordinator
+  has nothing to check; same rules as phase B (own file, same-binary old/new case, `_v0` kept until a night
+  run has timed it). What is not merged when phase C starts is timed in a second sitting, not squeezed in.
+  - R1. `coulomb_4c_gradient` (backlog 10; never benchmarked): a case in the `deriv` suite against a libcint
+    `int2e_ip1` loop first, then fold the density into the Hermite step as the J engine does.
+    `src/drivers/jk_gradient.cpp`.
+  - R2. K update of `StoredJK::contract` (backlog 13): scalar, and it is the whole cost for benzene (J + K
+    showed no difference there). A blocked kernel over the stored quartet blocks. `src/drivers/stored_jk.cpp`.
+  - R3. ECP projections (backlog 11): recomputed per primitive pair and not shared between the l+1 / l-1
+    calls of the gradient. `src/integrals/ecp_kernel.cpp`. Not together with A2 in one wave if A2 still
+    touches `src/drivers/ecp.cpp`.
+  - R4. F3 under memory pressure: the ASan build `build\f3-asan` with a job memory limit, 20 repeats of
+    `ref.test_one_electron_fast`. By day, no timing involved; haiku.
+  - R5. Tidy `docs/optimization-backlog.md`: the "Open" table still carries the pre-wave text of entries 1, 3,
+    4, 6, 11, 12 and 13 next to the newer sections. One row per entry, measured numbers only. Docs only.
+  - R6. `ao_values` leftovers (backlog 1, 2): cart->sph for low l (8 % of the routine), derivative bounds in
+    `ao_shell_radii`. Smallest gain, last.
 - Not planned unless Lukas asks: F2 (sequential MKL calls for the metric root: bit-identical B, set-up 0.17 s
-  instead of 0.045 s at n = 3000), backlog 10 (`coulomb_4c_gradient`), F3 under memory pressure, removing the
-  old worktrees listed under "Left over" (needs his word).
+  instead of 0.045 s at n = 3000), removing the old worktrees listed under "Left over" (needs his word).
 
 **The wave A–E below, started 14:20, time box 2 h (A and C 2.5 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`: A ECP `af753ed35a013bd50` (opus), B B tensor
