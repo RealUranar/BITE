@@ -15,6 +15,9 @@ github.com/RealUranar/DUSK) are in `main`, plus `StoredJK`, the benchmark suite 
 later commits are documentation only).
 
 **Standing instructions from Lukas (newest first).**
+- 2026-11-29: usage rule 1 below is withdrawn ("Just continue, this rule IS extremely inconvenient. I will
+  restart you before every Major new tasking"). Do not stop between phases to ask for a fresh session; keep
+  this file and `docs/STATUS.md` current so that he can restart at any time.
 - 2026-11-28: *Do as much work as you can, then one major push with many features; do not push work in
   progress.* So: commit locally at verified milestones, fetch `origin` before merging, push only when Lukas says.
 - 2026-11-28: *No backward compatibility* while the library is young. Change interfaces outright and record
@@ -110,7 +113,17 @@ never delete the worktree directory recursively through it. The paragraphs after
 trees (job 1947503). A2: committed as 22aff74, verified 71/72/71 on Windows, not run on Linux, not timed.
 Details: `docs/STATUS.md`, section "Phase A of 2026-11-29". `main` is `origin/main` (808ff6a) plus local
 commits; nothing pushed. Meter at the start of the session: weekly all models 19 %, Fable 34 %.
-NEXT: phase B below, in a fresh session (read the meter first; no new phase above 35 % all models). For the
+**Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
+`.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
+B1 B tensor `a24b702194bc18d32` (opus), B2 fused `pnucp` kernel `ae53f44bf542d858e` (opus), B3
+`point_potential` `a96a36c9b8ea5b1b1` (sonnet). Files are disjoint; B3 adds `bench/scf_cases_pointpot.hpp`
+and two wiring lines in `bench/suite_scf.hpp`; B1 and B2 extend their existing case files. Each keeps the old
+path as `drv::<name>_v0` and writes `AGENT_REPORT.md` (untracked) in its worktree root; a missing report
+means it did not finish. Merge as described under "The wave A–E" below (`git diff <merge-base> <branch>`,
+`git apply --3way`, backlog and breaking-changes text from the report, `tools\verify3.ps1`, commit), one
+commit per agent. R5 (backlog "Open" table) is done. If this session is gone: check each worktree for the
+report and a commit on its branch, merge what is finished, restart what is not.
+NEXT after the merges: phase C (read the meter first; no new phase above 35 % all models). For the
 `ao_values` case of phase C: A2 changed `src/core/ao_grid.cpp` (one `StateLease` per call), so the night run
 should time `ao_values` against `build\t-bench` of 808ff6a (copy that directory before rebuilding it).
 On the cluster `~/source/bite-linux/src-27da1a2` is the previous extract (kept, small; delete when Lukas
