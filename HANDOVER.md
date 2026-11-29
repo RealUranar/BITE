@@ -152,6 +152,10 @@ log `bench\results\overnight-2026-11-29\driver.log`; it writes `DONE` there at t
 `build\t-bench-808ff6a` before the run has ended. Do not build or test on this machine between 22:00 and
 06:30. A full `scf` round is much longer than last night's 33 minutes (182 cases, sucrose and 12 CH3I
 among them), so expect 4 to 5 rounds.
+Linux, 12:35: the tree of f09b13c gives 72/72 with clang 22 + MKL and with GCC 11.5 (job 1947945); so the
+"Linux run of the final tree" below is only needed again after the `_v0` / `_v1` deletion.
+No wake-up is scheduled: creating a scheduled task for 06:40 was refused by the permission system, so the
+evaluation starts when Lukas restarts the session ("Read Handover and continue").
 **What the run has to answer** (summary: `py -3.12 tools\overnight_summary.py`, see its usage line; side
 names as the cases print them: "old" = `_v0`, the code before today; "v1" = the code after the first wave):
 1. B tensor: zero-row skip (v1 against old) and the tiled product (new against v1), packed and pairs, benzene /

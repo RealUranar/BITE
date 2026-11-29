@@ -320,7 +320,17 @@ agents' open points; the code of the morning is kept as `drv::<name>_v1` next to
 | R9 `coulomb_4c_gradient` | NEGATIVE, not merged: a fused kernel with one R evaluation was slower (1.12–1.31; 8 threads on water no difference). Branch `worktree-agent-ad4132eaa4bf9d3c1` keeps it | - |
 
 Verified by the coordinator (tree with R7 and R8): default 72/72, shared 73/73, OpenMP-off/BLAS-none 72/72,
-0 warning lines, 0 excerpt problems.
+0 warning lines, 0 excerpt problems. `bite_bench` of that tree, quick: `scf` 182 cases, `deriv` gradient
+cases 8, 0 failed.
+
+Linux run of that tree (archive of 881c581 = code of f09b13c; AKL007 build, 0 warning lines in both trees;
+Slurm job 1947945 on AKL027, 16 threads, one run): clang 22 + MKL 72/72, GCC 11.5 72/72 (on the node 71/72
+and 70/72 as always, the remaining tests passed on the login node). Suite time 340 s and 476 s; this morning
+224 s and 269 s on another node with fewer tests: one run each, not a comparison. Logs:
+`/work/akkleemiss/lukas/agent-work/bite-linux/2026-11-29_881c581/`.
+
+The night run (22:00–06:30, `bench\results\overnight-2026-11-29`) was started at 12:28 and waits for its
+window; what it has to answer and what follows is in `HANDOVER.md`, section 0.
 
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
