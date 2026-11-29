@@ -1478,6 +1478,8 @@ void deriv_drv_case(Ctx& c, const std::string& name, std::size_t size, int nt, G
   c.results.push_back(std::move(res));
 }
 
+#include "deriv_cases_jkgrad.hpp"  // coulomb_4c_gradient vs libcint int2e_ip1 and vs drv::coulomb_4c_gradient_v0
+
 void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
   constexpr int nt = 8;
   const std::string S = "deriv", at = " @8t";
@@ -1630,6 +1632,7 @@ void suite_deriv(Ctx& c) {
 #endif
   std::printf("[deriv] driver part: thread pinning released, 8 threads\n");
   suite_deriv_drivers(c, pairing);
+  deriv_cases_jkgrad(c);
   // summary: derivative / energy cost of both libraries
   auto find = [&](const std::string& full) -> const Result* {
     for (const Result& r : c.results)

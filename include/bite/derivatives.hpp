@@ -202,7 +202,8 @@ std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double
 // gradient: one term Da = Db = D, cj = 1/2, ck = -1/4; UHF: Da = Db = Dtot cj = 1/2 plus Da = Db = Dalpha
 // and Dbeta with ck = -1/2; a range-separated exchange part is a second call with opt.omega.
 // The dense derivative tensor is never formed: unique shell quartets (8-fold symmetry), one (dA dB ab|cd) and
-// one (ab|dC cd) kernel call per quartet, D by translational invariance on the contracted pieces; fixed chunks
+// one (ab|dC cd) kernel call per quartet, D by translational invariance on the contracted pieces (only one
+// call when the bra pair or the ket pair sits on one atom, none when all four shells do); fixed chunks
 // as build_jk, bit-identical for every thread count. opt.omega as for the other Coulomb classes.
 // Screening (opt.screening; Screening::off() or threshold <= 0: every quartet computed): a quartet is skipped
 // when max(Qd_ab Q_cd, Q_ab Qd_cd) * Wmax < threshold, with exact Schwarz factors Q and Qd = max(||dA a b||,

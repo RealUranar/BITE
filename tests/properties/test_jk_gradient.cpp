@@ -21,6 +21,11 @@
 using namespace bite;
 using namespace bite::testing;
 
+namespace bite::drv {  // the previous implementation (src/drivers/jk_gradient.cpp), for the new-vs-old check
+void coulomb_4c_gradient_v0(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                            const double* ck, int natom, double* out, const ExecOptions& opt);
+}  // namespace bite::drv
+
 namespace {
 
 using Pos = std::array<double, 3>;
@@ -187,6 +192,47 @@ TEST_CASE("coulomb_4c_gradient vs finite differences of build_jk energies (densi
     }
   INFO("FD: max|d| = " << worst << ", scale " << max_abs(g));
   CHECK(worst <= 1e-8 * max_abs(g));
+}
+
+TEST_CASE("coulomb_4c_gradient vs the previous implementation drv::coulomb_4c_gradient_v0; 1, 2, 3, 8 threads") {
+  auto old = [](const Basis& b, const Terms& t, int natom, const ExecOptions& o) {
+    Vec g(3 * static_cast<std::size_t>(natom));
+    drv::coulomb_4c_gradient_v0(b, t.nterm, t.Da.data(), t.Db.data(), t.cj.empty() ? nullptr : t.cj.data(),
+                                t.ck.empty() ? nullptr : t.ck.data(), natom, g.data(), o);
+    return g;
+  };
+  double worst = 0.0;
+  auto compare = [&](const std::string& label, const Basis& b, const Terms& t, int natom, ExecOptions o) {
+    const Vec g = grad(b, t, o), g0 = old(b, t, natom, o);
+    const double d = maxdiff(g, g0), S = max_abs(g0);
+    worst = std::max(worst, d / S);
+    INFO(label << ": new vs old max|d| = " << d << ", scale " << S);
+    CHECK(d <= 1e-11 * S);
+    for (const int nt : {2, 3, 8}) {
+      ExecOptions on = o;
+      on.nthreads = nt;
+      CHECK(bit_equal(grad(b, t, on), g));
+    }
+  };
+  for (const Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = make_random(kAtoms, ang);
+    const auto sets = term_sets(b);
+    for (std::size_t k = 0; k < sets.size(); ++k)
+      for (const double omega : {0.0, -0.4}) {
+        ExecOptions o;
+        o.nthreads = 1;
+        o.omega = omega;
+        compare("random set " + std::to_string(k) + " omega " + std::to_string(omega), b, sets[k],
+                static_cast<int>(kAtoms.size()), o);
+      }
+  }
+  const auto atoms = water_dimer_far();
+  const Basis b = load_basis(atoms, "def2-svp");
+  const Vec D = core_density(b, atoms);
+  ExecOptions o;
+  o.nthreads = 1;
+  compare("water dimer def2-SVP", b, Terms{1, D, D, {0.5}, {-0.25}}, static_cast<int>(atoms.size()), o);
+  MESSAGE("new vs old: worst max|d| / max|old| = " << worst);
 }
 
 TEST_CASE("coulomb_4c_gradient: screening, thread counts, argument checks (water dimer def2-SVP)") {

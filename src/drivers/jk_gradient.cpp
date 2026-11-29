@@ -9,6 +9,9 @@
 //     Wavg = sum_t cj/2 (A_ab B_cd + A_cd B_ab) + ck/4 (A_ac B_bd + A_bc B_ad + A_ad B_bc + A_bd B_ac)
 // (A, B: symmetrised Da[t], Db[t]; Wavg is the average of the weight over the 8 images). Derivatives: A and
 // B from one (dAB ab|cd) kernel call, C from (ab|dC cd), D = -(A + B + C) on the contracted gradient pieces.
+// Only atom sums enter the gradient: a ket pair on one atom needs no (ab|dC cd) call (C + D = -(A + B)), a bra
+// pair on one atom with a two-atom ket takes one (ab|dC dD cd) call instead of both, and a quartet on a single
+// atom contributes nothing (skipped). drv::coulomb_4c_gradient_v0 keeps the previous two-call path.
 // Every chunk sums into its own [natom][3] slot; slots are added in chunk order: bit-identical for every
 // thread count.
 #include <algorithm>
@@ -28,6 +31,12 @@
 #include "integrals/kernels.hpp"
 
 namespace bite {
+namespace drv {
+/// The previous implementation (two kernel calls and a dense weight block per quartet), kept for the same-binary
+/// old/new comparison of bench/deriv_cases_jkgrad.hpp and tests/properties/test_jk_gradient.cpp.
+void coulomb_4c_gradient_v0(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                            const double* ck, int natom, double* out, const ExecOptions& opt);
+}  // namespace drv
 namespace {
 
 using namespace drv::ctr;
@@ -76,10 +85,8 @@ void check_atoms(const Shells& S, int natom) {
   }
 }
 
-}  // namespace
-
-void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
-                         const double* ck, int natom, double* out, const ExecOptions& opt) {
+void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                   const double* ck, int natom, double* out, const ExecOptions& opt, bool v0) {
   const Shells O(orb);
   check_atoms(O, natom);
   const size_t n = O.nbf, n2 = n * n, g3 = 3 * static_cast<size_t>(natom);
@@ -142,8 +149,9 @@ void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, 
   const size_t np = all.size();
   std::vector<kernel::DerivPair> dp(np);
   std::vector<drv::PooledArena> arena(std::min<size_t>(np, 64));
-  // shortcut: da, db and dab are built for every pair although the bra role needs only dab and the ket role
-  // only da (about 1.5x the pair-data memory of the minimum); split the table if memory matters.
+  // shortcut: da, db and dab are built for every pair although db is never used (bra role: dab; ket role: da,
+  // or dab when the bra pair is on one atom), about 1.3x the pair-data memory of the minimum (set-up is ~1 % of
+  // the time); drop db (a kernel-side "dab without db" need bit) if memory matters.
   parallel_tasks(arena.size(), nt, [&](size_t c, ThreadState&) {
     for (size_t p = c; p < np; p += arena.size())
       dp[p] = kernel::make_deriv_pair(O.v[all[p].i], O.v[all[p].j], O.ang, kernel::kPairNeedA | kernel::kPairNeedB,
@@ -234,6 +242,10 @@ void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, 
       const size_t di = O.dim[I], dj = O.dim[Jn], dk = O.dim[Kn], dl = O.dim[Ln];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, ok = O.v[Kn].offset, ol = O.v[Ln].offset;
       const size_t nab = di * dj, skl = dk * dl, nel = nab * skl;
+      const double deg = (I != Jn ? 2.0 : 1.0) * (Kn != Ln ? 2.0 : 1.0) * (p != r ? 2.0 : 1.0);
+      const size_t at[4] = {static_cast<size_t>(O.v[I].atom), static_cast<size_t>(O.v[Jn].atom),
+                            static_cast<size_t>(O.v[Kn].atom), static_cast<size_t>(O.v[Ln].atom)};
+      if (!v0 && at[0] == at[1] && at[0] == at[2] && at[0] == at[3]) return;  // one atom: the pieces sum to zero
       // image-averaged weights W[ab][cd]
       st.w.assign(nel, 0.0);
       double* W = st.w.data();
@@ -265,42 +277,73 @@ void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, 
           }
         }
       }
-      // (dA dB ab|cd): [6][nab][skl]; (ab|dC cd): [nab][3][skl]
+      // Kernel calls by atom coincidence (new path; v0: always (dA dB ab|cd) and (ab|dC cd), D derived).
+      // Only atom sums enter the gradient and the four centre pieces sum to zero, so
+      //   ket on one atom (at C = at D): C + D = -(A + B), the (ab|dC cd) call is not needed;
+      //   bra on one atom, ket on two:   A + B = -(C + D), one (ab|dC dD cd) call replaces both calls.
+      // (All four on one atom: skipped before the weights are formed.)
+      const bool bra1 = !v0 && at[0] == at[1], ket1 = !v0 && at[2] == at[3];
       Workspace::Scope sc(st.ws);
-      double* vab = st.ws.alloc(6 * nel);
-      double* vc = st.ws.alloc(3 * nel);
-      kernel::coulomb_4c(ab.dab, cd.base, opt.omega, st.ws, vab);
-      kernel::coulomb_4c(ab.base, cd.da, opt.omega, st.ws, vc);
-      double gx[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};  // centres A, B, C
-      for (size_t cen = 0; cen < 2; ++cen)
-        for (size_t x = 0; x < 3; ++x) {
-          const double* v = vab + (cen * 3 + x) * nel;
-          double s = 0.0;
-          for (size_t e = 0; e < nel; ++e) s += W[e] * v[e];
-          gx[cen][x] = s;
+      double G[4][3] = {};  // deg-weighted pieces of the computed centres
+      bool have[4] = {false, false, false, false};
+      int derived = 3;  // the centre obtained by translational invariance
+      // v: [ncen][3][nab][skl] (bra derivative view) -> G[c0 + cen]
+      auto contract_bra = [&](const double* v, size_t ncen, size_t c0) {
+        for (size_t cen = 0; cen < ncen; ++cen)
+          for (size_t x = 0; x < 3; ++x) {
+            const double* vx = v + (cen * 3 + x) * nel;
+            double sum = 0.0;
+            for (size_t e = 0; e < nel; ++e) sum += W[e] * vx[e];
+            G[c0 + cen][x] = deg * sum;
+          }
+        for (size_t cen = 0; cen < ncen; ++cen) have[c0 + cen] = true;
+      };
+      // v: [nab][ncen][3][skl] (ket derivative view) -> G[c0 + cen]
+      auto contract_ket = [&](const double* v, size_t ncen, size_t c0) {
+        for (size_t cen = 0; cen < ncen; ++cen)
+          for (size_t x = 0; x < 3; ++x) {
+            double sum = 0.0;
+            for (size_t row = 0; row < nab; ++row) {
+              const double* vx = v + ((row * ncen + cen) * 3 + x) * skl;
+              const double* w = W + row * skl;
+              for (size_t e = 0; e < skl; ++e) sum += w[e] * vx[e];
+            }
+            G[c0 + cen][x] = deg * sum;
+          }
+        for (size_t cen = 0; cen < ncen; ++cen) have[c0 + cen] = true;
+      };
+      if (bra1 && !ket1) {
+        double* vcd = st.ws.alloc(6 * nel);
+        kernel::coulomb_4c(ab.base, cd.dab, opt.omega, st.ws, vcd);
+        contract_ket(vcd, 2, 2);
+        derived = 0;
+      } else {
+        double* vab = st.ws.alloc(6 * nel);
+        kernel::coulomb_4c(ab.dab, cd.base, opt.omega, st.ws, vab);
+        if (ket1) {
+          contract_bra(vab, 2, 0);
+          derived = 2;
+        } else {
+          double* vc = st.ws.alloc(3 * nel);
+          kernel::coulomb_4c(ab.base, cd.da, opt.omega, st.ws, vc);
+          contract_bra(vab, 2, 0);
+          contract_ket(vc, 1, 2);
         }
-      for (size_t x = 0; x < 3; ++x) {
-        double s = 0.0;
-        for (size_t row = 0; row < nab; ++row) {
-          const double* v = vc + (row * 3 + x) * skl;
-          const double* w = W + row * skl;
-          for (size_t e = 0; e < skl; ++e) s += w[e] * v[e];
-        }
-        gx[2][x] = s;
       }
-      const double deg = (I != Jn ? 2.0 : 1.0) * (Kn != Ln ? 2.0 : 1.0) * (p != r ? 2.0 : 1.0);
-      const size_t at[4] = {static_cast<size_t>(O.v[I].atom), static_cast<size_t>(O.v[Jn].atom),
-                            static_cast<size_t>(O.v[Kn].atom), static_cast<size_t>(O.v[Ln].atom)};
       for (size_t x = 0; x < 3; ++x) {
-        const double gA = deg * gx[0][x], gB = deg * gx[1][x], gC = deg * gx[2][x];
-        g[3 * at[0] + x] += gA;
-        g[3 * at[1] + x] += gB;
-        g[3 * at[2] + x] += gC;
-        g[3 * at[3] + x] -= gA + gB + gC;  // translational invariance: D = -(A + B + C)
+        double sum = 0.0;
+        for (size_t c = 0; c < 4; ++c)
+          if (have[c]) {
+            g[3 * at[c] + x] += G[c][x];
+            sum += G[c][x];
+          }
+        g[3 * at[derived] + x] -= sum;  // translational invariance
       }
     };
     // shortcut: the derivative block is formed and contracted with the dense weights W afterwards; contracting
-    // the density into the Hermite expansion first (as coulomb_3c_gradient does) would avoid it for J.
+    // the density into the Hermite expansion first (as coulomb_3c_gradient does) would avoid it for J. Measured
+    // 2026-11-29 (1 thread): weights + contraction ~8 % of the quartet time, the two kernel calls ~90 %; the
+    // larger gain is a kernel that serves (dA dB ab|cd) and (ab|dC cd) from one R evaluation.
     const std::uint64_t L0 = bounds[ch], L1 = bounds[ch + 1];
     const std::uint64_t p0 = row_of(L0), q0 = L0 - tri(p0);
     const std::uint64_t pl = row_of(L1 - 1), ql = L1 - 1 - tri(pl);
@@ -313,6 +356,19 @@ void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, 
   });
   for (size_t c = 0; c < nch; ++c)
     for (size_t e = 0; e < g3; ++e) out[e] += part[c * g3 + e];
+}
+}  // namespace
+
+namespace drv {
+void coulomb_4c_gradient_v0(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                            const double* ck, int natom, double* out, const ExecOptions& opt) {
+  gradient_impl(orb, nterm, Da, Db, cj, ck, natom, out, opt, true);
+}
+}  // namespace drv
+
+void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                         const double* ck, int natom, double* out, const ExecOptions& opt) {
+  gradient_impl(orb, nterm, Da, Db, cj, ck, natom, out, opt, false);
 }
 
 std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double> Da, std::span<const double> Db,
