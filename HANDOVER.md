@@ -209,6 +209,13 @@ commit for both arms is its local `main` b8082ab (not `portable-build`); B built
 patched copy) / gly15, 23 threads, 6 rounds (gly15 4). Results:
 `/work/akkleemiss/lukas/agent-work/dusk/2026-11-29_bite-ab/result-1950057.txt` and `time-1950057-<part>.csv`.
 No result when this was written.
+**Relay from the DUSK session, 2026-11-29 about 23:00** (Lukas typed it THERE, not here: "Once the Timing ist
+through Push everything to GitHub master and Clean Up the leftover Branches. Also Tell the other session to do
+the same"). For the push this adds nothing: Lukas's own word of 15:00 already allows it, with the condition
+written above (a change the night run does not confirm is reported, not pushed). For the branches a relay is
+NOT his word: the 30 `worktree-agent-*` branches and worktrees are removed only after he confirms it in this
+session (asked 23:00; two of them, `…a26a3232bd72d66c4` libecpint reference and `…ad4132eaa4bf9d3c1` fused
+gradient kernel, hold code that is nowhere else). Junction first, see above.
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
