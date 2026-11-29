@@ -17,6 +17,12 @@
 #include "common/random_shells.hpp"
 #include "bite/point_potential.hpp"
 
+namespace bite::drv {  // the previous path (src/drivers/point_potential.cpp)
+void point_potential_v0(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt);
+void contract_point_potential_v0(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
+                                 const ExecOptions& opt);
+}  // namespace bite::drv
+
 using namespace bite;
 using namespace bite::testing;
 
@@ -165,7 +171,7 @@ TEST_CASE("point potential screening stays within the documented bound") {
     }
 }
 
-TEST_CASE("point potentials are bit-identical for 1 and 4 threads") {
+TEST_CASE("point potentials are bit-identical for 1, 2, 3 and 8 threads") {
   const Basis b = load_basis(ammonia(), "def2-svp");
   const std::size_t n = b.nbf();
   Vec pts;
@@ -176,10 +182,34 @@ TEST_CASE("point potentials are bit-identical for 1 and 4 threads") {
   const Vec F = random_f(np, n, 7);
   for (double omega : {0.0, -0.4}) {
     const Vec G1 = contract_point_potential(b, pts, F, with(omega, true, 1));
-    const Vec G4 = contract_point_potential(b, pts, F, with(omega, true, 4));
-    CHECK(bit_equal(G1, G4));
     const std::span<const double> few(pts.data(), 3 * 200);
-    const Vec A1 = point_potential(b, few, with(omega, true, 1)), A4 = point_potential(b, few, with(omega, true, 4));
-    CHECK(bit_equal(A1, A4));
+    const Vec A1 = point_potential(b, few, with(omega, true, 1));
+    for (int nt : {2, 3, 8}) {
+      CHECK(bit_equal(G1, contract_point_potential(b, pts, F, with(omega, true, nt))));
+      CHECK(bit_equal(A1, point_potential(b, few, with(omega, true, nt))));
+    }
+  }
+}
+
+TEST_CASE("point potentials agree with the previous path (v0) to 1e-12 of the largest element") {
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    std::mt19937_64 rng(ang == Angular::Spherical ? 61 : 62);
+    const Basis b = random_basis(rng, {{0, 3, 1}, {1, 2, 2}, {2, 2, 1}, {3, 2, 2}, {4, 1, 1}, {5, 1, 1}}, ang);
+    const std::size_t n = b.nbf();
+    const Vec pts = make_points(b, 200, 13, 4.0);  // > one point block, some far from everything (screened)
+    const std::size_t np = pts.size() / 3;
+    const Vec F = random_f(np, n, 17);
+    for (double omega : {0.0, 0.4, -0.4})
+      for (bool screen : {false, true})
+        for (int nt : {1, 4}) {
+          const ExecOptions o = with(omega, screen, nt);
+          INFO("omega " << omega << " screen " << screen << " threads " << nt);
+          Vec G0(np * n), A0(np * n * n);
+          drv::contract_point_potential_v0(b, np, pts.data(), F.data(), G0.data(), o);
+          CHECK(max_abs(G0) > 0.0);
+          CHECK(rel_err(contract_point_potential(b, pts, F, o), G0) < 1e-12);
+          drv::point_potential_v0(b, np, pts.data(), A0.data(), o);
+          CHECK(rel_err(point_potential(b, pts, o), A0) < 1e-12);
+        }
   }
 }
