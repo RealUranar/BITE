@@ -203,7 +203,12 @@ B = the same DUSK against `~/source/bite-linux/src` (38a2474 = library code of H
 `ao_shell_radii(…, 1)`. DUSK calls only `b_tensor_pairs`, `StoredJK`, `build_jk`, `ao_values`, `ao_shell_radii`,
 `ecp`; `pnucp`, `point_potential` and `coulomb_4c_gradient` show only in the night run, which is BITE's half of
 the test. DUSK owns its builds, the job and its tables; BITE profiles wherever B is slower than A. Its answer
-and the result arrive as messages; nothing was received when this was written.
+and the result arrive as messages. DUSK's answer 22:50: Slurm job 1950057 (one exclusive node, pending), DUSK
+commit for both arms is its local `main` b8082ab (not `portable-build`); B built in
+`~/source/dusk-linux/bite-build-38a2474` -> `bite-install-38a2474`; parts ri / direct / stored / radii (arm C,
+patched copy) / gly15, 23 threads, 6 rounds (gly15 4). Results:
+`/work/akkleemiss/lukas/agent-work/dusk/2026-11-29_bite-ab/result-1950057.txt` and `time-1950057-<part>.csv`.
+No result when this was written.
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
