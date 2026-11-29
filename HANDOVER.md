@@ -184,6 +184,15 @@ the Timing confirmed all changes"):
    product on decane pairs at 8 threads), do not push: report it and ask Lukas what to do with that change.
    An ordinary push only, never `--force`.
 
+**Cross-validation tests, 2026-11-29 15:20-16:00 (Lukas's request, tests only):** five new files
+`tests/ref/test_ref_{jk,gradients,fitting,point_potential,ao_values}.cpp`, no disagreement with libcint,
+Windows now 77/78/77 (`docs/STATUS.md`, `docs/verification.md`). The library is unchanged, so the night
+binaries still describe the code. They have NOT run on Linux: the final Linux run before the push covers them
+(expect 77/77). Agent worktrees of this step (remove only with Lukas's word, junction first):
+`ab765aa3f956d3d71`, `a478493309d70c5ea`, `a50ba90e8c0f45ab8`, `a5c53a25586aff3cc`, `a9f1e554ce0d4a33a`.
+Open: `ecp` has no second integral package (PySCF is installed neither here nor on the cluster; installing it
+is Lukas's decision).
+
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
 B1 B tensor `a24b702194bc18d32` (opus), B2 fused `pnucp` kernel `ae53f44bf542d858e` (opus), B3

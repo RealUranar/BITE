@@ -131,7 +131,7 @@ actually run; "untested" means no machine was available, not that it is known to
 | Linux x86-64, g++ 11.4, `-O2`, portable (SSE2, width 2), `-march=native` (AVX2, width 4), widths 1 and 2, `-fopenmp`; no BLAS | built by a direct `g++` command line (WSL Ubuntu 22.04); unit, properties, golden run |
 | Linux x86-64, g++ 11.4, `-fsanitize=address,undefined` | unit, properties, golden run, no reports |
 | Linux, `linux-gcc-release` / `linux-clang-release` presets (CMake >= 3.25, Ninja) | untested (WSL only has CMake 3.22 and no clang) |
-| Linux, libcint reference tests | untested (not built outside Windows) |
+| Linux x86-64 (Xeon cluster node), clang 22 + MKL + Intel OpenMP, and GCC 11.5 (`linux-gcc-release`), libcint reference tests ON | built, full suite (since 2026-11-28; `docs/STATUS.md`) |
 | macOS (AppleClang, `macos-clang-release`, Accelerate / optional libomp) | untested |
 | ARM64 (Windows `aarch64-pc-windows-msvc`, also the NEON width-2 path) | every library source compiles with `clang-cl --target=aarch64-pc-windows-msvc -fsyntax-only`; nothing linked or run |
 | `BITE_BLAS=OPENBLAS`, `BITE_BLAS=ACCELERATE` | untested; the library is linked, but the linear algebra (`src/drivers/linalg.cpp`) calls only MKL or the built-in routines |

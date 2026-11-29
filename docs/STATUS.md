@@ -337,6 +337,20 @@ Afternoon: `DensityFitter::half_transform_pairs` is REMOVED on Lukas's word (int
 own `dgemm` (cluster node, sucrose, 23 threads: 105.2 s against 16.6 s per run) and does not use it. The
 batched code now serves the Q-range `b_tensor_pairs` only.
 
+Afternoon, cross-validation (Lukas: "add more Cross validation tests to libcint (or other integrators). Make
+Sure all important functions are coverd by tests"): a survey of every public function showed that the contracted
+drivers were checked only against BITE itself. Five new files in `tests/ref` (five agents, tests only, no
+library change) compare them with libcint integrals contracted in plain loops inside the test:
+`ref.test_ref_jk` (`build_jk`, `StoredJK`), `ref.test_ref_gradients` (all six gradient drivers),
+`ref.test_ref_fitting` (fit, RI Coulomb matrix, inverse root, B tensor), `ref.test_ref_point_potential`
+(`point_potential`, `contract_point_potential`, `multipole` order 3 and 4), `ref.test_ref_ao_values`
+(`ao_values`, `ao_shell_radii`). NO DISAGREEMENT in any of them; deviations 1e-14 to 4e-12, for the fit
+coefficients 1.3e-9 at a metric condition of 5.5e7. The table per function is in `docs/verification.md`,
+"Independent references per public function". Verified by the coordinator: default 77/77, shared 78/78,
+OpenMP-off/BLAS-none 77/77, 0 warning lines, 0 excerpt problems; the five tests take 0.3 to 12 s each.
+Still without a second integral package: `ecp` / `ecp_gradient` (quadrature oracle only), `multipole_deriv`
+order 3-4, `overlap_3c_deriv_aux`. Not run on Linux yet.
+
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
 on Linux. R4 (F3 under memory pressure) is not started.

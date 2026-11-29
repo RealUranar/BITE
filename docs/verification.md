@@ -134,6 +134,34 @@ Reviewed without code change (covered by unit.test_stress_regressions): first us
 from 32 threads, exceptions in the OpenMP task loops (rethrown), concurrent const DensityFitter use, NaN inputs
 (no hang), C ABI / C++ argument validation, (10,10\|10,10) at the Boys limit.
 
+## Independent references per public function (2026-11-29)
+
+What each public function is compared with that does not come from BITE itself. "libcint, contracted in the
+test" means: the integrals come from libcint and every contraction, solve or transformation of the reference
+is a plain loop in the test file. Largest deviation as seen on Windows (clang, MKL), relative to the largest
+element unless said otherwise.
+
+| Functions | Independent reference | Test | Largest deviation |
+|---|---|---|---|
+| `overlap`, `kinetic`, `nuclear`, `multipole` 0-2, `coulomb_2c`/`3c`/`4c` (1/r, erf, erfc), `overlap_3c`, packed and pair-list forms | libcint | `ref.test_drivers`, `ref.test_drivers_screened`, `ref.test_coulomb_*`, `ref.test_overlap_3c*`, `ref.test_one_electron*` | see those files |
+| `multipole` order 3 and 4 (driver) | libcint `int1e_rrr`, `int1e_rrrr` | `ref.test_ref_point_potential` | 1.3e-13 |
+| derivative tensors (`*_deriv_orb`, `coulomb_3c_deriv_aux`, `nuclear_charge_deriv`, `multipole_deriv` 1-2), `DerivEngine` | libcint ip integrals | `ref.test_deriv_drivers`, `ref.test_deriv_blocks`, `ref.test_deriv_fast_*` | see those files |
+| `overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c_gradient`, `coulomb_3c_gradient`, `coulomb_4c_gradient` (J, K, omega 0 / erf / erfc) | libcint ip integrals, contracted in the test | `ref.test_ref_gradients` | 1e: 1.3e-12, 2c: 4.0e-12, 3c: 9.3e-13, 4c: 4.9e-13 |
+| `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
+| `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
+| `inverse_root`, `apply_inverse_root`, `b_tensor_packed`, `b_tensor_pairs` (also a Q range) | the same; compared are X X^T with V^-1 and B B^T with (ab\|P) V^-1 (Q\|cd), since B is unique only up to a rotation | `ref.test_ref_fitting` | X X^T 2.4e-10; B B^T 3.2e-11 |
+| `point_potential`, `contract_point_potential` (omega 0, erf, erfc; points on, 1e-6 bohr off and 50 bohr from nuclei) | libcint `int1e_rinv` with the origin on each point; erf through `PTR_RINV_ZETA` = omega^2 | `ref.test_ref_point_potential` | 1.5e-13 |
+| `pnucp` | libcint `int1e_pnucp` | `ref.test_pnucp` | see that file |
+| `ao_values` (derivative order 0-2, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`) | `ref.test_ref_ao_values` | 1.9e-14 of the column maximum |
+| `ecp`, `ecp_gradient` | brute-force quadrature written for the test; gradient by finite differences. No second integral package: libcint has no ECP integrals, and a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches an exact local identity and the quadrature to 2e-13 (`docs/STATUS.md`) | `properties.test_ecp` | see that file |
+| `multipole_deriv` order 3-4, `overlap_3c_deriv_aux` | no direct libcint integral: finite differences, and translational invariance from the libcint-checked orbital derivatives | `ref.test_deriv_fast_misc`, `ref.test_deriv_blocks` | - |
+| basis and ECP file readers, C ABI | not integrals: unit tests; the C ABI is bit-identical to the C++ calls | `unit.test_basis_io`, `unit.test_ecp_io`, `unit.test_capi` | - |
+
+Not covered by an independent reference inside `ref.test_ref_fitting`: `conserve_charge` and the `charges`
+argument of `solve`, the eigen path with dropped eigenvectors, a range-separated metric, Cartesian orbital
+bases. `ao_shell_radii` is tight, not generous: the largest reference value outside a reported radius was
+0.999998 of the threshold for values, 0.997 for first and 0.90-0.97 for second derivatives.
+
 ## Known limitations
 - **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)
   delta(r), the seeds G_n are nearly independent of n, and the McMurchie-Davidson contraction cancels by up to
