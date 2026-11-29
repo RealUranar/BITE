@@ -268,7 +268,7 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
 - NOT timed: the full `scf` suite on the final tree, ECP screening on a large molecule, the B tensor on sucrose.
   NOT run: the Linux builds after the clean-up (last Linux run: dde336b).
 
-## Phase A of 2026-11-29 (fifth coordinating session; local, not pushed: `main` = `origin/main` + 3 commits)
+## Phase A of 2026-11-29 (fifth coordinating session; local commits on top of `origin/main` = 808ff6a, not pushed)
 
 - **A1, Linux run of the pushed tree 808ff6a** (AKL007, full `git archive` into a fresh `src/`, both trees
   rebuilt from it, 0 warning lines; Slurm job 1947503 on AKL008, Xeon Platinum 8160, 16 threads, one run):
