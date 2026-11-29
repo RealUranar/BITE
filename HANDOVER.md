@@ -208,7 +208,9 @@ commit for both arms is its local `main` b8082ab (not `portable-build`); B built
 `~/source/dusk-linux/bite-build-38a2474` -> `bite-install-38a2474`; parts ri / direct / stored / radii (arm C,
 patched copy) / gly15, 23 threads, 6 rounds (gly15 4). Results:
 `/work/akkleemiss/lukas/agent-work/dusk/2026-11-29_bite-ab/result-1950057.txt` and `time-1950057-<part>.csv`.
-No result when this was written.
+RESULT 2026-11-30 00:10 (checked against the raw file): no BITE section slower, SCF 2.3 to 15.8 % faster
+with today's BITE, energies to 1.7e-10 Eh; `docs/benchmarks.md` last section, STATUS, backlog row 15 (DUSK's
+`dgemm` after `b_tensor_pairs` 2.06 -> 2.31 s, not explained). DUSK is pushed (its `main` 04c02e4).
 **Relay from the DUSK session, 2026-11-29 about 23:00** (Lukas typed it THERE, not here: "Once the Timing ist
 through Push everything to GitHub master and Clean Up the leftover Branches. Also Tell the other session to do
 the same"). For the push this adds nothing: Lukas's own word of 15:00 already allows it, with the condition

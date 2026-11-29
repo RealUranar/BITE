@@ -364,6 +364,16 @@ Verified by the coordinator: default 78/78, shared 79/79, OpenMP-off/BLAS-none 7
 0 excerpt problems. Linux run of 38a2474 (AKL007 build, 0 warning lines; Slurm job 1949482 on AKL006, one run): clang 22 + MKL 78/78, GCC 11.5 78/78 (two system-tool tests on the login node, as always).
 Still without a second integral package: `multipole_deriv` order 3-4 and `overlap_3c_deriv_aux`.
 
+Night, end-to-end timing through DUSK (Lukas: "You and the scf Session please do a new Performance Test
+using all the new Features from today"): the DUSK session ran its SCF against BITE 808ff6a and against 38a2474
+on one exclusive cluster node (job 1950057, 23 threads, def2-SVP, interleaved, n = 6, gly15 n = 4). With
+today's BITE the SCF is 2.3 to 3.8 % faster for sucrose in core, 12.0 +- 0.6 % in the direct RI-K path, 4.7 +-
+0.4 % with stored integrals, 3.9 +- 0.6 % (HF) and 15.8 +- 0.4 % (PBE) for gly15; alanine PBE no difference.
+Energies agree to 1.7e-10 Eh, iteration counts are equal, no BITE section is slower. The B tensor carries most
+of it (gly15 11.35 -> 7.56 s). Open: DUSK's own `dgemm` after `b_tensor_pairs` rose from 2.06 to 2.31 s
+(backlog row 15). `ao_shell_radii(…, 1)` makes DUSK 2.0 to 4.8 % slower and is not used there. Table:
+`docs/benchmarks.md`, last section. The library-level half is the night run on the Windows machine.
+
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
 on Linux. R4 (F3 under memory pressure) is not started.

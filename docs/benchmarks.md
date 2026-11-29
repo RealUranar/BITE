@@ -365,3 +365,50 @@ check in `Engine` included; 07:36–08:08, 9 rounds = 18 pairs, load 4–5 %, ra
 difference, 5 are faster (largest: (ab\|P) benzene def2-SVP 0.976 [0.974, 0.979]), 8 slower (largest: dipole and
 second moment 1.023 [1.021, 1.025]). The micro cases, which go through `Engine` block by block, are within 0.4 %.
 The `scf` suite was not repeated on this tree (quick run only: 105 cases, 0 failed).
+
+## Cluster node, end to end through DUSK, 2026-11-29 (BITE 808ff6a against 38a2474)
+
+Run by the DUSK session at Lukas's request; this is its table, checked here against its raw result file. One
+exclusive node (AKL043, Xeon, 2 x 24 cores), Slurm job 1950057, 39 minutes, one sitting. A = DUSK b8082ab
+linked against BITE 808ff6a, B = the same DUSK against BITE 38a2474 (the speed wave of 2026-11-29); both BITE
+builds clang 22 + static MKL + Intel OpenMP with identical cache settings. def2-SVP, def2-universal-jkfit,
+23 threads on one socket (`OMP_PLACES=cores`, `OMP_PROC_BIND=close`), one SCF per process, A and B alternating
+within each round. SCF wall time, mean with the half-width of the 95 % t-interval over n runs. DUSK's tests pass
+14/14 against both. Raw data: DUSK repository, `bench/results/2026-11-29_cluster_bite_ab/` and
+`docs/performance-cluster.md` section 5; on the cluster
+`/work/akkleemiss/lukas/agent-work/dusk/2026-11-29_bite-ab/result-1950057.txt`.
+
+| Case (mode) | n | A | B | B - A in % of A | Iterations A / B | max abs(E_B - E_A) in Eh |
+|---|---|---|---|---|---|---|
+| alanine HF (RI-JK in core) | 6 | 0.22 +- 0.00 s | 0.21 +- 0.00 s | -3.3 +- 1.8 | 11 / 11 | 9.7e-13 |
+| alanine PBE (RI-JK in core) | 6 | 0.53 +- 0.00 s | 0.53 +- 0.00 s | no difference (-0.3 +- 1.2) | 16 / 16 | 3.6e-12 |
+| alanine B3LYP (RI-JK in core) | 6 | 0.64 +- 0.00 s | 0.63 +- 0.00 s | -1.5 +- 0.9 | 14 / 14 | 2.5e-12 |
+| sucrose HF (RI-JK in core) | 6 | 5.99 +- 0.02 s | 5.85 +- 0.03 s | -2.3 +- 0.5 | 10 / 10 | 1.1e-10 |
+| sucrose PBE (RI-JK in core) | 6 | 7.42 +- 0.02 s | 7.14 +- 0.02 s | -3.8 +- 0.3 | 12 / 12 | 2.3e-11 |
+| sucrose B3LYP (RI-JK in core) | 6 | 11.69 +- 0.04 s | 11.33 +- 0.03 s | -3.1 +- 0.1 | 11 / 11 | 8.2e-11 |
+| sucrose HF (direct RI-K, `memory_mb` 1000) | 6 | 25.93 +- 0.13 s | 22.82 +- 0.07 s | -12.0 +- 0.6 | 10 / 10 | 5.5e-11 |
+| sucrose HF (stored integrals) | 6 | 11.35 +- 0.05 s | 10.82 +- 0.00 s | -4.7 +- 0.4 | 10 / 10 | 0 |
+| gly15 HF (RI-JK in core) | 4 | 97.48 +- 0.46 s | 93.70 +- 0.25 s | -3.9 +- 0.6 | 12 / 12 | 1.7e-10 |
+| gly15 PBE (RI-JK in core) | 4 | 23.91 +- 0.08 s | 20.14 +- 0.03 s | -15.8 +- 0.4 | 14 / 14 | 1.1e-10 |
+
+Where the time went, from DUSK's timing sections (means in s, no interval computed for the sections):
+
+| BITE call | Section and case | A | B | B / A |
+|---|---|---|---|---|
+| `b_tensor_pairs` | `t_ri_btensor`, gly15 | 11.35 | 7.56 | 0.67 |
+| `b_tensor_pairs` | `t_ri_btensor`, sucrose | 1.07 | 0.92 | 0.86 |
+| `b_tensor_pairs` per batch | `t_ri_btensor_direct`, sucrose | 15.19 | 11.77 | 0.77 |
+| `StoredJK::contract` | `t_jk_build`, sucrose HF | 6.84 | 6.27 | 0.92 |
+| `ao_values` (inside the XC blocks) | `t_xc_blocks`, sucrose PBE / B3LYP | 4.99 / 4.73 | 4.85 / 4.55 | 0.97 / 0.96 |
+
+- No BITE section is slower in B. The whole gain of gly15 is the B tensor (3.8 s of 3.8 s).
+- The run does not separate the two B-tensor changes (zero-row skip, tiled product); that is the night run on
+  the Windows machine. `pnucp`, `point_potential` and `coulomb_4c_gradient` are not called by DUSK.
+- NOT EXPLAINED: DUSK's own `dgemm` after `b_tensor_pairs` in the direct RI-K path takes 2.06 s in A and 2.31 s
+  in B (same DUSK code). BITE restores the MKL thread count after its calls (`src/drivers/linalg.cpp`); nothing
+  else was looked at. Net the path is 3.1 s faster.
+- `ao_shell_radii(basis, 1e-12, 1)` instead of `deriv = 0` (third arm, patched DUSK, n = 6): SCF 2.0 to 4.8 %
+  SLOWER (sucrose PBE 7.14 -> 7.48 s), energy moves by 4.4e-11 Eh or less. The larger radii are a bound for the
+  gradients, not a speed-up; DUSK keeps its call. A looser threshold with `deriv = 1` was not tried. One DUSK
+  test of that arm failed on a file missing from the patched copy (`test_interface.cpp:171`), not on a number.
+- One node, one sitting; other molecules, basis sets and thread counts were not run.
