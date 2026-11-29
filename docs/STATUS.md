@@ -285,6 +285,28 @@ a `shortcut:` comment). Items 1–3 were written without a speed pass and have n
   `scf` case belongs in the next night run. Weak point of the test: after `ecp` the count is above 0 also
   without the ECP scratch (the driver keeps a block buffer), so only the `ao_values` half proves the counting.
 
+## Speed wave of 2026-11-29 (phase B and reserve items R1, R2, R5; all local, nothing pushed)
+
+Five agents in worktrees from 10:25, all merged by 11:15, one commit each. Verified by the coordinator on the
+merged tree: default 72/72, shared 73/73, OpenMP-off/BLAS-none 72/72, 0 warning lines, 0 excerpt problems;
+`bite_bench` quick: `scf` 133 cases, `deriv` gradient cases 8, 0 failed (every old/new pair inside its tolerance).
+No interface change in any of them. EVERY TIMING BELOW IS INDICATIVE (five agents built at once); the quiet
+A/B is the night run of 2026-11-29, and every old path (`drv::<name>_v0`) stays until then. Per entry, with
+profiles and what is left: `docs/optimization-backlog.md`, "Open" table (rows 4, 7, 8, 9, 10, 13).
+
+| Item | Commit | Change | Indicative new / old |
+|---|---|---|---|
+| B1 B tensor | 232a8e4 | `apply_inverse_root` skips rows that are all zeros (screened pairs; 51 % of the packed rows on eicosane, none in a significant-pairs list) | packed eicosane about 0.45–0.55, packed decane 0.80–0.81; benzene and the pairs form no difference |
+| B2 `pnucp` | caba185 | fused kernel `src/integrals/pnucp_kernel.*`: one E and one Hermite R table per primitive pair | 0.54–0.73 (1 thread), 0.50–0.56 (8 threads); 2.1–2.5 times `nuclear` (was 3.6–5.2) |
+| B3 `point_potential` | c99a4cf | one `gemm` per (pair, block of points), contraction with F along the points; first benchmark cases (`bench/scf_cases_pointpot.hpp`) | `contract_point_potential` 0.41–0.61; dense form 0.52–0.70 |
+| R1 `coulomb_4c_gradient` | adc4c05 | kernel calls chosen by atom coincidence; first libcint comparison (`bench/deriv_cases_jkgrad.hpp`, `deriv` suite) | water cc-pVTZ 0.53–0.72; benzene def2-SVP no difference. Old code / libcint 0.27–0.45 (N = 1) |
+| R2 `StoredJK::contract` | 2ee94b9 | quartet screening from tables (bit-identical). A blocked K kernel was 1.1–2.3 times SLOWER and was removed | benzene K 0.76–0.85, water K 0.85–0.89 |
+| R5 backlog | c83992c | "Open" table: one current row per entry | - |
+
+NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
+refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
+on Linux. R4 (F3 under memory pressure) is not started.
+
 ## Linux and macOS, as reported by the DUSK session (2026-11-28; nothing of this was run in this repository)
 
 - DUSK builds on Linux against BITE eb8e903 unchanged (github.com/RealUranar/DUSK pull request 2, branch

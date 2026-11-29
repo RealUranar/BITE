@@ -113,6 +113,13 @@ never delete the worktree directory recursively through it. The paragraphs after
 trees (job 1947503). A2: committed as 22aff74, verified 71/72/71 on Windows, not run on Linux, not timed.
 Details: `docs/STATUS.md`, section "Phase A of 2026-11-29". `main` is `origin/main` (808ff6a) plus local
 commits; nothing pushed. Meter at the start of the session: weekly all models 19 %, Fable 34 %.
+**Update 11:20: phase B and R1, R2 are merged** (caba185, 232a8e4, c99a4cf, adc4c05, 2ee94b9; verified
+72/73/72; `docs/STATUS.md`, section "Speed wave of 2026-11-29"). Meter 11:18: all models 22 %, Fable 37 %.
+`build\t-bench` holds `bite_bench` of the merged tree (quick run: 0 failed); `build\t-bench-808ff6a` is the
+binary of the pushed tree (keep it: base of tonight's A/B for `ao_values` and the whole library).
+Every `drv::*_v0` path of the wave is still in the tree on purpose. The paragraph below describes the wave
+as it was started.
+
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
 B1 B tensor `a24b702194bc18d32` (opus), B2 fused `pnucp` kernel `ae53f44bf542d858e` (opus), B3
