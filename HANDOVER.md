@@ -119,6 +119,19 @@ commits; nothing pushed. Meter at the start of the session: weekly all models 19
 binary of the pushed tree (keep it: base of tonight's A/B for `ao_values` and the whole library).
 Every `drv::*_v0` path of the wave is still in the tree on purpose. The paragraph below describes the wave
 as it was started.
+**Second wave started 11:25 from 289545a** (same rules, worktrees `.claude\worktrees\agent-<id>`): R3 ECP
+projections `ae05fa66ded4e1596` (opus; `src/integrals/ecp_kernel.*`, `src/drivers/ecp.cpp`,
+`bench/scf_cases_ecp.hpp`), R6 `ao_values` cart->sph and `ao_shell_radii(…, deriv)` `acb5b5e5d15711390`
+(sonnet; `src/core/ao_grid.cpp`, `include/bite/grid.hpp`, `bench/scf_cases_ao.hpp`; the new argument is an
+interface addition for `docs/breaking-changes.md`), N1 night cases `af7b650e49aaea2d1` (sonnet; new
+`bench/scf_cases_night.hpp` + two wiring lines: ECP screening on 12 CH3I, B tensor on sucrose and at 32
+threads). R4 is not started (needs a job memory limit; the finding is closed unless it recurs).
+**Phase C plan (tonight, machine is ours):** after the merges rebuild `build\t-bench`, quick run with 0
+failed, then one detached driver: `tools\overnight_bench.ps1 -Exe build\t-bench\bench\bite_bench.exe
+-BaseExe build\t-bench-808ff6a\bench\bite_bench.exe -ABFilter ao_values -StartAt 22:00 -Deadline 06:30
+-OutDir bench\results\overnight-2026-11-29 -Only scf,ab,deriv,all`; summary with
+`tools\overnight_summary.py`; then numbers into the docs, `_v0` paths deleted, line numbers in
+`docs/implementation.md` refreshed, `tools\verify3.ps1`, and ask Lukas for the push.
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
