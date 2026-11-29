@@ -153,7 +153,7 @@ element unless said otherwise.
 | `point_potential`, `contract_point_potential` (omega 0, erf, erfc; points on, 1e-6 bohr off and 50 bohr from nuclei) | libcint `int1e_rinv` with the origin on each point; erf through `PTR_RINV_ZETA` = omega^2 | `ref.test_ref_point_potential` | 1.5e-13 |
 | `pnucp` | libcint `int1e_pnucp` | `ref.test_pnucp` | see that file |
 | `ao_values` (derivative order 0-2, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`) | `ref.test_ref_ao_values` | 1.9e-14 of the column maximum |
-| `ecp`, `ecp_gradient` | brute-force quadrature written for the test; gradient by finite differences. No second integral package: libcint has no ECP integrals, and a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches an exact local identity and the quadrature to 2e-13 (`docs/STATUS.md`) | `properties.test_ecp` | see that file |
+| `ecp`, `ecp_gradient` | PySCF 2.15.1 (stored values, `data/pyscf/pyscf_ecp.txt`, written on the cluster by `tools/pyscf_ecp_ref.py`): HI, RbSr, AuHCl, channels s to f plus the local part, orbital functions up to g on and off the ECP centre, spherical and Cartesian. Also a brute-force quadrature written for the test and finite differences (`properties.test_ecp`). libcint has no ECP integrals; a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches the quadrature to 2e-13 (`docs/STATUS.md`) | `golden.test_golden_pyscf_ecp`, `properties.test_ecp` | matrix 1.4e-14 to 2.3e-14, gradient up to 1.5e-13; AuHCl 5.9e-13 and up to 7.4e-10 because PySCF returns exactly 0 for three small blocks (see below), without them 1.0e-14 and 1.55e-11 |
 | `multipole_deriv` order 3-4, `overlap_3c_deriv_aux` | no direct libcint integral: finite differences, and translational invariance from the libcint-checked orbital derivatives | `ref.test_deriv_fast_misc`, `ref.test_deriv_blocks` | - |
 | basis and ECP file readers, C ABI | not integrals: unit tests; the C ABI is bit-identical to the C++ calls | `unit.test_basis_io`, `unit.test_ecp_io`, `unit.test_capi` | - |
 
@@ -161,6 +161,14 @@ Not covered by an independent reference inside `ref.test_ref_fitting`: `conserve
 argument of `solve`, the eigen path with dropped eigenvectors, a range-separated metric, Cartesian orbital
 bases. `ao_shell_radii` is tight, not generous: the largest reference value outside a reported radius was
 0.999998 of the threshold for values, 0.997 for first and 0.90-0.97 for second derivatives.
+
+PySCF's ECP code drops small blocks: in AuHCl it returns exactly 0 for three shell-pair blocks (H f with Cl p,
+H g with Cl s and with Cl p, about 6.8 bohr from Au) where BITE gives 5.6e-11 to 1.4e-10 and gradient
+contributions up to 9.9e-10. For these blocks BITE's analytic derivative, a 4-point difference of BITE's matrix
+and a 4-point difference of the quadrature oracle agree to 7 digits. PySCF's own gradient satisfies the
+translational sum rule to 3.4e-14, so it is consistent with its truncated matrix. BITE takes the derivative with
+respect to the ECP centre from that sum rule, so the rule is no check of BITE. One more pair (H s with Cl d)
+differs by 8.6e-11 on a contribution of 3e-4 and was not arbitrated.
 
 ## Known limitations
 - **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)

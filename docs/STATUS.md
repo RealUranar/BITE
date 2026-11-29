@@ -354,6 +354,16 @@ Linux run of that tree (archive of 4a58824; AKL007 build, 0 warning lines in bot
 AKL005, 16 threads, one run): clang 22 + MKL 77/77, GCC 11.5 77/77 (on the node 76/77 and 75/77 as always, the
 remaining tests passed on the login node). Logs: `/work/akkleemiss/lukas/agent-work/bite-linux/2026-11-29_4a58824/`.
 
+Evening, ECP against PySCF (Lukas: yes to installing PySCF on the cluster): `golden.test_golden_pyscf_ecp`
+compares `ecp` and `ecp_gradient` with values stored from PySCF 2.15.1 (`data/pyscf/pyscf_ecp.txt`, generator
+`tools/pyscf_ecp_ref.py`, run with `~/source/bite-linux/pyscf-venv` on AKL007). NO DISAGREEMENT that is BITE's:
+matrix 1.4e-14 to 2.3e-14, gradient up to 1.5e-13 of the largest element, off-centre d, f, g functions
+included. For AuHCl PySCF returns exactly 0 for three small blocks (BITE about 1e-10, confirmed by the
+quadrature oracle to 7 digits), which shows as 7.4e-10 in the gradient; details in `docs/verification.md`.
+Verified by the coordinator: default 78/78, shared 79/79, OpenMP-off/BLAS-none 78/78, 0 warning lines,
+0 excerpt problems. Linux run of 38a2474 (AKL007 build, 0 warning lines; Slurm job 1949482 on AKL006, one run): clang 22 + MKL 78/78, GCC 11.5 78/78 (two system-tool tests on the login node, as always).
+Still without a second integral package: `multipole_deriv` order 3-4 and `overlap_3c_deriv_aux`.
+
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
 on Linux. R4 (F3 under memory pressure) is not started.

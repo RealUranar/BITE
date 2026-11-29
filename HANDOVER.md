@@ -190,8 +190,11 @@ Windows now 77/78/77 (`docs/STATUS.md`, `docs/verification.md`). The library is 
 binaries still describe the code. Linux, 16:09: 4a58824 gives 77/77 with clang 22 + MKL and with GCC 11.5,
 0 warning lines (job 1948954), so the final Linux run before the push only has to confirm the clean-up. Agent worktrees of this step (remove only with Lukas's word, junction first):
 `ab765aa3f956d3d71`, `a478493309d70c5ea`, `a50ba90e8c0f45ab8`, `a5c53a25586aff3cc`, `a9f1e554ce0d4a33a`.
-Open: `ecp` has no second integral package (PySCF is installed neither here nor on the cluster; installing it
-is Lukas's decision).
+**ECP against PySCF, 2026-11-29 16:20-18:00 (Lukas said yes):** PySCF 2.15.1 is in
+`~/source/bite-linux/pyscf-venv` on AKL007; `golden.test_golden_pyscf_ecp` compares with stored values
+(`data/pyscf/pyscf_ecp.txt`), no disagreement that is BITE's (38a2474; `docs/verification.md`). Windows now
+78/79/78. Linux run of 38a2474 (AKL007 build, 0 warning lines; Slurm job 1949482 on AKL006, one run): clang 22 + MKL 78/78, GCC 11.5 78/78 (two system-tool tests on the login node, as always). One more agent worktree: `ae82a89b80fab8912`. Run directory on the
+cluster: `~/agent-work/bite/2026-11-29_pyscf-ecp/`.
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
