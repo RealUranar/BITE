@@ -627,6 +627,7 @@ void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> 
   });
 }
 
+// shortcut: about 6 times slower than b_tensor_pairs + one large gemm in the consumer (docs/optimization-backlog.md, entry 15), fix or delete before anyone uses it
 void DensityFitter::half_transform_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t nvec,
                                          const double* C, double* Z) const {
   require_coulomb(impl_->opt);

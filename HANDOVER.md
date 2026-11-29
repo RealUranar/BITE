@@ -174,6 +174,11 @@ new-against-old test (keep what was not settled and say so); refresh the line nu
 then ask Lukas for the push (nothing is pushed without his word; `docs/breaking-changes.md` already has the
 section for it: one addition, `ao_shell_radii(…, deriv)`).
 
+**From DUSK, 2026-11-29 afternoon (backlog entry 15):** on the cluster `half_transform_pairs` was about 6
+times slower than `b_tensor_pairs` + DUSK's own `dgemm` (105.2 s against 16.6 s per run); DUSK does not use it.
+Two likely causes are in the backlog row (read from the code, not measured). Open decision for Lukas: delete
+the call or repair it. Nothing was changed in the code except a `shortcut:` comment.
+
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
 B1 B tensor `a24b702194bc18d32` (opus), B2 fused `pnucp` kernel `ae53f44bf542d858e` (opus), B3
