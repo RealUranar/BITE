@@ -195,6 +195,15 @@ binaries still describe the code. Linux, 16:09: 4a58824 gives 77/77 with clang 2
 (`data/pyscf/pyscf_ecp.txt`), no disagreement that is BITE's (38a2474; `docs/verification.md`). Windows now
 78/79/78. Linux run of 38a2474 (AKL007 build, 0 warning lines; Slurm job 1949482 on AKL006, one run): clang 22 + MKL 78/78, GCC 11.5 78/78 (two system-tool tests on the login node, as always). One more agent worktree: `ae82a89b80fab8912`. Run directory on the
 cluster: `~/agent-work/bite/2026-11-29_pyscf-ecp/`.
+**Joint performance test with DUSK, asked by Lukas 2026-11-29 22:25** ("You and the scf Session please do a new
+Performance Test using all the new Features from today"). The Windows machine is held by the night run, so the
+end-to-end part goes to the cluster: proposal sent 22:35 to the DUSK session (`local_877d8aca-…`): one exclusive
+node, interleaved rounds, A = DUSK `portable-build` against BITE 808ff6a (`~/source/dusk-linux/bite-install-808ff6a`),
+B = the same DUSK against `~/source/bite-linux/src` (38a2474 = library code of HEAD), optional C with
+`ao_shell_radii(…, 1)`. DUSK calls only `b_tensor_pairs`, `StoredJK`, `build_jk`, `ao_values`, `ao_shell_radii`,
+`ecp`; `pnucp`, `point_potential` and `coulomb_4c_gradient` show only in the night run, which is BITE's half of
+the test. DUSK owns its builds, the job and its tables; BITE profiles wherever B is slower than A. Its answer
+and the result arrive as messages; nothing was received when this was written.
 
 **Phase B started 2026-11-29 about 10:25 in the same session (time box 2 h).** Worktrees
 `.claude\worktrees\agent-<id>`, branches `worktree-agent-<id>`, each fast-forwarded to bdfd448 by its agent:
