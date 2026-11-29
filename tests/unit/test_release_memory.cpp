@@ -1,5 +1,6 @@
 // bite::release_memory / bite_release_memory: every buffer kept between driver calls (per-thread
-// workspaces, pair-data arena pool, 4c scratch buffer) is freed; drivers work (bit-identically) afterwards;
+// workspaces with the scratch of ecp and ao_values, pair-data arena pool, 4c scratch buffer) is freed;
+// drivers work (bit-identically) afterwards;
 // calling it twice, before any driver, and from another thread while no driver runs is safe. Also: the
 // coulomb_4c direct-scatter fallback (forced through drv::force_4c_fallback) equals the packed path.
 #include <doctest.h>
@@ -13,6 +14,8 @@
 #include "drivers/parallel.hpp"
 #include "bite/bite.h"
 #include "bite/bite.hpp"
+#include "bite/ecp.hpp"
+#include "bite/grid.hpp"
 
 using namespace bite;
 
@@ -55,6 +58,38 @@ TEST_CASE("release_memory frees the retained buffers; drivers still work") {
   CHECK(rc == 0);
   CHECK(drv::retained_bytes() == 0);
   CHECK(same(coulomb_3c(orb, aux, o), t3));
+}
+
+TEST_CASE("release_memory frees the per-thread scratch of ao_values and of ecp; retained_bytes counts it") {
+  const auto at = testing::water();
+  const Basis orb = testing::load_basis(at, "def2-svp");
+  const std::vector<double> pts = {0.1, 0.2, 0.3, -1.0, 0.5, 2.0, 0.0, 0.0, 0.0, 1.5, -0.5, 0.25, 3.0, 1.0, -2.0};
+  const std::size_t npts = pts.size() / 3;
+  std::vector<double> v(ao_ncomp(2) * npts * orb.nbf()), v2(v.size());
+  release_memory();
+  REQUIRE(drv::retained_bytes() == 0);
+  ao_values(orb, npts, pts.data(), 2, v.data());  // no driver ran: only its two batch buffers are kept
+  CHECK(drv::retained_bytes() > 0);
+  release_memory();
+  CHECK(drv::retained_bytes() == 0);
+  ao_values(orb, npts, pts.data(), 2, v2.data());
+  CHECK(same(v, v2));
+
+  EcpCenter c;  // a made-up semi-local potential on the first atom
+  c.position = at[0].position;
+  c.potential.lmax = 1;
+  c.potential.local = {{2, 1.0, -0.5}};
+  c.potential.semilocal = {{{2, 2.0, 3.0}}};
+  const std::vector<EcpCenter> cs{c};
+  ExecOptions o;
+  o.nthreads = 2;
+  release_memory();
+  const std::vector<double> u = ecp(orb, cs, o);
+  MESSAGE("retained after ecp: " << drv::retained_bytes() << " bytes");
+  CHECK(drv::retained_bytes() > 0);
+  release_memory();
+  CHECK(drv::retained_bytes() == 0);
+  CHECK(same(ecp(orb, cs, o), u));
 }
 
 TEST_CASE("coulomb_4c direct-scatter fallback (no packed scratch buffer) == packed path, bit-identical") {

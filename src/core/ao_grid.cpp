@@ -13,7 +13,7 @@
 // same sequence of operations as the scalar formulas above (no contraction, same association), so results
 // differ from a scalar evaluation only through exp (<= 2 ulp), and component c does not depend on the
 // derivative order requested. A tail batch repeats the last point in its unused lanes (computed, not
-// stored). The values of a batch are written straight into a thread_local [comp][column] buffer of vectors
+// stored). The values of a batch are written straight into a per-thread [comp][column] buffer of vectors
 // and leave it once per batch, row by row, through 4 x 4 register transposes (store_block). Writing the
 // per-shell results to a stack array and extracting them lane by lane into the rows was half the run time
 // at deriv 1 and 2 (sections switched off in turn, 2026-11-28); the transposes alone, without writing
@@ -26,6 +26,7 @@
 #include <stdexcept>
 
 #include "bite/grid.hpp"
+#include "drivers/parallel.hpp"
 #include "integrals/simd_exp.hpp"
 #include "math/cart2sph.hpp"
 #include "math/simd.hpp"
@@ -65,6 +66,12 @@ inline void store_block(const vd* v, std::size_t n, int nv, double* dst, std::si
   store_rows(v + m, static_cast<int>(n - m), nv, dst + m, stride);
 }
 
+// The two buffers of eval, kept in the calling thread's ThreadState so that release_memory() frees them.
+struct AoWork final : drv::Retained {
+  std::vector<vd> radial, obuf;
+  std::size_t doubles() const noexcept override { return (radial.capacity() + obuf.capacity()) * W; }
+};
+
 // The values of one batch go to a [comp][column] buffer of vectors first and leave it row by row with
 // whole-vector stores (store_block).
 template <int D>
@@ -73,9 +80,13 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
   constexpr int nc = ao_ncomp(D);
   const bool sph = basis.angular() == Angular::Spherical;
   const std::size_t plane = npts * nbf_out;
-  thread_local std::vector<vd> radial;  // R0, R1, R2 per contraction
+  drv::detail::StateLease lease;  // the calling thread's kept state (a fresh one inside a driver task)
+  drv::ThreadState& st = lease.get();
+  if (!st.ao) st.ao = std::make_unique<AoWork>();
+  AoWork& work = static_cast<AoWork&>(*st.ao);
+  std::vector<vd>& radial = work.radial;  // R0, R1, R2 per contraction
   radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
-  thread_local std::vector<vd> obuf;  // [comp][column] of one batch
+  std::vector<vd>& obuf = work.obuf;  // [comp][column] of one batch
   obuf.resize(nc * nbf_out);
   vd cart[nc][kMaxCart], sbuf[nc][kMaxSph];
   vd px[max_angular_momentum + 1], py[max_angular_momentum + 1], pz[max_angular_momentum + 1];

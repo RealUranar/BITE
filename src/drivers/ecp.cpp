@@ -178,13 +178,18 @@ void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCent
 
 // ---------------------------------------------------------------------------------------------------------------
 // Per-thread workspace, kept in the thread's ThreadState (ThreadState::ecp) so that release_memory() frees it.
-struct EcpWork {
+struct EcpWork final : drv::Retained {
   ecpk::Scratch s;
   std::vector<double> bp, bm, dc, tmp, ds;
+  std::size_t doubles() const noexcept override {
+    std::size_t n = s.ang_doubles + bp.capacity() + bm.capacity() + dc.capacity() + tmp.capacity() + ds.capacity();
+    for (const std::vector<double>& v : s.v) n += v.capacity();
+    return n;
+  }
 };
 EcpWork& ecp_work(ThreadState& st) {
-  if (!st.ecp) st.ecp = std::make_shared<EcpWork>();
-  return *static_cast<EcpWork*>(st.ecp.get());
+  if (!st.ecp) st.ecp = std::make_unique<EcpWork>();
+  return static_cast<EcpWork&>(*st.ecp);
 }
 
 // cart_block (cached angular tables) and screening per (shell pair, ECP centre): centres are visited in list

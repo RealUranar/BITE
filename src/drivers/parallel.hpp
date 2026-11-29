@@ -35,12 +35,23 @@
 
 namespace bite::drv {
 
+/// Per-thread scratch of one source file (ecp.cpp, ao_grid.cpp), kept in the ThreadState so that
+/// release_memory() frees it and retained_bytes() counts it.
+struct Retained {
+  virtual ~Retained() = default;
+  virtual std::size_t doubles() const noexcept = 0;
+};
+
 struct ThreadState {
   int tid = 0;  ///< 0 .. team size - 1, unique within one parallel_tasks call
   kernel::Workspace ws, pair_ws;
   std::vector<double> blk, tmp, buf, w;
   std::vector<std::uint32_t> ibuf;
-  std::shared_ptr<void> ecp;  ///< ecp.cpp's per-thread scratch (type erased); freed with the state by release_memory()
+  std::unique_ptr<Retained> ecp, ao;  ///< scratch of ecp.cpp and of ao_grid.cpp; freed with the state
+
+  /// held() plus the scratch of ecp.cpp and ao_grid.cpp. Not what decides whether a state is kept after a
+  /// call: the ECP angular cache alone may reach kKeepDoubles.
+  std::size_t retained() const noexcept { return held() + (ecp ? ecp->doubles() : 0) + (ao ? ao->doubles() : 0); }
 
   /// doubles held (workspaces + vectors)
   std::size_t held() const noexcept {
@@ -190,7 +201,7 @@ inline std::size_t thread_states_held() {
   for (StateSlot* s : r.slots) {
     bool expected = false;
     if (s->busy.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
-      if (s->st) n += s->st->held();
+      if (s->st) n += s->st->retained();
       s->busy.store(false, std::memory_order_release);
     }
   }

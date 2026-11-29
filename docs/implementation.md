@@ -1388,7 +1388,7 @@ $$ w(s) = (K_s + 0.5\, n^{\mathrm{contr}}_s)\cdot 1.7^{\,l_s}, $$
 
 with $K_s$ primitives and $n^{\mathrm{contr}}_s$ contractions. The estimated cost of a pair, triple or quartet is the product of its shells' weights. A screened block (only zero-filled) costs $10^{-3}$ of its full cost in the tensor drivers and $10^{-2}$ in `build_jk`.
 
-Source: `src/drivers/parallel.hpp` lines 222–229
+Source: `src/drivers/parallel.hpp` lines 233–240
 ```cpp
 /// Relative cost weight of a shell for task planning: the cost of a shell tuple (pair, triple, quartet) is
 /// estimated as the product of its shells' weights. Fitted to measured times of the Hermite kernels (one
@@ -1404,11 +1404,11 @@ The comment says the model was fitted to measured kernel times (one shell pair a
 
 #### 6.2 Task granularity, ordering and dispatch
 
-`plan_tasks` (`parallel.hpp` lines 305–357) takes "rows" (a bra pair with its range of items: partner shells, segments of auxiliary shells, ket pairs) and cuts them into contiguous item ranges. The target task cost is total$/(16\,n_t)$ (`tasks_per_thread = 16`). A row cheaper than the target is one task; a more expensive row is cut where the accumulated cost reaches the target. Row costs, task counts and the task list are computed in parallel (three `parallel_for` passes). By default the list is then sorted by decreasing cost (`std::stable_sort`, so equal costs keep row order), so the most expensive tasks start first and the small ones fill the end. The 4c drivers keep row order instead (section 7.3).
+`plan_tasks` (`parallel.hpp` lines 316–368) takes "rows" (a bra pair with its range of items: partner shells, segments of auxiliary shells, ket pairs) and cuts them into contiguous item ranges. The target task cost is total$/(16\,n_t)$ (`tasks_per_thread = 16`). A row cheaper than the target is one task; a more expensive row is cut where the accumulated cost reaches the target. Row costs, task counts and the task list are computed in parallel (three `parallel_for` passes). By default the list is then sorted by decreasing cost (`std::stable_sort`, so equal costs keep row order), so the most expensive tasks start first and the small ones fill the end. The 4c drivers keep row order instead (section 7.3).
 
 Tasks are handed out by one atomic counter inside an OpenMP `parallel` region; there is no `omp for` and no OpenMP `schedule` clause:
 
-Source: `src/drivers/parallel.hpp` lines 253–268
+Source: `src/drivers/parallel.hpp` lines 264–279
 ```cpp
   auto work = [&]() {
     try {
@@ -1477,7 +1477,7 @@ The one exception is the factorisation of the fitting metric in `DensityFitter` 
 
 **Code.** `kernel::Workspace` (`src/integrals/workspace.hpp`) is a stack arena: 64-byte aligned allocations rounded to 8 doubles, blocks grown by doubling (at least 128 KiB), merged into one block when the arena is released completely, so that after warm-up no heap allocation happens. A `ThreadState` holds two workspaces and some vectors. One `ThreadState` per OS thread is kept between calls:
 
-Source: `src/drivers/parallel.hpp` lines 93–109
+Source: `src/drivers/parallel.hpp` lines 104–120
 ```cpp
   StateLease() {
     StateSlot& s = state_slot();
@@ -1526,7 +1526,7 @@ The packed buffer is cached for the next call (`ScratchCache`, one per process) 
 
 #### 7.5 `release_memory()` and `buffer_bytes`
 
-`release_memory()` frees the kept thread states, the arena pool and the $(ab|cd)$ scratch buffer (`drivers.cpp` lines 1071–1075). It is thread-safe; buffers in use by a concurrent call are skipped. With 32 threads the kept memory is at most about 2.8 GiB (`docs/guide.md` §11.1). `ExecOptions::buffer_bytes` (default 4 GiB) limits only the chunk buffers of `build_jk` (section 10). Per-call buffers (outputs, `build_jk` accumulators, the partial sums of the contracted drivers) are freed before a driver returns.
+`release_memory()` frees the kept thread states, the arena pool and the $(ab|cd)$ scratch buffer (`drivers.cpp` lines 1071–1075). It is thread-safe; buffers in use by a concurrent call are skipped. The per-thread scratch of `ecp` (with its cache of angular tables) and the two batch buffers of `ao_values` are part of the thread state (`ThreadState::ecp`, `ThreadState::ao`) and are freed with it. With 32 threads the kept memory is at most about 2.8 GiB (`docs/guide.md` §11.1). `ExecOptions::buffer_bytes` (default 4 GiB) limits only the chunk buffers of `build_jk` (section 10). Per-call buffers (outputs, `build_jk` accumulators, the partial sums of the contracted drivers) are freed before a driver returns.
 
 ### 8. J-engine for the density-contracted three-index drivers
 
