@@ -94,8 +94,8 @@ the wave and clean-up", says in ten lines what was confirmed. All `drv::*_v0` pa
 tensor was not faster, so `b_tensor_packed` and `b_tensor_pairs(orb, pairs, out)` are two-pass again and the
 batched code serves the Q-range overload and `half_transform_pairs` only. F1 is fixed for ECP, F2 is
 documented, F3 did not reproduce under AddressSanitizer. Verified by the coordinator on the final tree:
-default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0 warning lines, 0 excerpt problems. `main` is at the
-commit of this update, clean, 17 commits ahead of GitHub. `build\t-bench` holds `bite_bench` of the final tree;
+default 71/71, shared 72/72, OpenMP-off/BLAS-none 71/71, 0 warning lines, 0 excerpt problems. `main` is at ec96094
+plus one commit that corrects this sentence, clean, 19 commits ahead of GitHub (fetched 08:10, nobody else pushed). `build\t-bench` holds `bite_bench` of the final tree;
 `build\t-bench-eb8e903` is the comparison binary of 2026-11-26 (keep it).
 NEXT: ask Lukas for the push (remind him that DUSK drops its `half_transform_pairs` item if the push is not
 allowed by Sunday 12:00). After the push nothing is owed; candidates in order of value are in the backlog
