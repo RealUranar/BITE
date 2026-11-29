@@ -349,7 +349,10 @@ coefficients 1.3e-9 at a metric condition of 5.5e7. The table per function is in
 "Independent references per public function". Verified by the coordinator: default 77/77, shared 78/78,
 OpenMP-off/BLAS-none 77/77, 0 warning lines, 0 excerpt problems; the five tests take 0.3 to 12 s each.
 Still without a second integral package: `ecp` / `ecp_gradient` (quadrature oracle only), `multipole_deriv`
-order 3-4, `overlap_3c_deriv_aux`. Not run on Linux yet.
+order 3-4, `overlap_3c_deriv_aux`.
+Linux run of that tree (archive of 4a58824; AKL007 build, 0 warning lines in both trees; Slurm job 1948954 on
+AKL005, 16 threads, one run): clang 22 + MKL 77/77, GCC 11.5 77/77 (on the node 76/77 and 75/77 as always, the
+remaining tests passed on the login node). Logs: `/work/akkleemiss/lukas/agent-work/bite-linux/2026-11-29_4a58824/`.
 
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
 refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran

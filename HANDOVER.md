@@ -187,8 +187,8 @@ the Timing confirmed all changes"):
 **Cross-validation tests, 2026-11-29 15:20-16:00 (Lukas's request, tests only):** five new files
 `tests/ref/test_ref_{jk,gradients,fitting,point_potential,ao_values}.cpp`, no disagreement with libcint,
 Windows now 77/78/77 (`docs/STATUS.md`, `docs/verification.md`). The library is unchanged, so the night
-binaries still describe the code. They have NOT run on Linux: the final Linux run before the push covers them
-(expect 77/77). Agent worktrees of this step (remove only with Lukas's word, junction first):
+binaries still describe the code. Linux, 16:09: 4a58824 gives 77/77 with clang 22 + MKL and with GCC 11.5,
+0 warning lines (job 1948954), so the final Linux run before the push only has to confirm the clean-up. Agent worktrees of this step (remove only with Lukas's word, junction first):
 `ab765aa3f956d3d71`, `a478493309d70c5ea`, `a50ba90e8c0f45ab8`, `a5c53a25586aff3cc`, `a9f1e554ce0d4a33a`.
 Open: `ecp` has no second integral package (PySCF is installed neither here nor on the cluster; installing it
 is Lukas's decision).
