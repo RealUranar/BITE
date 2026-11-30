@@ -2,8 +2,37 @@
 
 ## 0. Resume here (written 2026-11-28 12:40 by the second coordinating session; newer than everything below)
 
-**START HERE (written 2026-11-30 08:25 by the fifth coordinating session; Lukas reset the session after it).**
-This block is the newest text in the file and names everything that is open. The paragraphs further down in
+**START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
+the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
+
+*State.* `origin/main` = 0265d29, PUSHED 2026-11-30 about 11:10 on Lukas's word ("Yes, push", with the one open
+benzene case shown to him). Local `main` = that commit plus documents and the macOS test fixes in progress
+(see below). Verification of 0265d29: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77, 0 warning
+lines; Linux on the head node AKL007 (Lukas: "For these quick tests that are not benchmarks simply run on the
+headnode itself"; no Slurm job, recipe `Claude-Notes/Cluster/software/bite.md`): clang 22 + MKL 77/77, GCC 11.5
+77/77. The DUSK session was told once (11:20, no reply expected).
+
+*Branches.* 28 `worktree-agent-*` worktrees and local branches are removed (junctions first). 19 of them were
+locked by the app's own process ("claude agent ..."), no process was working in them, so they were unlocked
+and removed. Left: `worktree-agent-a26a3232bd72d66c4` (libecpint reference), `worktree-agent-ad4132eaa4bf9d3c1`
+(fused gradient kernel), and the detached `bench-base` worktree (not part of Lukas's word; ask before removing).
+
+*In progress: the macOS findings M2–M6* (`docs/STATUS.md`, section "macOS: first run"; Lukas: "Afterwards fix
+the Mac findings"). Plan: own distributions in `tests/common/portable_random.hpp` that reproduce libstdc++'s
+draws for `mt19937_64` (so Linux cases stay bit for bit, Windows reals move in the last digit, macOS gets the
+same cases), a `strtod` reader in `unit.test_boys_erfc`, `OpenMP_ROOT` forwarded to the install test, `nm` as
+a fallback for the symbol check. Then: `tools\verify3.ps1`, Linux on the head node, both trees on the Mac
+(`ssh AKL_MAC`, `~/agent-work/bite`, notes vault `Setup/AKL-Mac-Access-and-BITE-Build.md`). NOT pushed without
+Lukas's word.
+
+*Open and not started:* backlog row 16 (`b_tensor_packed` benzene at 16 threads, 1.080; `b_tensor_packed_v0` /
+`_v1` stay in the tree for it), row 15 (DUSK's `dgemm`), and the items of the block below under "Open and not
+started". Leftovers that wait for Lukas's word: `build\t-cfgcheck`, `build\d-clean`, `build\d-clean-bench`,
+`build\t-bench-night`, `build\t-bench-808ff6a` (the night numbers are written down), on the cluster
+`~/source/bite-linux/src-27da1a2` and `src-38a2474`.
+
+**Block of 2026-11-30 08:25 (fifth coordinating session; DONE, kept as the log).**
+This block names what was open that morning. The paragraphs further down in
 this section are the log of how it got here; read them for the details they are referred to.
 
 *State.* `main` = the commit that adds this block, 34 commits ahead of `origin/main` (808ff6a), working tree

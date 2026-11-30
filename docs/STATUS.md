@@ -390,6 +390,9 @@ Quiet run, i9-13900, 22:00 to 06:30, load 4 to 9 %, 63 jobs, 0 failed. Tables wi
 - OPEN: `b_tensor_packed`, benzene, 16 threads, against old 1.080 [1.044, 1.117], n = 15 (9.34 ms against 8.68 ms),
   the only regression of the night (backlog row 16). Lukas was shown it and decided on 2026-11-30 to push with it
   open ("Yes, push").
+- PUSHED 2026-11-30 as 0265d29 (`origin/main`). Verified: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none
+  77/77, 0 warning lines; Linux on the head node AKL007, clang 22 + MKL 77/77 (262 s) and GCC 11.5 77/77 (307 s).
+  28 agent worktrees and branches removed afterwards; two kept (libecpint reference, fused gradient kernel).
 - Deleted 2026-11-30 with their benchmark sides and new-against-old tests: `drv::ao_values_v0`, `pnucp_v0`,
   `coulomb_4c_gradient_v0`, `StoredJK` `contract_v0`, `point_potential_v0` / `_v1`, `contract_point_potential_v0` /
   `_v1`, `b_tensor_pairs_v0` / `_v1`. KEPT: `b_tensor_packed_v0` / `_v1` with bench sides and test, until row 16 is settled.
