@@ -5,14 +5,14 @@
 **START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
-*Newest, 2026-11-30 about 16:20: subproject build, COMMITTED LOCALLY, NOT PUSHED.* The session "NoSpherA2
+*Newest, 2026-11-30 about 16:20: subproject build, commit 26ed546, PUSHED in the evening on Lukas's word.* The session "NoSpherA2
 code cleanup" asked (a message from a session, not Lukas's word) for BITE to build as an `add_subdirectory`
 subproject, because NoSpherA2 replaces libcint and occ with BITE and DUSK as git submodules, and for the commit
 to pin. Done in `cmake/Options.cmake`, `CMakeLists.txt`, `bench/CMakeLists.txt`, `cmake/LibcintRef.cmake`,
 `docs/guide.md` section 2 (what a parent gets and has to do). Verified: Windows 77/78/77 with 0 warning lines,
 Linux head node clang 77/77 and GCC 77/77, and a stand-in parent project on Windows (clang-cl, static CRT, with
-the parent's MKL and with `BITE_ENV_PREFIX`) and on Linux (GCC, system OpenMP); macOS not run. **The push
-waits for Lukas's word**; the NoSpherA2 session was told the local commit id and that it is not on GitHub.
+the parent's MKL and with `BITE_ENV_PREFIX`) and on Linux (GCC, system OpenMP); macOS not run. Lukas: "If you
+are ready Push to github"; the NoSpherA2 session was sent 26ed546 as the commit to pin.
 The DUSK session answered Lukas's question which integrals it foresees (16:00): new work would be a whole-tensor
 `mo_eri` driver for MP2/CC (the shell-quartet blocks of `Engine` are enough for its first round) and a
 shell-pair bound per grid block for its XC build; nothing started, nothing decided.
