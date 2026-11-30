@@ -11,6 +11,7 @@
 #include <cmath>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -159,7 +160,7 @@ std::vector<double> points_around(const Basis& b, std::mt19937_64& rng, std::siz
     }
   std::vector<double> p;
   for (std::size_t i = 0; i < n; ++i)
-    for (int d = 0; d < 3; ++d) p.push_back(std::uniform_real_distribution<double>(lo[d] - 4.0, hi[d] + 4.0)(rng));
+    for (int d = 0; d < 3; ++d) p.push_back(bite::testing::uniform_real_distribution<double>(lo[d] - 4.0, hi[d] + 4.0)(rng));
   for (std::size_t s = 0; s < b.nshell(); ++s)  // exactly on every centre, and 1e-3 off it
     for (int d = 0; d < 3; ++d) p.push_back(b.shell(s).center[d]);
   for (std::size_t s = 0; s < b.nshell(); ++s)
@@ -213,7 +214,7 @@ TEST_CASE("ao_values vs reference: ammonia def2-TZVP, methane cc-pVDZ") {
 
 TEST_CASE("ao_values vs reference: random shells l = 0..7, 1-4 primitives, general contraction, sph and cart") {
   std::mt19937_64 rng(2027);
-  std::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
+  bite::testing::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     std::vector<Shell> shells;
     for (int l = 0; l <= 7; ++l) shells.push_back(random_shell(rng, {l, unp(rng), unc(rng)}, 1.5));
@@ -241,7 +242,7 @@ TEST_CASE("ao_shell_radii: reference values outside the radius are below the thr
     const Basis b = make_basis(water(), set, ang);
     const ref::CintEnv ce({&b});
     std::mt19937_64 rng(77);
-    std::uniform_real_distribution<double> u(-1.0, 1.0), ulog(-6.0, 1.0);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0), ulog(-6.0, 1.0);
     for (int deriv = 0; deriv <= 2; ++deriv)
       for (double thr : {1e-4, 1e-8, 1e-12}) {
         const std::vector<double> R = ao_shell_radii(b, thr, deriv);

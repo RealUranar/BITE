@@ -12,6 +12,7 @@
 #include <doctest.h>
 
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -160,7 +161,7 @@ TEST_CASE("positivity: (ab|cd) supermatrix is positive semidefinite for 1/r, erf
 TEST_CASE("bounds: Cauchy-Schwarz |(ab|cd)|^2 <= (ab|ab)(cd|cd), 1/r and erf/erfc attenuated") {
   std::mt19937_64 rng(90004);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
   const std::vector<std::vector<int>> classes = {{0, 0, 0, 0}, {1, 0, 2, 1}, {2, 2, 1, 3}, {3, 1, 4, 0}, {4, 3, 2, 2},
                                                  {6, 0, 1, 2}, {0, 5, 3, 3}, {2, 1, 2, 1}};
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
@@ -203,7 +204,7 @@ TEST_CASE("bounds: Cauchy-Schwarz |(ab|cd)|^2 <= (ab|ab)(cd|cd), 1/r and erf/erf
 TEST_CASE("bounds: Cauchy-Schwarz |(ab|P)|^2 <= (ab|ab)(P|P), 1/r and erf/erfc attenuated") {
   std::mt19937_64 rng(90005);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
   const std::vector<std::vector<int>> classes = {{0, 0, 0}, {1, 0, 2}, {2, 2, 1}, {3, 1, 4}, {4, 3, 6}, {0, 5, 3}, {8, 1, 0}, {2, 6, 2}};
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (double w : {0.0, 0.5, -0.5, 4.0, -4.0})

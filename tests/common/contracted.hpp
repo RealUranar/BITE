@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <span>
 #include <string>
 #include <vector>
@@ -56,7 +57,7 @@ inline Vec random_density(const Basis& b, std::uint64_t seed, bool symmetric = t
     for (int f = 0; f < v.nfunc; ++f) pos[v.offset + static_cast<std::size_t>(f)] = {v.center[0], v.center[1], v.center[2]};
   }
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec D(n * n);
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t j = 0; j <= i; ++j) {

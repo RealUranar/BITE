@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <map>
 #include <random>
+#include "common/portable_random.hpp"
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -213,7 +214,7 @@ std::vector<Quartet> unique_quartets(const Basis& b) {
 }
 
 std::vector<Quartet> random_quartets(std::mt19937_64& rng, std::size_t nshell, int count) {
-  std::uniform_int_distribution<std::size_t> u(0, nshell - 1);
+  bite::testing::uniform_int_distribution<std::size_t> u(0, nshell - 1);
   std::vector<Quartet> qs;
   for (int i = 0; i < count; ++i) qs.push_back({u(rng), u(rng), u(rng), u(rng)});
   return qs;
@@ -238,7 +239,7 @@ TEST_CASE("coulomb_4c(pair, pair) vs libcint: molecules, reused pair data") {
 
 TEST_CASE("coulomb_4c(pair, pair) vs libcint: random classes, general contractions, omega, coincident centres") {
   std::mt19937_64 rng(5151);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 3), ul(0, 4);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 3), ul(0, 4);
   const double omegas[] = {0.0, 0.3, -0.3};
   for (int n = 0; n < 100; ++n) {
     const Angular ang = n % 2 ? Angular::Cartesian : Angular::Spherical;

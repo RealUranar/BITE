@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -20,14 +21,14 @@ using namespace bite::testing;
 namespace {
 
 std::vector<PointCharge> charges3(std::mt19937_64& rng) {
-  std::uniform_real_distribution<double> uq(0.5, 3.0);
+  bite::testing::uniform_real_distribution<double> uq(0.5, 3.0);
   std::vector<PointCharge> q;
   for (int i = 0; i < 3; ++i) q.push_back({uq(rng), random_vec(rng, 2.5)});
   return q;
 }
 
 std::vector<Shell> shells_for(std::mt19937_64& rng, const std::vector<int>& ls) {
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   std::vector<Shell> v;
   for (int l : ls) v.push_back(random_shell(rng, {l, unp(rng), unc(rng)}));
   return v;

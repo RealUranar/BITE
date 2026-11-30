@@ -13,6 +13,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include "common/portable_random.hpp"
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -43,7 +44,7 @@ inline Vec3 rotate_vec(const Mat3& R, const Vec3& v) {
 
 /// Uniformly distributed proper rotation (det = +1) from a random unit quaternion.
 inline Mat3 random_rotation(std::mt19937_64& rng) {
-  std::normal_distribution<double> n01(0.0, 1.0);
+  bite::testing::normal_distribution<double> n01(0.0, 1.0);
   double q[4], nrm = 0.0;
   do {
     nrm = 0.0;
@@ -58,7 +59,7 @@ inline Mat3 random_rotation(std::mt19937_64& rng) {
 }
 
 inline Vec3 random_vec(std::mt19937_64& rng, double scale) {
-  std::uniform_real_distribution<double> u(-scale, scale);
+  bite::testing::uniform_real_distribution<double> u(-scale, scale);
   return {u(rng), u(rng), u(rng)};
 }
 

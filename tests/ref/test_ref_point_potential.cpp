@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -90,7 +91,7 @@ struct Sys {
   static constexpr double w = 0.4;
   explicit Sys(Angular ang, std::size_t npts) : basis(make_basis(atoms, load("def2-tzvp"), ang)), nbf(basis.nbf()) {
     std::mt19937_64 rng(77 + static_cast<unsigned>(ang));
-    std::uniform_real_distribution<double> ux(-4.0, 4.0), uf(-1.0, 1.0);
+    bite::testing::uniform_real_distribution<double> ux(-4.0, 4.0), uf(-1.0, 1.0);
     auto add = [&](P3 p) { pts.insert(pts.end(), p.begin(), p.end()); };
     for (const Atom& a : atoms) add(a.position);                                         // on nuclei
     for (const Atom& a : atoms) add({a.position[0] + 1e-6, a.position[1], a.position[2]});  // 1e-6 bohr away

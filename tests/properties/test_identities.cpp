@@ -17,6 +17,7 @@
 
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -71,7 +72,7 @@ DVec scaled(DVec v, double f) {
 }
 
 double rnd_exp(std::mt19937_64& rng, double lo, double hi) {
-  std::uniform_real_distribution<double> u(std::log(lo), std::log(hi));
+  bite::testing::uniform_real_distribution<double> u(std::log(lo), std::log(hi));
   return std::exp(u(rng));
 }
 
@@ -110,7 +111,7 @@ double dist2(const Vec3& a, const Vec3& b) {
 TEST_CASE("identity: (ab|cd) = f (ab|e),  c d s-shells on one centre (general contractions, l <= 6)") {
   std::mt19937_64 rng(4242);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la : {0, 1, 3, 6})
       for (int lb : {0, 2, 5}) {
@@ -132,7 +133,7 @@ TEST_CASE("identity: (ab|cd) = f (ab|e),  c d s-shells on one centre (general co
 TEST_CASE("identity: (ab|c) = f (e|c),  a b s-shells on one centre (c up to l=8)") {
   std::mt19937_64 rng(4243);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int lc : {0, 1, 2, 4, 6, 8}) {
       Shell a = rnd_shell(rng, {0, unp(rng), unc(rng)}), b = rnd_shell(rng, {0, unp(rng), unc(rng)});
@@ -153,7 +154,7 @@ TEST_CASE("identity: (ab|c) = f (e|c),  a b s-shells on one centre (c up to l=8)
 TEST_CASE("identity: <abc> = f <a|e>,  b c s-shells on one centre (a up to l=8)") {
   std::mt19937_64 rng(4244);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la : {0, 1, 2, 4, 6, 8}) {
       const Shell a = rnd_shell(rng, {la, unp(rng), unc(rng)});
@@ -172,7 +173,7 @@ TEST_CASE("identity: <abc> = f <a|e>,  b c s-shells on one centre (a up to l=8)"
 TEST_CASE("identity: (ab|cd) = f^2 (e1|e2),  both pairs s-shells on one centre") {
   std::mt19937_64 rng(4245);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int rep = 0; rep < 4; ++rep) {
       Shell a = rnd_shell(rng, {0, unp(rng), unc(rng)}), b = rnd_shell(rng, {0, unp(rng), unc(rng)});
@@ -197,7 +198,7 @@ TEST_CASE("identity: (ab|cd) = f^2 (e1|e2),  both pairs s-shells on one centre")
 TEST_CASE("identity: multipole order 0 == overlap") {
   std::mt19937_64 rng(31337);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la : {0, 1, 3, 6})
       for (int lb : {0, 2, 6, 8}) {
@@ -213,7 +214,7 @@ TEST_CASE("identity: exact origin-shift law of multipole moments, orders 1..4") 
   // M_p(O') = sum_{q <= p} prod_d C(p_d,q_d) (-d_d)^{p_d-q_d} M_q(O),  d = O' - O  (r-O' = (r-O) - d)
   std::mt19937_64 rng(31338);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   const auto binom = [](int n, int k) { double r = 1; for (int i = 1; i <= k; ++i) r = r * (n - k + i) / i; return r; };
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const auto& ls : std::vector<std::pair<int, int>>{{0, 0}, {1, 0}, {2, 3}, {5, 1}, {6, 4}}) {
@@ -256,7 +257,7 @@ TEST_CASE("identity: exact origin-shift law of multipole moments, orders 1..4") 
 TEST_CASE("identity: erf(wr)/r + erfc(wr)/r == 1/r for 2c, 3c, 4c") {
   std::mt19937_64 rng(555);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
   const std::vector<std::vector<int>> l2 = {{0, 0}, {2, 1}, {6, 3}, {4, 7}};
   const std::vector<std::vector<int>> l3 = {{0, 0, 0}, {1, 2, 3}, {5, 2, 4}, {2, 6, 1}};
   const std::vector<std::vector<int>> l4 = {{0, 0, 0, 0}, {1, 2, 0, 3}, {3, 2, 4, 1}, {5, 1, 2, 2}};
@@ -337,7 +338,7 @@ TEST_CASE("identity: kinetic energy from overlaps of raised/lowered primitives (
   // uses only the overlap kernel on shells with l+2 and l-2. Exact up to rounding (tolerance 1e-11).
   std::mt19937_64 rng(98765);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   const Angular ang = Angular::Cartesian;
   for (int la : {0, 1, 2, 4})
     for (int lb : {0, 1, 2, 3, 5, 6}) {
@@ -406,7 +407,7 @@ TEST_CASE("identity: kinetic energy from overlaps of raised/lowered primitives (
 TEST_CASE("closed forms: s primitives (S, T, V, (s|s), (ss|s), (ss|ss), <sss>), cartesian and spherical") {
   std::mt19937_64 rng(2468);
   kernel::Workspace ws;
-  std::uniform_real_distribution<double> uc(0.3, 1.3);
+  bite::testing::uniform_real_distribution<double> uc(0.3, 1.3);
   const auto prim = [&](double alpha, const Vec3& c, double coef) {
     Shell s;
     s.l = 0;
@@ -487,7 +488,7 @@ TEST_CASE("limit: point charge at 1e6 bohr gives -q S/R, corrected at first orde
   // 1/|r - C| = 1/R + n.r/R^2 + O(R^-3), C = R n, origin at 0:  V = -q (S/R + n.D/R^2).
   std::mt19937_64 rng(1357);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const auto& ls : std::vector<std::pair<int, int>>{{0, 0}, {0, 1}, {1, 1}, {2, 0}, {2, 3}, {4, 2}, {6, 6}}) {
       const Basis bs({rnd_shell(rng, {ls.first, unp(rng), unc(rng)}, 1.5), rnd_shell(rng, {ls.second, unp(rng), unc(rng)}, 1.5)}, ang);
@@ -517,7 +518,7 @@ TEST_CASE("limit: (ab|c) with a very tight normalised s function c approaches th
   // m = int c = f (pi/g)^{3/2}. The finite-size error is O(alpha/g); it must shrink ~100x from g=1e6 to 1e8.
   std::mt19937_64 rng(1358);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const auto& ls : std::vector<std::pair<int, int>>{{0, 0}, {1, 0}, {1, 2}, {3, 1}, {2, 2}}) {
       Shell a = rnd_shell(rng, {ls.first, unp(rng), unc(rng)}, 1.0), b = rnd_shell(rng, {ls.second, unp(rng), unc(rng)}, 1.0);

@@ -207,6 +207,7 @@ if(BITE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install
       -DLINKER=${CMAKE_LINKER}
       -DARCHIVER=${CMAKE_AR}
       -DENV_PREFIX=${BITE_ENV_PREFIX}
+      -DOPENMP_ROOT=${OpenMP_ROOT}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake)
   set_tests_properties(install.consumer PROPERTIES LABELS install TIMEOUT 300)
 endif()

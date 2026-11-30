@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -32,7 +33,7 @@ std::size_t dim(const ShellView& s, Angular ang) { return static_cast<std::size_
 
 // Shell with exponents log-uniform over [lo, hi] (sorted descending, like basis-set files).
 Shell wide_shell(std::mt19937_64& rng, int l, int nprim, int ncontr, double lo, double hi, double box) {
-  std::uniform_real_distribution<double> ulog(std::log(lo), std::log(hi)), uc(-1.0, 1.0), ux(-box, box);
+  bite::testing::uniform_real_distribution<double> ulog(std::log(lo), std::log(hi)), uc(-1.0, 1.0), ux(-box, box);
   Shell s;
   s.l = l;
   s.ncontr = ncontr;

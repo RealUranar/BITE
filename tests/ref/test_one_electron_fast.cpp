@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -346,8 +347,8 @@ TEST_CASE("multipole orders 3 and 4 vs libcint int1e_rrr / int1e_rrrr: molecules
 
 TEST_CASE("multipole orders 3 and 4 vs libcint: random pairs la, lb <= 8, general contractions") {
   std::mt19937_64 rng(2025);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
-  std::uniform_real_distribution<double> ux(-2.0, 2.0);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_real_distribution<double> ux(-2.0, 2.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la = 0; la <= 8; ++la)
       for (int lb = 0; lb <= 8; ++lb) {
@@ -363,8 +364,8 @@ TEST_CASE("multipole orders 3 and 4 vs libcint: random pairs la, lb <= 8, genera
 
 TEST_CASE("one-electron vs double-double: overlap, kinetic, multipoles 1..4; l <= 8, both angular types") {
   std::mt19937_64 rng(1618);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
-  std::uniform_real_distribution<double> ux(-2.0, 2.0);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_real_distribution<double> ux(-2.0, 2.0);
   kernel::Workspace ws;
   int cls = 0;
   for (int la = 0; la <= 8; ++la)
@@ -392,7 +393,7 @@ TEST_CASE("one-electron vs double-double: overlap, kinetic, multipoles 1..4; l <
 
 TEST_CASE("one-electron vs double-double: wide exponent range (1e-2 .. 1e6) and separations up to 6 bohr") {
   std::mt19937_64 rng(2718);
-  std::uniform_real_distribution<double> ule(std::log(1e-2), std::log(1e6)), ux(-3.0, 3.0), uc(0.3, 1.0);
+  bite::testing::uniform_real_distribution<double> ule(std::log(1e-2), std::log(1e6)), ux(-3.0, 3.0), uc(0.3, 1.0);
   kernel::Workspace ws;
   int rep = 0;
   for (int la = 0; la <= 6; la += 2)
@@ -427,7 +428,7 @@ TEST_CASE("one-electron vs double-double: wide exponent range (1e-2 .. 1e6) and 
 
 TEST_CASE("spherical multipoles equal cart_to_sph_2 of the cartesian block, bit for bit") {
   std::mt19937_64 rng(97);
-  std::uniform_real_distribution<double> ux(-1.5, 1.5);
+  bite::testing::uniform_real_distribution<double> ux(-1.5, 1.5);
   kernel::Workspace ws;
   for (int la = 0; la <= 5; ++la)
     for (int lb = 0; lb <= 5; ++lb) {

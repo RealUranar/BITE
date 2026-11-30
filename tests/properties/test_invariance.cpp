@@ -13,6 +13,7 @@
 #include <doctest.h>
 
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ struct Setup {
 };
 
 std::vector<PointCharge> random_charges(std::mt19937_64& rng, int n) {
-  std::uniform_real_distribution<double> uq(-2.0, 3.0);
+  bite::testing::uniform_real_distribution<double> uq(-2.0, 3.0);
   std::vector<PointCharge> q;
   for (int i = 0; i < n; ++i) q.push_back({uq(rng), random_vec(rng, 3.0)});
   return q;
@@ -47,7 +48,7 @@ OpSpec make_op(std::mt19937_64& rng, Op op, int order = 0, double omega = 0.0) {
 }
 
 std::vector<Shell> make_shells(std::mt19937_64& rng, const std::vector<int>& ls, double box = 2.0) {
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   std::vector<Shell> sh;
   for (int l : ls) sh.push_back(random_shell(rng, {l, unp(rng), unc(rng)}, box));
   return sh;
@@ -179,7 +180,7 @@ TEST_CASE("rotation invariance: blocks of s shells are invariant (values, not on
 TEST_CASE("rotation: full tensor transformation law for s/p shells ((y,z,x) ordering), all kernels") {
   std::mt19937_64 rng(20240104);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> ul(0, 1);
+  bite::testing::uniform_int_distribution<int> ul(0, 1);
   int ncase = 0;
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (const OpSpec& op : all_ops(rng, false))

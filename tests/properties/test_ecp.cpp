@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <tuple>
 #include <vector>
@@ -420,7 +421,7 @@ TEST_CASE("ecp: hermiticity, rotation and translation invariance, threads") {
 
 TEST_CASE("ecp: gradient against finite differences, translational invariance, threads") {
   std::mt19937_64 rng(99);
-  std::uniform_real_distribution<double> ud(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> ud(-1.0, 1.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     // atoms 0 (A), 1 (B), 2 (C); atom 3 carries only an ECP (all three powers). Rb ECP on atom 2.
     const std::vector<Shell> sh = {shell(0, kA, {40.0, 2.0, 0.3}, {0.2, 0.6, 0.4}, 1, 0),
@@ -552,7 +553,7 @@ BasisSet oracle_basis(const BasisSet& in, int partner) { return capped(in, partn
 
 DVec random_density(std::size_t n, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> ud(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> ud(-1.0, 1.0);
   DVec D(n * n);
   for (std::size_t i = 0; i < n; ++i)
     for (std::size_t j = 0; j <= i; ++j) D[i * n + j] = D[j * n + i] = ud(rng);

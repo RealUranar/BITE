@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
 #include <vector>
@@ -130,7 +131,7 @@ TEST_CASE("boys_simd: T = 0 and denormal T give exactly 1/(2m+1)") {
 
 TEST_CASE("boys_simd: exact mode is bit-identical to scalar boys()") {
   std::mt19937_64 rng(4711);
-  std::uniform_real_distribution<double> u(0.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
   for (int mmax : {0, 1, 2, 5, 12, 24, 33, 40}) {
     const std::size_t n = 1003;
     std::vector<double> T(n);
@@ -167,7 +168,7 @@ TEST_CASE("boys_simd: exact mode is bit-identical to scalar boys()") {
 
 TEST_CASE("boys_simd: fast mode vs scalar, huge T, tails and strides") {
   std::mt19937_64 rng(99);
-  std::uniform_real_distribution<double> u(0.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
   double worst = 0.0;
   for (int mmax : {0, 1, 3, 4, 7, 8, 9, 15, 16, 24, 31, 40}) {
     for (std::size_t n : {1, 2, 3, 4, 5, 7, 8, 9, 13, 16, 17, 64, 333}) {
@@ -213,7 +214,7 @@ TEST_CASE("boys_simd: fast mode vs scalar, huge T, tails and strides") {
 TEST_CASE("boys_simd: timing (ns per T value)") {
   constexpr std::size_t kN = 1 << 12;
   std::mt19937_64 rng(4242);
-  std::uniform_real_distribution<double> u(0.0, 50.0);
+  bite::testing::uniform_real_distribution<double> u(0.0, 50.0);
   std::vector<double> T(kN), F((kM + 1) * kN);
   for (auto& t : T) t = u(rng);
   std::ostringstream os;

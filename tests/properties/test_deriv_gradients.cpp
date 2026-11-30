@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -62,14 +63,14 @@ std::vector<PointCharge> nuclei(const std::vector<Atom>& atoms) {
 
 Vec random_matrix(std::size_t n, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec m(n * n);
   for (double& x : m) x = u(rng);
   return m;
 }
 Vec random_vector(std::size_t n, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec v(n);
   for (double& x : v) x = u(rng);
   return v;
@@ -99,7 +100,7 @@ Vec contract_ip1(const Basis& b, const Vec& T, const Vec& M, int natom) {
 // rotation-invariant "density": D_(i m),(j m') = W_ij delta_mm' for spherical shells of equal l
 Vec invariant_density(const Basis& b, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   const std::size_t n = b.nbf();
   Vec D(n * n, 0.0);
   for (std::size_t i = 0; i < b.nshell(); ++i)
@@ -118,7 +119,7 @@ Vec invariant_density(const Basis& b, unsigned seed) {
 }
 Vec s_only_vector(const Basis& b, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec c(b.nbf(), 0.0);
   for (std::size_t s = 0; s < b.nshell(); ++s) {
     const ShellView v = b.shell(s);

@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <vector>
 
 #include "common/contracted.hpp"
@@ -31,7 +32,7 @@ ExecOptions exact() {
 Vec psd_density(const Basis& b, std::uint64_t seed, std::size_t nocc) {
   const std::size_t n = b.nbf();
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec C(n * nocc);
   for (double& x : C) x = u(rng);
   Vec D(n * n, 0.0);
@@ -167,7 +168,7 @@ TEST_CASE("contracted identities: rotation invariance of the Coulomb / exchange 
 
 TEST_CASE("build_jk: nonsymmetric_k gives K of D as passed (against the dense tensor)") {
   std::mt19937_64 rng(4711);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     const Basis orb = random_basis(rng, {{0, 2, 2}, {1, 2, 1}, {2, 1, 1}, {1, 1, 2}, {0, 1, 1}}, ang);
     const std::size_t n = orb.nbf(), n2 = n * n, nd = 2;

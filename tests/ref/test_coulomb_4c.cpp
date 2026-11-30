@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -271,7 +272,7 @@ void quartets_check(const std::string& name, const Basis& b, const std::vector<Q
 }
 
 std::vector<Quartet> random_quartets(std::mt19937_64& rng, std::size_t nshell, int count) {
-  std::uniform_int_distribution<std::size_t> u(0, nshell - 1);
+  bite::testing::uniform_int_distribution<std::size_t> u(0, nshell - 1);
   std::vector<Quartet> qs;
   for (int i = 0; i < count; ++i) qs.push_back({u(rng), u(rng), u(rng), u(rng)});
   return qs;
@@ -279,7 +280,7 @@ std::vector<Quartet> random_quartets(std::mt19937_64& rng, std::size_t nshell, i
 
 // Random l <= 3 class (la lb | lc ld), shells 0..3 of the returned shell list.
 std::vector<Shell> low_l_case(std::mt19937_64& rng, int la, int lb, int lc, int ld) {
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   std::vector<Shell> sh = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)}),
                            random_shell(rng, {lc, unp(rng), unc(rng)}), random_shell(rng, {ld, unp(rng), unc(rng)})};
   const int sel = (la + 2 * lb + 3 * lc + 5 * ld) % 7;  // coincident-centre patterns
@@ -328,7 +329,7 @@ TEST_CASE("coulomb_4c vs libcint: Fe(CO)5 / def2-SVP sampled quartets") {
   std::size_t nfe = 0;
   while (bs.shell(nfe).atom == 0) ++nfe;
   std::vector<Quartet> qs = random_quartets(rng, bs.nshell(), 120);
-  std::uniform_int_distribution<std::size_t> ufe(0, nfe - 1), ua(0, bs.nshell() - 1);
+  bite::testing::uniform_int_distribution<std::size_t> ufe(0, nfe - 1), ua(0, bs.nshell() - 1);
   for (int k = 0; k < 60; ++k) qs.push_back({ufe(rng), ufe(rng), ua(rng), k % 2 ? ufe(rng) : ua(rng)});
   quartets_check("Fe(CO)5/def2-svp", bs, qs);
   const Basis bc = make_basis(fe_co5(), set, Angular::Cartesian);
@@ -349,7 +350,7 @@ TEST_CASE("coulomb_4c vs libcint: water / cc-pV6Z sampled quartets incl. h and i
   std::vector<Quartet> qs = random_quartets(rng, b.nshell(), 40);
   const std::size_t io = i_shells[0];
   qs.push_back({io, io, io, io});  // (ii|ii) on oxygen
-  std::uniform_int_distribution<std::size_t> uh(0, h_shells.size() - 1), ua(0, b.nshell() - 1);
+  bite::testing::uniform_int_distribution<std::size_t> uh(0, h_shells.size() - 1), ua(0, b.nshell() - 1);
   for (int k = 0; k < 20; ++k) {
     Quartet q = {h_shells[uh(rng)], ua(rng), h_shells[uh(rng)], ua(rng)};
     if (k % 3 == 0) q[1] = io;
@@ -379,7 +380,7 @@ TEST_CASE("coulomb_4c vs libcint: random shells, all classes with l <= 3, both a
 TEST_CASE("coulomb_4c vs libcint: random shells, sample of classes with l <= 6") {
   const CaseTimer timer("random l<=6");
   std::mt19937_64 rng(8086);
-  std::uniform_int_distribution<int> ul(0, 6), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> ul(0, 6), unc(1, 2);
   for (int n = 0; n < 160; ++n) {
     int l[4];
     for (int& x : l) x = ul(rng);
@@ -387,7 +388,7 @@ TEST_CASE("coulomb_4c vs libcint: random shells, sample of classes with l <= 6")
     const int Ltot = l[0] + l[1] + l[2] + l[3];
     // keep the cost bounded: fewer primitives for high total angular momentum
     const int npmax = n == 0 ? 1 : Ltot > 16 ? 1 : Ltot > 10 ? 2 : 3;
-    std::uniform_int_distribution<int> unp(1, npmax);
+    bite::testing::uniform_int_distribution<int> unp(1, npmax);
     std::vector<Shell> sh;
     // (66|66) once with nprim = 1, compact geometry so that the block is not negligible
     for (int x : l) sh.push_back(random_shell(rng, {x, unp(rng), n == 0 ? 1 : unc(rng)}, n == 0 ? 0.4 : 2.0));
@@ -442,7 +443,7 @@ TEST_CASE("coulomb_4c: omega = +-0.3 vs libcint and erf + erfc = full") {
   kernel::Workspace ws;
   double worst = 0.0;
   for (int k = 0; k < 30; ++k) {
-    std::uniform_int_distribution<int> ul(0, 5), unp(1, 2), unc(1, 2);
+    bite::testing::uniform_int_distribution<int> ul(0, 5), unp(1, 2), unc(1, 2);
     std::vector<Shell> sh;
     for (int x = 0; x < 4; ++x) sh.push_back(random_shell(rng, {ul(rng), unp(rng), unc(rng)}));
     if (k % 5 == 0) sh[2].center = sh[0].center;

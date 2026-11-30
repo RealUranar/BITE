@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -50,7 +51,7 @@ void check_sum_zero(const std::string& label, const std::vector<Vec>& per_centre
 
 TEST_CASE("deriv invariance: three- and four-centre classes, direct single-centre blocks sum to zero") {
   std::mt19937_64 rng(501);
-  std::uniform_int_distribution<int> ul(0, 4), unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> ul(0, 4), unp(1, 3), unc(1, 2);
   kernel::Workspace ws;
   const double omegas[] = {0.0, 0.3, -0.3};
   for (int t = 0; t < 24; ++t) {
@@ -80,7 +81,7 @@ TEST_CASE("deriv invariance: three- and four-centre classes, direct single-centr
 
 TEST_CASE("deriv invariance: two-centre classes, d/dA(a,b) = -[d/dA(b,a)]^T with both computed directly") {
   std::mt19937_64 rng(502);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   kernel::Workspace ws;
   int t = 0;
   for (int l = 0; l <= 5; ++l)

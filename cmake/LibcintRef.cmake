@@ -89,6 +89,11 @@ endif()
 target_compile_options(cint PRIVATE -w)
 if(MSVC)
   target_compile_options(cint PRIVATE $<$<CONFIG:Debug>:/O2>)
+else()
+  # no fused multiply-add in the reference: on arm64 (FMA is baseline) clang contracts by default, and libcint's
+  # one-electron digit loss then grows past the test bounds (multipole order 2, la = 1, lb = 4: 2.0e-10 of S
+  # on an Apple M2 against a bound of 1e-10; found 2026-11-30)
+  target_compile_options(cint PRIVATE -ffp-contract=off)
 endif()
 # public headers of the source tree (cint_funcs.h); generated cint.h is in the build tree
 target_include_directories(cint PUBLIC "$<BUILD_INTERFACE:${_lc_src}/include>")
@@ -101,6 +106,9 @@ set(BITE_LIBCINT_GENERATED_INCLUDE "${CMAKE_BINARY_DIR}/_deps/libcint/include" C
 if(BITE_BUILD_TESTS)
   get_filename_component(_llvm_root "${CMAKE_CXX_COMPILER}/../.." ABSOLUTE)
   find_program(BITE_LLVM_NM llvm-nm HINTS "${_llvm_root}/bin" "${CMAKE_SOURCE_DIR}/.mambaenv/llvm/Library/bin")
+  if(NOT BITE_LLVM_NM AND APPLE)
+    find_program(BITE_LLVM_NM nm)   # Xcode's nm is llvm-nm; its llvm-nm is not on the PATH
+  endif()
   if(BITE_LLVM_NM)
     enable_testing()
     add_test(NAME ref.no_cint_symbols

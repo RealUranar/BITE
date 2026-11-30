@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <numeric>
 #include <random>
+#include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
 #include <vector>
@@ -32,11 +34,19 @@ std::vector<ErfcRef> load_ref() {
   std::string line;
   while (std::getline(in, line)) {
     if (line.empty() || line[0] == '#') continue;
-    std::istringstream is(line);
+    // strtod, not operator>>: libc++ sets failbit on the subnormal values of this file (macOS, 2026-11-30)
+    const char* p = line.c_str();
+    auto next = [&p] {
+      char* end = nullptr;
+      const double v = std::strtod(p, &end);
+      REQUIRE(end != p);
+      p = end;
+      return v;
+    };
     ErfcRef r{};
-    is >> r.T >> r.u;
-    for (double& g : r.G) is >> g;
-    REQUIRE(!is.fail());
+    r.T = next();
+    r.u = next();
+    for (double& g : r.G) g = next();
     v.push_back(r);
   }
   return v;
@@ -127,7 +137,7 @@ TEST_CASE("boys_erfc: limits u -> 0 (plain Boys) and T = 0 (closed form)") {
 TEST_CASE("erfc Hermite seeds: direct values, scalar == batch, erf + erfc = 1/r") {
   using namespace bite::md;
   std::mt19937 rng(11);
-  std::uniform_real_distribution<double> U(0.0, 1.0);
+  std::uniform_real_distribution<double> U(0.0, 1.0);  // 32-bit engine: std's, any data will do here
   const int L = 8;
   const std::size_t n = 29;
   for (double omega : {-0.3, -5.0, -1000.0}) {

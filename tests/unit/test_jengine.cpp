@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <random>
+#include "common/portable_random.hpp"
 #include <span>
 #include <string>
 #include <vector>
@@ -113,7 +114,7 @@ TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coin
     std::vector<int> order(cd.size());
     for (std::size_t k = 0; k < cd.size(); ++k) order[k] = static_cast<int>(k);
     std::mt19937_64 rng(5);
-    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
     const std::size_t naux = su.aux.nbf();
     for (double omega : {0.0, 0.4, -0.4}) {
       double worst_g = 0.0, worst_j = 0.0;

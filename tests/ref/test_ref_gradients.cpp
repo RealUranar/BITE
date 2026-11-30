@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -60,7 +61,7 @@ std::vector<PointCharge> nuclei(const std::vector<Atom>& atoms) {
 
 Vec rand_vec(std::size_t n, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec v(n);
   for (double& x : v) x = u(rng);
   return v;

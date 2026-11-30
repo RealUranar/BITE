@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -49,7 +50,7 @@ ExecOptions with_omega(double w) {
 
 Vec random_matrix(std::size_t n, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec m(n * n);
   for (double& x : m) x = u(rng);
   return m;
@@ -153,7 +154,7 @@ namespace {
 void sample_blocks(const std::string& tag, const Basis& orb, const Basis& aux, std::span<const PointCharge> q,
                    unsigned seed, int nsample, bool with_4c) {
   std::mt19937_64 rng(seed);
-  std::uniform_int_distribution<std::size_t> uo(0, orb.nshell() - 1), ux(0, aux.nshell() - 1);
+  bite::testing::uniform_int_distribution<std::size_t> uo(0, orb.nshell() - 1), ux(0, aux.nshell() - 1);
   ref::CintEnv env({&orb, &aux});
   DerivEngine eng(orb.angular());
   const double omegas[] = {0.0, 0.3, -0.3};

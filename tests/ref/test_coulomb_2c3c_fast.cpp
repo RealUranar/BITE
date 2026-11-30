@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -80,7 +81,7 @@ const char* an(Angular a) { return a == Angular::Spherical ? "sph" : "cart"; }
 // points (ShellView ket and prebuilt one-centre ket); random l, contractions, coincident centres.
 TEST_CASE("coulomb_3c(pair, aux) vs libcint: random pairs reused over several auxiliary shells") {
   std::mt19937_64 rng(4242);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ulc(0, 8);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ulc(0, 8);
   const double omegas[] = {0.0, 0.3, -0.3};
   kernel::Workspace ws, wpair;
   int cls = 0;
@@ -179,7 +180,7 @@ TEST_CASE("coulomb_3c(pair, aux): (6,6|8) general contraction, cartesian and sph
 
 TEST_CASE("coulomb_2c(one-centre, one-centre) vs libcint: la, lb <= 10, contractions, omega") {
   std::mt19937_64 rng(2025);
-  std::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
+  bite::testing::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
   const double omegas[] = {0.0, 0.3, -0.3};
   kernel::Workspace ws;
   int cls = 0;

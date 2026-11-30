@@ -4,6 +4,7 @@
 #include <doctest.h>
 
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -65,7 +66,7 @@ void partitions(int n, std::vector<int>& cur, int maxsite, std::vector<std::vect
 TEST_CASE("edge: coincident centres in every combination (all set partitions), finite + parity zeros") {
   std::mt19937_64 rng(31415);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> ul(0, 5), unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> ul(0, 5), unp(1, 3), unc(1, 2);
   int nblocks = 0;
   for (int n : {2, 3, 4}) {
     std::vector<std::vector<int>> parts;
@@ -158,7 +159,7 @@ TEST_CASE("edge: repeated shells in several slots") {
 TEST_CASE("edge: exponents spanning 1e-3 ... 1e6, every output finite") {
   std::mt19937_64 rng(1618);
   kernel::Workspace ws;
-  std::uniform_real_distribution<double> uc(0.2, 1.0);
+  bite::testing::uniform_real_distribution<double> uc(0.2, 1.0);
   const std::vector<std::vector<double>> sets = {{1e-3, 1e6}, {1e-3, 0.5, 40.0, 1e6}, {1e6}, {1e-3}, {3.0, 3.5, 1e5, 2e5}};
   const std::vector<std::vector<int>> l2 = {{0, 0}, {1, 3}, {5, 6}, {6, 0}};
   const std::vector<std::vector<int>> l3 = {{0, 0, 0}, {1, 2, 3}, {4, 0, 6}};
@@ -197,7 +198,7 @@ TEST_CASE("edge: exponents spanning 1e-3 ... 1e6, every output finite") {
 TEST_CASE("edge: widely separated centres (100 bohr): finite, overlap-type blocks vanish, s-pair Coulomb -> S_ab S_cd / R") {
   std::mt19937_64 rng(1414);
   kernel::Workspace ws;
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     // 1. all kernels, random l, every shell on its own far-away site
     for (int n : {2, 3, 4}) {

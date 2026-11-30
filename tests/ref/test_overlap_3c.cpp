@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -311,8 +312,8 @@ void sample(const std::string& name, const std::vector<Atom>& atoms, const Basis
     if (orb.shell(i).l == orb.max_l()) top_orb.push_back(i);
   for (std::size_t i = 0; i < aux.nshell(); ++i)
     if (aux.shell(i).l == aux.max_l()) top_aux.push_back(i);
-  std::uniform_int_distribution<std::size_t> uo(0, orb.nshell() - 1), ua(0, aux.nshell() - 1);
-  std::uniform_int_distribution<std::size_t> uto(0, top_orb.size() - 1), uta(0, top_aux.size() - 1);
+  bite::testing::uniform_int_distribution<std::size_t> uo(0, orb.nshell() - 1), ua(0, aux.nshell() - 1);
+  bite::testing::uniform_int_distribution<std::size_t> uto(0, top_orb.size() - 1), uta(0, top_aux.size() - 1);
   for (int s = 0; s < nsample + nhigh; ++s) {
     const bool top = s < nhigh;
     const std::size_t i = top ? top_orb[uto(rng)] : uo(rng);
@@ -351,7 +352,7 @@ TEST_CASE("overlap_3c vs libcint/double-double: sampled triples, benzene def2-TZ
 
 TEST_CASE("overlap_3c vs libcint/double-double: random triples la, lb <= 6, lc <= 8 (all classes)") {
   std::mt19937_64 rng(5151);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   kernel::Workspace ws;
   int cls = 0;
   for (int la = 0; la <= 6; ++la)

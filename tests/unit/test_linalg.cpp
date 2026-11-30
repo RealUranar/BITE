@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <random>
+#include "common/portable_random.hpp"
 #include <vector>
 
 #include "drivers/linalg.hpp"
@@ -18,7 +19,7 @@ using Vec = std::vector<double>;
 
 Vec random_matrix(int m, int n, unsigned seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec a(static_cast<std::size_t>(m) * static_cast<std::size_t>(n));
   for (double& x : a) x = u(rng);
   return a;

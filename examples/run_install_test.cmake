@@ -1,7 +1,8 @@
 # ctest entry install.consumer: install the build tree, then configure/build/run both example
 # consumers against the installation with the same toolchain and check the printed numbers.
 # Invoked as: cmake -DBUILD_DIR=.. -DSOURCE_DIR=.. -DINSTALL_DIR=.. -DCXX_COMPILER=.. -DMAKE_PROGRAM=..
-#             -DGENERATOR=.. -DBUILD_TYPE=.. -DLINKER=.. -DARCHIVER=.. -DENV_PREFIX=.. -P run_install_test.cmake
+#             -DGENERATOR=.. -DBUILD_TYPE=.. -DLINKER=.. -DARCHIVER=.. -DENV_PREFIX=.. [-DOPENMP_ROOT=..]
+#             -P run_install_test.cmake
 
 # expected results: water / def2-SVP, spherical, Unit normalisation
 set(EXPECTED_NBF 24)
@@ -68,6 +69,10 @@ if(LINKER AND NOT LINKER MATCHES "NOTFOUND")
 endif()
 if(ARCHIVER AND NOT ARCHIVER MATCHES "NOTFOUND")
   list(APPEND tool_args -DCMAKE_AR=${ARCHIVER})
+endif()
+# macOS + Homebrew libomp: the installed config looks for OpenMP and needs the same root as this build
+if(OPENMP_ROOT)
+  list(APPEND tool_args -DOpenMP_ROOT=${OPENMP_ROOT})
 endif()
 # C compiler matching the C++ one (clang-cl compiles both)
 get_filename_component(cxx_name "${CXX_COMPILER}" NAME)

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -191,7 +192,7 @@ TEST_CASE("deriv_fast: RI-J gradient screening (Schwarz x density) changes the r
   const Basis orb = make_basis(atoms, load("def2-svp"), Angular::Spherical);
   const Basis aux = make_basis(atoms, load("def2-universal-jkfit"), Angular::Spherical);
   std::mt19937_64 rng(9204);
-  std::normal_distribution<double> nd(0.0, 0.2);
+  bite::testing::normal_distribution<double> nd(0.0, 0.2);
   const std::size_t n = orb.nbf(), m = aux.nbf();
   std::vector<double> D(n * n), c(m);
   for (std::size_t i = 0; i < n; ++i)

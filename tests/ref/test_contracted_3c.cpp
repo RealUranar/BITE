@@ -15,6 +15,7 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "bite/bite.hpp"
+#include "common/portable_random.hpp"
 
 using namespace bite;
 using namespace bite::testing;
@@ -52,7 +53,7 @@ void run_case(const Case& cs, FitMetric metric, double omega, bool thresholds) {
   Vec c(2 * m);
   {
     std::mt19937_64 rng(3);
-    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
     for (double& x : c) x = u(rng);
   }
   // realistic coefficients: gamma of the core density scaled (same magnitude as fitted ones)

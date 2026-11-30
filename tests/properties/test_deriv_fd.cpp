@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -100,7 +101,7 @@ const char* an(Angular a) { return a == Angular::Spherical ? "sph" : "cart"; }
 
 TEST_CASE("deriv fd: overlap, kinetic, nuclear (+charges), multipole (+origin), (a|b)") {
   std::mt19937_64 rng(77);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   kernel::Workspace ws;
   int cls = 0;
   for (int la = 0; la <= 5; ++la)
@@ -153,7 +154,7 @@ TEST_CASE("deriv fd: overlap, kinetic, nuclear (+charges), multipole (+origin), 
 
 TEST_CASE("deriv fd: (ab|c), int abc, all centres") {
   std::mt19937_64 rng(78);
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2), ulc(0, 7);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2), ulc(0, 7);
   kernel::Workspace ws;
   const double omegas[] = {0.0, 0.3, -0.3};
   int cls = 0;
@@ -182,7 +183,7 @@ TEST_CASE("deriv fd: (ab|c), int abc, all centres") {
 
 TEST_CASE("deriv fd: (ab|cd), all centres") {
   std::mt19937_64 rng(79);
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2), ul(0, 3);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2), ul(0, 3);
   kernel::Workspace ws;
   const double omegas[] = {0.0, 0.3, -0.3};
   for (int t = 0; t < 16; ++t) {

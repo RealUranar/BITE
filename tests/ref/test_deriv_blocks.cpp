@@ -26,6 +26,7 @@
 #include <functional>
 #include <map>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -171,7 +172,7 @@ Vec to_vec(std::span<const double> s) { return Vec(s.begin(), s.end()); }
 
 TEST_CASE("deriv blocks vs libcint: overlap, kinetic, nuclear (all centres incl. charges), l <= 5") {
   std::mt19937_64 rng(9001);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   kernel::Workspace ws;
   int cls = 0;
   for (int la = 0; la <= 5; ++la)
@@ -209,7 +210,7 @@ TEST_CASE("deriv blocks vs libcint: overlap, kinetic, nuclear (all centres incl.
 
 TEST_CASE("deriv blocks vs libcint: (a|b), la, lb <= 7, omega 0 / +-0.3") {
   std::mt19937_64 rng(9002);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   const double omegas[] = {0.0, 0.3, -0.3};
   kernel::Workspace ws;
   int cls = 0;
@@ -234,7 +235,7 @@ TEST_CASE("deriv blocks vs libcint: (a|b), la, lb <= 7, omega 0 / +-0.3") {
 
 TEST_CASE("deriv blocks vs libcint: (ab|c) and int abc, la, lb <= 5, lc <= 7, all centres") {
   std::mt19937_64 rng(9003);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ulc(0, 7);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ulc(0, 7);
   const double omegas[] = {0.0, 0.3, -0.3};
   kernel::Workspace ws;
   int cls = 0;
@@ -273,7 +274,7 @@ TEST_CASE("deriv blocks vs libcint: (ab|c) and int abc, la, lb <= 5, lc <= 7, al
 
 TEST_CASE("deriv blocks vs libcint: (ab|cd), all centres, l <= 3 (and single l = 4, 5 indices)") {
   std::mt19937_64 rng(9004);
-  std::uniform_int_distribution<int> unp(1, 2), unc(1, 2), ul(0, 3);
+  bite::testing::uniform_int_distribution<int> unp(1, 2), unc(1, 2), ul(0, 3);
   const double omegas[] = {0.0, 0.3, -0.3};
   kernel::Workspace ws;
   for (int t = 0; t < 60; ++t) {

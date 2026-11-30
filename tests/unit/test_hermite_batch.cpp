@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <random>
+#include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
 #include <vector>
@@ -28,7 +29,7 @@ struct Pairs {
 };
 
 Pairs random_pairs(std::mt19937_64& rng, std::size_t n) {
-  std::uniform_real_distribution<double> u(0.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
   Pairs p;
   for (std::size_t i = 0; i < n; ++i) {
     p.alpha.push_back(std::pow(10.0, -2.0 + 6.0 * u(rng)));
@@ -147,7 +148,7 @@ TEST_CASE("hermite_batch: per-pair and common-alpha batches reproduce scalar her
 
 TEST_CASE("hermite_batch: weighted sum over points equals the scalar sum") {
   std::mt19937_64 rng(77);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   double worst = 0.0;
   for (double omega : {0.0, 0.5, -0.5}) {
     for (int L : {0, 1, 2, 4, 7, 12, 16}) {

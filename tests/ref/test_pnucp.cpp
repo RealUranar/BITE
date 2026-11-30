@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -66,8 +67,8 @@ TEST_CASE("pnucp vs libcint: benzene / def2-SVP") { molecule("benzene", benzene(
 
 TEST_CASE("pnucp vs libcint: random shells, l = 0..6, general contractions, integer charges") {
   std::mt19937_64 rng(2026);
-  std::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
-  std::uniform_real_distribution<double> ux(-2.0, 2.0);
+  bite::testing::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
+  bite::testing::uniform_real_distribution<double> ux(-2.0, 2.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la = 0; la <= 6; ++la)
       for (int lb = 0; lb <= 6; ++lb) {

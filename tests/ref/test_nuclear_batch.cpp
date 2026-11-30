@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -76,7 +77,7 @@ void nuclear_scalar_ref(const ShellView& a, const ShellView& b, std::span<const 
 }
 
 std::vector<PointCharge> make_charges(std::mt19937_64& rng, std::size_t n, const Shell& A, const Shell& B) {
-  std::uniform_real_distribution<double> ux(-3.0, 3.0), uq(-2.0, 6.0);
+  bite::testing::uniform_real_distribution<double> ux(-3.0, 3.0), uq(-2.0, 6.0);
   std::vector<PointCharge> q;
   for (std::size_t i = 0; i < n; ++i) q.push_back({uq(rng), {ux(rng), ux(rng), ux(rng)}});
   // special charges (kept within the requested count)
@@ -99,7 +100,7 @@ constexpr double kLibcintHighL = 1e-6;
 constexpr double kLibcintStrict = 1e-10;  // allowance (x scale) for libcint round-off amplified by cancellation
 
 void check_pair(std::mt19937_64& rng, int la, int lb, std::size_t ncharges, Angular ang, bool coincident) {
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
   std::vector<Shell> shells = {random_shell(rng, {la, unp(rng), unc(rng)}), random_shell(rng, {lb, unp(rng), unc(rng)})};
   if (coincident) shells[1].center = shells[0].center;
   const auto q = make_charges(rng, ncharges, shells[0], shells[1]);

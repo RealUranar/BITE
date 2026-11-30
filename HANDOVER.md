@@ -17,13 +17,15 @@ locked by the app's own process ("claude agent ..."), no process was working in 
 and removed. Left: `worktree-agent-a26a3232bd72d66c4` (libecpint reference), `worktree-agent-ad4132eaa4bf9d3c1`
 (fused gradient kernel), and the detached `bench-base` worktree (not part of Lukas's word; ask before removing).
 
-*In progress: the macOS findings M2–M6* (`docs/STATUS.md`, section "macOS: first run"; Lukas: "Afterwards fix
-the Mac findings"). Plan: own distributions in `tests/common/portable_random.hpp` that reproduce libstdc++'s
+*DONE and pushed (the commit after fe0ccf0): the macOS findings M2–M7.* macOS 78/78 in both trees, Linux 77/77
+in both, Windows 77/78/77; details in `docs/STATUS.md`, section "macOS: first run". Lukas also had the DUSK
+session told (11:45) to build DUSK on the Mac and fix what breaks itself. What was done (was the plan): own distributions in `tests/common/portable_random.hpp` that reproduce libstdc++'s
 draws for `mt19937_64` (so Linux cases stay bit for bit, Windows reals move in the last digit, macOS gets the
 same cases), a `strtod` reader in `unit.test_boys_erfc`, `OpenMP_ROOT` forwarded to the install test, `nm` as
 a fallback for the symbol check. Then: `tools\verify3.ps1`, Linux on the head node, both trees on the Mac
-(`ssh AKL_MAC`, `~/agent-work/bite`, notes vault `Setup/AKL-Mac-Access-and-BITE-Build.md`). NOT pushed without
-Lukas's word.
+(`ssh AKL_MAC`, `~/agent-work/bite`, notes vault `Setup/AKL-Mac-Access-and-BITE-Build.md`). Lukas, 2026-11-30
+about 11:35: **"Push the Mac fixes once all three pass"** (Windows three configurations, both Linux trees, both
+Mac trees). If one of them does not pass: do not push, report it.
 
 *Open and not started:* backlog row 16 (`b_tensor_packed` benzene at 16 threads, 1.080; `b_tensor_packed_v0` /
 `_v1` stay in the tree for it), row 15 (DUSK's `dgemm`), and the items of the block below under "Open and not

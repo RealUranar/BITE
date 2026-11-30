@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include "common/portable_random.hpp"
 #include <vector>
 
 #include "common/contracted.hpp"
@@ -103,7 +104,7 @@ TEST_CASE("apply_inverse_root: zero rows are skipped and stay exact zeros, the r
   // rows 250.. zero
   auto nonzero = [](std::size_t r) { return r < 70 || (r < 250 && r % 3 == 0); };
   std::mt19937_64 rng(3);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec T(nrow * m, 0.0);
   for (std::size_t r = 0; r < nrow; ++r)
     if (nonzero(r))

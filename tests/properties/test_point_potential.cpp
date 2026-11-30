@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <vector>
 
 #include "common/contracted.hpp"
@@ -39,7 +40,7 @@ Vec make_points(const Basis& b, std::size_t nrand, std::uint64_t seed, double bo
   for (std::size_t s = 0; s < b.nshell(); ++s)
     for (int d = 0; d < 3; ++d) p.push_back(b.shell(s).center[d]);
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-box, box);
+  bite::testing::uniform_real_distribution<double> u(-box, box);
   for (std::size_t i = 0; i < 3 * nrand; ++i) p.push_back(u(rng));
   return p;
 }
@@ -78,7 +79,7 @@ void check_against_reference(const Basis& b, const Vec& pts, double omega, bool 
 
 Vec random_f(std::size_t rows, std::size_t n, std::uint64_t seed) {
   std::mt19937_64 rng(seed);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   Vec F(rows * n);
   for (double& x : F) x = u(rng);
   return F;
@@ -136,7 +137,7 @@ TEST_CASE("point potential screening stays within the documented bound") {
   // points scattered around the shell centres, F decaying with the distance from each function's centre
   Vec pts;
   std::mt19937_64 rng(41);
-  std::uniform_real_distribution<double> u(-2.5, 2.5);
+  bite::testing::uniform_real_distribution<double> u(-2.5, 2.5);
   for (int rep = 0; rep < 8; ++rep)
     for (std::size_t s = 0; s < b.nshell(); ++s)
       for (int d = 0; d < 3; ++d) pts.push_back(b.shell(s).center[d] + u(rng));
@@ -171,7 +172,7 @@ TEST_CASE("point potentials are bit-identical for 1, 2, 3 and 8 threads") {
   const std::size_t n = b.nbf();
   Vec pts;
   std::mt19937_64 rng(51);
-  std::uniform_real_distribution<double> u(-4.0, 4.0);
+  bite::testing::uniform_real_distribution<double> u(-4.0, 4.0);
   for (int i = 0; i < 3 * 600; ++i) pts.push_back(u(rng));
   const std::size_t np = pts.size() / 3;
   const Vec F = random_f(np, n, 7);

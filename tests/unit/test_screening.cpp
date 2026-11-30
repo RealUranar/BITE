@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <thread>
 #include <vector>
@@ -110,7 +111,7 @@ double diff(const Vec& a, const Vec& b) {
 
 TEST_CASE("screening: Schwarz factors bound (ab|cd), (ab|P), (P|Q) for 1/r, erf, erfc; envelopes bound overlaps") {
   std::mt19937_64 rng(4242);
-  std::uniform_int_distribution<int> ul(0, 4), unp(1, 3), unc(1, 2);
+  bite::testing::uniform_int_distribution<int> ul(0, 4), unp(1, 3), unc(1, 2);
   kernel::Workspace ws;
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     std::vector<Shell> sh;

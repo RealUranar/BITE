@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <random>
+#include "common/portable_random.hpp"
 #include <vector>
 
 #include "bite/basis.hpp"
@@ -21,9 +22,9 @@ struct ShellSpec {
 /// Exponents log-uniform in [0.08, 60], pairwise ratio at least 5% apart; coefficients in
 /// [-1,1] with |c| >= 0.05; centre uniform in [-box, box]^3.
 inline Shell random_shell(std::mt19937_64& rng, int l, int nprim, int ncontr, double box = 2.0) {
-  std::uniform_real_distribution<double> ulog(std::log(0.08), std::log(60.0));
-  std::uniform_real_distribution<double> uc(-1.0, 1.0);
-  std::uniform_real_distribution<double> ux(-box, box);
+  bite::testing::uniform_real_distribution<double> ulog(std::log(0.08), std::log(60.0));
+  bite::testing::uniform_real_distribution<double> uc(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> ux(-box, box);
   Shell s;
   s.l = l;
   s.ncontr = ncontr;

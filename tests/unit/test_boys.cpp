@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
 #include <thread>
@@ -146,8 +147,8 @@ TEST_CASE("boys: accuracy against 60-digit reference, every mmax") {
 
 TEST_CASE("boys: recursion identities and mmax consistency on 1e5 random T") {
   std::mt19937_64 rng(12345);
-  std::uniform_real_distribution<double> u(0.0, 1.0);
-  std::uniform_int_distribution<int> um(1, kM);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
+  bite::testing::uniform_int_distribution<int> um(1, kM);
   double F[kM + 1], G[kM + 1];
   double worst_down = 0.0, worst_up = 0.0, worst_cons = 0.0, wT = 0.0;
   for (int it = 0; it < 100000; ++it) {
@@ -203,7 +204,7 @@ TEST_CASE("boys: large-T asymptotic form") {
 
 TEST_CASE("boys: batch is bit-for-bit identical to scalar") {
   std::mt19937_64 rng(777);
-  std::uniform_real_distribution<double> u(0.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
   for (int mmax : {0, 1, 3, 12, 24, 40}) {
     for (std::size_t n : {std::size_t(1), std::size_t(7), std::size_t(64), std::size_t(1001)}) {
       std::vector<double> T(n);
@@ -224,7 +225,7 @@ TEST_CASE("boys: batch is bit-for-bit identical to scalar") {
 TEST_CASE("boys: timing (ns per call, random T in [0,50])") {
   constexpr std::size_t kN = 1 << 14;
   std::mt19937_64 rng(4242);
-  std::uniform_real_distribution<double> u(0.0, 50.0);
+  bite::testing::uniform_real_distribution<double> u(0.0, 50.0);
   std::vector<double> T(kN);
   for (auto& t : T) t = u(rng);
   double F[kM + 1];

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include "common/portable_random.hpp"
 #include <stdexcept>
 #include <vector>
 
@@ -79,7 +80,7 @@ TEST_CASE("ao_values: finite differences, subsets, deriv levels") {
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 1}, {2, 3, 2}, {4, 2, 1}, {6, 1, 1}}, ang);
     const std::size_t n = b.nbf(), np = 7;
-    std::uniform_real_distribution<double> u(-2.5, 2.5);
+    bite::testing::uniform_real_distribution<double> u(-2.5, 2.5);
     std::vector<double> pts(3 * np);
     for (double& x : pts) x = u(rng);
     std::vector<double> a2(10 * np * n), a1(4 * np * n), a0(np * n);
@@ -143,7 +144,7 @@ TEST_CASE("ao_values: a point's values do not depend on the block it is evaluate
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     const Basis b = random_basis(rng, {{0, 4, 2}, {1, 3, 1}, {3, 2, 2}, {5, 1, 1}}, ang);
     const std::size_t n = b.nbf(), np = 11;
-    std::uniform_real_distribution<double> u(-3.0, 3.0);
+    bite::testing::uniform_real_distribution<double> u(-3.0, 3.0);
     std::vector<double> pts(3 * np);
     for (double& x : pts) x = u(rng);
     std::vector<double> all(10 * np * n);
@@ -164,7 +165,7 @@ TEST_CASE("ao_values: a point's values do not depend on the block it is evaluate
 
 TEST_CASE("ao_shell_radii: values are below the threshold outside the radius") {
   std::mt19937_64 rng(7);
-  std::normal_distribution<double> n01(0.0, 1.0);
+  bite::testing::normal_distribution<double> n01(0.0, 1.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 1}, {3, 3, 2}, {5, 2, 1}}, ang);
     for (double thr : {1e-6, 1e-12}) {
@@ -195,7 +196,7 @@ TEST_CASE("ao_shell_radii: values are below the threshold outside the radius") {
 
 TEST_CASE("ao_shell_radii: deriv = 0 unchanged, deriv bounds values and derivatives") {
   std::mt19937_64 rng(11);
-  std::normal_distribution<double> n01(0.0, 1.0);
+  bite::testing::normal_distribution<double> n01(0.0, 1.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 2}, {2, 3, 2}, {3, 3, 2}, {4, 2, 3}}, ang);
     for (double thr : {1e-6, 1e-12}) {

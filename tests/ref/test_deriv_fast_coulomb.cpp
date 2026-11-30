@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <map>
 #include <random>
+#include "common/portable_random.hpp"
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -202,7 +203,7 @@ TEST_CASE("deriv_fast: (ab|cd) vs reference, masks full / single / B+D") {
 
 TEST_CASE("deriv_fast: contracted (RI-J) gradient pieces vs explicit contraction") {
   std::mt19937_64 rng(9105);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   kernel::Workspace ws, wp;
   struct Cls {
     int la, lb, lc;

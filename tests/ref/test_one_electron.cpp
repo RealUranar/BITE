@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -406,8 +407,8 @@ TEST_CASE("one-electron vs libcint: far water dimer / def2-SVP") {
 
 TEST_CASE("one-electron vs libcint: random shell pairs la, lb <= 8, general contractions") {
   std::mt19937_64 rng(777);
-  std::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
-  std::uniform_real_distribution<double> ux(-2.0, 2.0);
+  bite::testing::uniform_int_distribution<int> unp(1, 4), unc(1, 3);
+  bite::testing::uniform_real_distribution<double> ux(-2.0, 2.0);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int la = 0; la <= 8; ++la)
       for (int lb = 0; lb <= 8; ++lb) {
@@ -430,8 +431,8 @@ TEST_CASE("one-electron vs libcint: random shell pairs la, lb <= 8, general cont
 
 TEST_CASE("one-electron vs double-double reference: cartesian overlap/kinetic/dipole, la, lb <= 8") {
   std::mt19937_64 rng(4242);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
-  std::uniform_real_distribution<double> ux(-2.0, 2.0);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2);
+  bite::testing::uniform_real_distribution<double> ux(-2.0, 2.0);
   kernel::Workspace ws;
   double worst_ours[3] = {0, 0, 0}, worst_cint[3] = {0, 0, 0};
   for (int la = 0; la <= 8; ++la)

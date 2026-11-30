@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <random>
+#include "common/portable_random.hpp"
 #include <vector>
 
 #include "integrals/workspace.hpp"
@@ -50,9 +51,9 @@ TEST_CASE("hermite: index helpers") {
 
 TEST_CASE("hermite: E coefficients reproduce the Gaussian product pointwise") {
   std::mt19937_64 rng(2024);
-  std::uniform_real_distribution<double> ulog(std::log(0.05), std::log(80.0));
-  std::uniform_real_distribution<double> ux(-1.5, 1.5);
-  std::uniform_real_distribution<double> u01(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> ulog(std::log(0.05), std::log(80.0));
+  bite::testing::uniform_real_distribution<double> ux(-1.5, 1.5);
+  bite::testing::uniform_real_distribution<double> u01(-1.0, 1.0);
   double worst = 0.0;
   for (int la = 0; la <= 8; ++la)
     for (int lb = 0; lb <= 8; ++lb)

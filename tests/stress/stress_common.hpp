@@ -13,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
 #include <vector>
@@ -62,9 +63,9 @@ inline std::uint64_t case_seed(std::uint64_t seed, const std::string& cls, long 
 struct Rng {
   std::mt19937_64 g;
   explicit Rng(std::uint64_t s) : g(s) {}
-  double u() { return std::uniform_real_distribution<double>(0.0, 1.0)(g); }
-  double u(double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); }
-  int i(int a, int b) { return std::uniform_int_distribution<int>(a, b)(g); }  // inclusive
+  double u() { return bite::testing::uniform_real_distribution<double>(0.0, 1.0)(g); }
+  double u(double a, double b) { return bite::testing::uniform_real_distribution<double>(a, b)(g); }
+  int i(int a, int b) { return bite::testing::uniform_int_distribution<int>(a, b)(g); }  // inclusive
   bool chance(double p) { return u() < p; }
   double logu(double lo, double hi) { return std::exp(u(std::log(lo), std::log(hi))); }
   template <class T>

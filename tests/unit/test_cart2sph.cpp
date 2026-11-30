@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <map>
 #include <random>
+#include "common/portable_random.hpp"
 #include <tuple>
 #include <vector>
 
@@ -201,7 +202,7 @@ TEST_CASE("cart2sph: every S_lm is harmonic") {
 
 TEST_CASE("cart2sph: point evaluation vs closed forms l <= 4") {
   std::mt19937_64 rng(12345);
-  std::uniform_real_distribution<double> u(-1.5, 1.5);
+  bite::testing::uniform_real_distribution<double> u(-1.5, 1.5);
   for (int rep = 0; rep < 20; ++rep) {
     const double x = u(rng), y = u(rng), z = u(rng);
     for (int l = 0; l <= 4; ++l) {
@@ -221,7 +222,7 @@ TEST_CASE("cart2sph: point evaluation vs closed forms l <= 4") {
 
 TEST_CASE("cart2sph: transform vs naive loops") {
   std::mt19937_64 rng(777);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   const std::size_t outers[] = {1, 3, 4};
   const std::size_t inners[] = {1, 2, 7, 13};
   for (int l = 0; l <= cart2sph_max_l; ++l) {
@@ -260,7 +261,7 @@ TEST_CASE("cart2sph: transform vs naive loops") {
 
 TEST_CASE("cart2sph: two-index block") {
   std::mt19937_64 rng(4242);
-  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
   for (int la = 0; la <= 5; ++la)
     for (int lb = 0; lb <= 5; ++lb) {
       const std::size_t na = ncart(la), nb = ncart(lb), sa = nsph(la), sb = nsph(lb);

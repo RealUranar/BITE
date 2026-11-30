@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include "common/portable_random.hpp"
 #include <string>
 #include <vector>
 
@@ -228,7 +229,7 @@ void check_triple(const std::string& label, const ShellView& sa, const ShellView
 
 TEST_CASE("overlap_3c pair entry points: bit-identical to the ShellView kernel (incl. list form)") {
   std::mt19937_64 rng(4711);
-  std::uniform_int_distribution<int> ul(0, 6), unp(1, 4), unc(1, 3);
+  bite::testing::uniform_int_distribution<int> ul(0, 6), unp(1, 4), unc(1, 3);
   kernel::Workspace ws, wp;
   for (Angular ang : {Angular::Spherical, Angular::Cartesian})
     for (int rep = 0; rep < 12; ++rep) {
@@ -264,7 +265,7 @@ TEST_CASE("overlap_3c pair entry points: bit-identical to the ShellView kernel (
 
 TEST_CASE("overlap_3c pair entry point vs libcint/double-double: random triples l <= 8, general contractions") {
   std::mt19937_64 rng(8086);
-  std::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ul(0, 8);
+  bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ul(0, 8);
   kernel::Workspace ws;
   // all classes with l <= 4 plus random high classes up to (8,8,8)
   std::vector<std::array<int, 3>> classes;
@@ -301,7 +302,7 @@ TEST_CASE("overlap_3c pair entry point vs libcint/double-double: random triples 
 TEST_CASE("overlap_3c pair entry point vs double-double: wide exponent range and large separations") {
   // exponents 1e-2 .. 1e5 (ratio up to 1e7 within a triple), centres up to 6 bohr apart
   std::mt19937_64 rng(31337);
-  std::uniform_real_distribution<double> ule(std::log(1e-2), std::log(1e5)), ux(-3.0, 3.0), uc(0.3, 1.0);
+  bite::testing::uniform_real_distribution<double> ule(std::log(1e-2), std::log(1e5)), ux(-3.0, 3.0), uc(0.3, 1.0);
   kernel::Workspace ws;
   const int ls[][3] = {{0, 0, 0}, {1, 1, 2}, {2, 2, 2}, {3, 2, 4}, {4, 4, 0}, {5, 0, 5}, {6, 6, 2}, {7, 7, 0}, {3, 3, 6}};
   int rep = 0;

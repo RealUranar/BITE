@@ -517,6 +517,24 @@ machine facts and disk use: notes vault, `Setup/AKL-Mac-Access-and-BITE-Build.md
 - **M5, open.** `install.consumer` fails in the `omp` tree: the installed `biteConfig.cmake` looks for OpenMP
   and the consumer is configured without `OpenMP_ROOT`.
 - **M6, open.** `ref.no_cint_symbols` is not registered (no `llvm-nm` on the PATH), hence 77 tests, not 78.
+- **Fixed the same day (M2–M6 and one more, M7); second run: 78 / 78 in both trees, 0 warning lines.**
+  - M2: the tests draw from `tests/common/portable_random.hpp` (`bite::testing::uniform_int_distribution`,
+    `uniform_real_distribution`, `normal_distribution`), which reproduce libstdc++'s algorithms for
+    `std::mt19937_64`: Linux keeps its cases bit for bit, macOS gets the same cases, Windows reals can move in
+    the last digit. `unit.test_random_order` pins the draws on every platform. Not covered: `std::shuffle`
+    (two uses that only need some permutation) and one use with the 32-bit `std::mt19937`.
+  - M3: three of the four tests pass with the shared cases (`properties.test_pnucp`, `ref.test_deriv_blocks`,
+    `ref.test_one_electron_fast`), so those failures came from the other draws.
+  - M7 (the fourth, `ref.test_deriv_fast_misc`, multipole order 2, la = 1, lb = 4, 2.03e-10 of S against 1e-10):
+    libcint was compiled with fused multiply-add (baseline on arm64, clang contracts by default). With
+    `-ffp-contract=off` for the `cint` target (now set for every non-MSVC compiler) all 27 reference tests pass.
+    BITE itself was always built with that flag.
+  - M4: the reader of `unit.test_boys_erfc` uses `strtod`. M5: `install.consumer` passes `OpenMP_ROOT` on to the
+    consumer project. M6: on macOS the symbol check falls back to Xcode's `nm` (it is llvm-nm), so the suite has
+    78 tests there.
+  - Verified with these changes: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77 (before the
+    `cint` flag, which the MSVC branch does not get); Linux on the head node clang 22 + MKL 77/77 and GCC 11.5
+    77/77 (with the flag); macOS `accel` 78/78 and `omp` 78/78.
 - Not run: OpenBLAS, Homebrew GCC, the shared build, the benchmarks, more than 4 threads.
 
 ## Conventions fixed
