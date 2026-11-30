@@ -291,7 +291,7 @@ Five agents in worktrees from 10:25, all merged by 11:15, one commit each. Verif
 merged tree: default 72/72, shared 73/73, OpenMP-off/BLAS-none 72/72, 0 warning lines, 0 excerpt problems;
 `bite_bench` quick: `scf` 133 cases, `deriv` gradient cases 8, 0 failed (every old/new pair inside its tolerance).
 No interface change in any of them. EVERY TIMING BELOW IS INDICATIVE (five agents built at once); the quiet
-A/B is the night run of 2026-11-29, and every old path (`drv::<name>_v0`) stays until then. Per entry, with
+A/B is the night run of 2026-11-29, and every old path (`drv::<name>_v0`) stays until then (deleted 2026-11-30, except `b_tensor_packed_v0` / `_v1`). Per entry, with
 profiles and what is left: `docs/optimization-backlog.md`, "Open" table (rows 4, 7, 8, 9, 10, 13).
 
 | Item | Commit | Change | Indicative new / old |
@@ -311,7 +311,7 @@ Second wave verified by the coordinator (tree with R6): default 72/72, shared 73
 
 Third wave (11:50–12:25; second steps on functions of the first wave, chosen by the coordinator from the
 agents' open points; the code of the morning is kept as `drv::<name>_v1` next to `_v0`, bench sides "v1" and
-"old"). Indicative timings again:
+"old"; deleted 2026-11-30, except `b_tensor_packed_v1`). Indicative timings again:
 
 | Item | Change | Indicative new / v1 |
 |---|---|---|
@@ -375,8 +375,24 @@ of it (gly15 11.35 -> 7.56 s). Open: DUSK's own `dgemm` after `b_tensor_pairs` r
 `docs/benchmarks.md`, last section. The library-level half is the night run on the Windows machine.
 
 NOT done: the line numbers that `docs/implementation.md` quotes for the five changed source files were not
-refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted). Nothing of the wave ran
+refreshed (the excerpt check passes; refresh them when the `_v0` paths are deleted; they were deleted 2026-11-30, the line numbers are not refreshed by this note). Nothing of the wave ran
 on Linux. R4 (F3 under memory pressure) is not started.
+
+## Night run of 2026-11-29 and clean-up (2026-11-30)
+
+Quiet run, i9-13900, 22:00 to 06:30, load 4 to 9 %, 63 jobs, 0 failed. Tables with n and 95 % intervals:
+`docs/benchmarks.md` ("Windows machine, night of 2026-11-29"), `docs/bench-2026-11-29-night.md`, backlog rows.
+- Confirmed (today against old, n = 15): `pnucp` 0.546 to 0.626; `point_potential` 0.225 to 0.385; `StoredJK::contract`
+  0.793 to 0.935; `coulomb_4c_gradient` 0.610 (water), 0.892 and 0.895 (benzene); B tensor faster on decane,
+  eicosane, sucrose up to 32 threads (packed 0.413 to 0.832, pairs 0.787 to 0.973); tile against v1 faster or no
+  difference (decane pairs at 8 threads 0.796 [0.751, 0.843], not the indicative 1.18); ECP screening 0.868 to 0.892.
+- Against 808ff6a: `ao_values` faster in 26 of 28 cases (n = 32 pairs), whole library 49 cases, none slower (n = 30).
+- OPEN: `b_tensor_packed`, benzene, 16 threads, against old 1.080 [1.044, 1.117], n = 15 (9.34 ms against 8.68 ms),
+  the only regression of the night (backlog row 16). Lukas was shown it and decided on 2026-11-30 to push with it
+  open ("Yes, push").
+- Deleted 2026-11-30 with their benchmark sides and new-against-old tests: `drv::ao_values_v0`, `pnucp_v0`,
+  `coulomb_4c_gradient_v0`, `StoredJK` `contract_v0`, `point_potential_v0` / `_v1`, `contract_point_potential_v0` /
+  `_v1`, `b_tensor_pairs_v0` / `_v1`. KEPT: `b_tensor_packed_v0` / `_v1` with bench sides and test, until row 16 is settled.
 
 ## Linux and macOS, as reported by the DUSK session (2026-11-28; nothing of this was run in this repository)
 

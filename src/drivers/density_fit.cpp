@@ -506,9 +506,7 @@ void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> 
 // shortcut: duplicate of the transformation before 2026-11-29, delete after the quiet night run repeated the A/B
 namespace drv {
 void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out);
-void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
 void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
-void b_tensor_pairs_v1(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
 
 namespace {
 void apply_inverse_root_v0(const DensityFitter& df, size_t nrow, double* T) {
@@ -578,31 +576,18 @@ void apply_inverse_root_v1(const DensityFitter& df, size_t nrow, double* T) {
 }
 }  // namespace
 
+// kept: night run of 2026-11-29, benzene/def2-SVP at 16 threads, new / _v0 = 1.080 (1.044 .. 1.117, n = 15); not settled
 void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out) {
   const size_t nb = orb.nbf();
   if (df.naux() == 0 || nb == 0) return;
   coulomb_3c_packed(orb, df.aux(), out, df.options().exec);
   apply_inverse_root_v0(df, nb * (nb + 1) / 2, out);
 }
-
-void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out) {
-  const size_t len = pair_blocks_size(orb, df.aux(), pairs);
-  if (df.naux() == 0 || len == 0) return;
-  coulomb_3c_pairs(orb, df.aux(), pairs, out, df.options().exec);
-  apply_inverse_root_v0(df, len / df.naux(), out);
-}
 void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out) {
   const size_t nb = orb.nbf();
   if (df.naux() == 0 || nb == 0) return;
   coulomb_3c_packed(orb, df.aux(), out, df.options().exec);
   apply_inverse_root_v1(df, nb * (nb + 1) / 2, out);
-}
-
-void b_tensor_pairs_v1(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out) {
-  const size_t len = pair_blocks_size(orb, df.aux(), pairs);
-  if (df.naux() == 0 || len == 0) return;
-  coulomb_3c_pairs(orb, df.aux(), pairs, out, df.options().exec);
-  apply_inverse_root_v1(df, len / df.naux(), out);
 }
 }  // namespace drv
 

@@ -21,8 +21,7 @@
 // primitives whose exponential underflows in every lane.
 // CART->SPH. For l <= 3 (spherical basis) the transform is hard-coded (sph_hc): the same non-zeros of
 // math/cart2sph_tables.inc, in the same order, accumulated left to right, so every value equals the generic
-// sparse-table loop of drv::ao_values_v0 bit for bit (the generic loop starts from +0, so a result that is
-// -0 here is +0 there; no other difference). l >= 4 and cartesian shells use the generic loop.
+// sparse-table loop (which l >= 4 and cartesian shells use), up to the sign of zero.
 // shortcut: l >= 4 cart->sph is the generic sparse-table loop, exponentials are about 10 % at deriv 2;
 // extend sph_hc to l = 4 if g functions become common in the target basis sets.
 #include <algorithm>
@@ -107,7 +106,7 @@ struct AoWork final : drv::Retained {
 
 // The values of one batch go to a [comp][column] buffer of vectors first and leave it row by row with
 // whole-vector stores (store_block).
-template <int D, bool HC>
+template <int D>
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
           const double* pts, double* out) {
   constexpr int nc = ao_ncomp(D);
@@ -195,7 +194,7 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
             }
           }
         }
-      if (sph && HC && l <= 3) {
+      if (sph && l <= 3) {
         for (int c = 0; c < nc; ++c) switch (l) {
             case 0: sph_hc<0>(cart[c], sbuf[c]); break;
             case 1: sph_hc<1>(cart[c], sbuf[c]); break;
@@ -245,11 +244,11 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
 }
 
 void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
-          const double* pts, int deriv, double* out, bool hc = true) {
+          const double* pts, int deriv, double* out) {
   switch (deriv) {
-    case 0: return hc ? eval<0, true>(basis, shells, nsh, nbf_out, npts, pts, out) : eval<0, false>(basis, shells, nsh, nbf_out, npts, pts, out);
-    case 1: return hc ? eval<1, true>(basis, shells, nsh, nbf_out, npts, pts, out) : eval<1, false>(basis, shells, nsh, nbf_out, npts, pts, out);
-    case 2: return hc ? eval<2, true>(basis, shells, nsh, nbf_out, npts, pts, out) : eval<2, false>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 0: return eval<0>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 1: return eval<1>(basis, shells, nsh, nbf_out, npts, pts, out);
+    case 2: return eval<2>(basis, shells, nsh, nbf_out, npts, pts, out);
     default: throw std::invalid_argument("bite::ao_values: deriv must be 0, 1 or 2");
   }
 }
@@ -273,16 +272,6 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
                int deriv, double* out) {
   eval(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out);
 }
-
-namespace drv {
-/// The generic sparse-table cart->sph loop for every l (the code before sph_hc); for the old/new bench cases.
-void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
-                  int deriv, double* out);
-void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points,
-                  int deriv, double* out) {
-  eval(basis, shells.data(), shells.size(), ao_nbf(basis, shells), npts, points, deriv, out, false);
-}
-}  // namespace drv
 
 // Radius bound. chi = S g with g = sum_p c_p G_p, G_p = exp(-a_p r^2), S homogeneous of degree l. For a
 // derivative alpha of order n (Leibniz, sum over beta <= alpha of C(alpha,beta) = C(n,k) for |beta| = k):

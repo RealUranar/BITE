@@ -1,5 +1,5 @@
 // Cases for the quiet timing run ("night "): ECP screening on 12 CH3I, B tensor on sucrose, B tensor on eicosane at 32 threads.
-// Included by bench/suite_scf.hpp after the other case files (their helpers, drv::b_tensor_*_v0, are visible).
+// Included by bench/suite_scf.hpp after the other case files (their helpers, drv::b_tensor_packed_v0, are visible).
 // Memory: scf_case holds two output buffers of the case size. sucrose packed: np*m doubles each (np = 93528 pairs of
 // 432 functions, m = aux functions printed at run time, about 2 GB per buffer); sucrose pairs: the significant-pair
 // blocks, no larger; eicosane packed: np*m with 490 functions, the same size as the existing eicosane case (below 8 GB
@@ -146,8 +146,7 @@ H -5.0746 11.5474 9.1992
                 8.0 * static_cast<double>(plen) / 1e9);
     scf_case(c, npr, plen, static_cast<double>(plen), "elem", nts,
              [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, out); },
-             {{"old", [&](int nt, double* out) { drv::b_tensor_pairs_v0(fi(nt), o, pairs, out); }, 1e-12},
-              {"coulomb_3c_pairs", [&](int nt, double* out) { coulomb_3c_pairs(o, jk, pairs, out, opt_nt(nt)); }, -1.0}});
+             {{"coulomb_3c_pairs", [&](int nt, double* out) { coulomb_3c_pairs(o, jk, pairs, out, opt_nt(nt)); }, -1.0}});
   };
   btensor("sucrose", sucrose, {1, 8, 16, 32}, true);
   btensor("eicosane", testing::alkane(20), {32}, false);

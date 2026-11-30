@@ -193,32 +193,6 @@ TEST_CASE("ao_shell_radii: values are below the threshold outside the radius") {
   }
 }
 
-namespace bite::drv {
-void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points, int deriv,
-                  double* out);
-}
-
-TEST_CASE("ao_values: hard-coded cart->sph (l <= 3) equals the generic loop (ao_values_v0)") {
-  std::mt19937_64 rng(5);
-  std::uniform_real_distribution<double> u(-3.0, 3.0);
-  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
-    const Basis b = random_basis(rng, {{0, 3, 2}, {1, 2, 2}, {2, 3, 2}, {3, 2, 3}, {4, 2, 1}, {5, 1, 1}}, ang);
-    std::vector<std::size_t> all(b.nshell());
-    for (std::size_t s = 0; s < all.size(); ++s) all[s] = s;
-    const std::size_t np = 37;
-    std::vector<double> pts(3 * np);
-    for (double& x : pts) x = u(rng);
-    for (int deriv = 0; deriv <= 2; ++deriv) {
-      std::vector<double> a(ao_ncomp(deriv) * np * b.nbf()), o(a.size());
-      ao_values(b, all, np, pts.data(), deriv, a.data());
-      drv::ao_values_v0(b, all, np, pts.data(), deriv, o.data());
-      bool same = true;  // == : a -0 equals +0
-      for (std::size_t i = 0; i < a.size(); ++i) same = same && a[i] == o[i];
-      CHECK(same);
-    }
-  }
-}
-
 TEST_CASE("ao_shell_radii: deriv = 0 unchanged, deriv bounds values and derivatives") {
   std::mt19937_64 rng(11);
   std::normal_distribution<double> n01(0.0, 1.0);

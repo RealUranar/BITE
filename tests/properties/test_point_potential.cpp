@@ -18,15 +18,6 @@
 #include "common/random_shells.hpp"
 #include "bite/point_potential.hpp"
 
-namespace bite::drv {  // the previous path (src/drivers/point_potential.cpp)
-void point_potential_v0(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt);
-void contract_point_potential_v0(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
-                                 const ExecOptions& opt);
-void point_potential_v1(const Basis& basis, std::size_t npts, const double* points, double* out, const ExecOptions& opt);
-void contract_point_potential_v1(const Basis& basis, std::size_t npts, const double* points, const double* F, double* G,
-                                 const ExecOptions& opt);
-}  // namespace bite::drv
-
 using namespace bite;
 using namespace bite::testing;
 
@@ -192,54 +183,5 @@ TEST_CASE("point potentials are bit-identical for 1, 2, 3 and 8 threads") {
       CHECK(bit_equal(G1, contract_point_potential(b, pts, F, with(omega, true, nt))));
       CHECK(bit_equal(A1, point_potential(b, few, with(omega, true, nt))));
     }
-  }
-}
-
-TEST_CASE("point potentials agree with the previous path (v0) to 1e-12 of the largest element") {
-  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
-    std::mt19937_64 rng(ang == Angular::Spherical ? 61 : 62);
-    const Basis b = random_basis(rng, {{0, 3, 1}, {1, 2, 2}, {2, 2, 1}, {3, 2, 2}, {4, 1, 1}, {5, 1, 1}}, ang);
-    const std::size_t n = b.nbf();
-    const Vec pts = make_points(b, 200, 13, 4.0);  // > one point block, some far from everything (screened)
-    const std::size_t np = pts.size() / 3;
-    const Vec F = random_f(np, n, 17);
-    for (double omega : {0.0, 0.4, -0.4})
-      for (bool screen : {false, true})
-        for (int nt : {1, 4}) {
-          const ExecOptions o = with(omega, screen, nt);
-          INFO("omega " << omega << " screen " << screen << " threads " << nt);
-          Vec G0(np * n), A0(np * n * n);
-          drv::contract_point_potential_v0(b, np, pts.data(), F.data(), G0.data(), o);
-          CHECK(max_abs(G0) > 0.0);
-          CHECK(rel_err(contract_point_potential(b, pts, F, o), G0) < 1e-12);
-          drv::point_potential_v0(b, np, pts.data(), A0.data(), o);
-          CHECK(rel_err(point_potential(b, pts, o), A0) < 1e-12);
-        }
-  }
-}
-
-TEST_CASE("point potentials agree with the previous R step (v1) to 1e-12 of the largest element") {
-  // l up to 7 (L = 14: the runtime-L recursion of md::hermite_r_point_box), more than one point block
-  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
-    std::mt19937_64 rng(ang == Angular::Spherical ? 71 : 72);
-    const Basis b = random_basis(rng, {{0, 3, 1}, {1, 2, 2}, {2, 2, 1}, {3, 2, 2}, {5, 1, 1}, {7, 1, 1}}, ang);
-    const std::size_t n = b.nbf();
-    const Vec pts = make_points(b, 300, 23, 4.0);
-    const std::size_t np = pts.size() / 3;
-    const Vec F = random_f(np, n, 27);
-    double worst = 0.0;
-    for (double omega : {0.0, 0.4})
-      for (bool screen : {false, true}) {
-        const ExecOptions o = with(omega, screen, 4);
-        INFO("omega " << omega << " screen " << screen);
-        Vec G1(np * n), A1(np * n * n);
-        drv::contract_point_potential_v1(b, np, pts.data(), F.data(), G1.data(), o);
-        drv::point_potential_v1(b, np, pts.data(), A1.data(), o);
-        const double eg = rel_err(contract_point_potential(b, pts, F, o), G1), ea = rel_err(point_potential(b, pts, o), A1);
-        CHECK(eg < 1e-12);
-        CHECK(ea < 1e-12);
-        worst = std::max({worst, eg, ea});
-      }
-    MESSAGE("new vs v1: max relative error " << worst);
   }
 }

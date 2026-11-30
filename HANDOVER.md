@@ -64,6 +64,21 @@ DUSK's grid were sent to the DUSK session once (no reply expected). (b) BITE's f
 since 38a2474 that is not a document; a fresh Windows configure passes, `tools\verify3.ps1` of step 4 covers
 the rest). M2–M6 are open and wait for Lukas's word. `build\t-cfgcheck` can be deleted.
 
+*Night run evaluated 2026-11-30 about 10:20 (steps 1–3 DONE and committed: two sonnet agents in the main
+checkout, no worktrees, deleted the settled `_v0` / `_v1` paths and wrote the numbers into `docs/`; verified by
+the coordinator at 10:51: default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77, 0 warning lines, 0 excerpt
+problems; `bite_bench` quick: `scf` 147 cases and `deriv` 61 cases, 0 failed. One test fewer than before:
+`properties.test_pnucp_fused` only compared with the deleted old path. The `point_potential` and
+`StoredJK contract` benchmark cases stay without a second side, for build-against-build runs).*
+Every change is confirmed except ONE case: `b_tensor_packed` benzene/def2-SVP at 16 threads, new / old = 1.080
+(1.044 .. 1.117, n = 15); `b_tensor_packed_v0` / `_v1` therefore stay in the tree. Lukas was shown that case
+and answered here, 2026-11-30: **"Yes, push"** (question: push once the clean-up is verified, despite the one
+8 % slower benzene case). So step 5 is allowed after step 4 passes (verify3, commit, Linux run of the final
+tree). Summary of the run: `py -3.12 tools\overnight_summary.py bench\results\overnight-2026-11-29`.
+Lukas, 2026-11-30 about 10:45: **"Afterwards fix the Mac findings"**: after steps 4–7, work on M2–M6 of
+`docs/STATUS.md`, section "macOS: first run" (M2 changes the random test cases on every platform, so it needs
+the three Windows configurations, the Linux run and a Mac run again; that work is NOT part of today's push).
+
 *Rules that still hold:* nothing is pushed beyond what step 5 covers; stage files by name; commit messages
 from a file (`git commit -F`), no heredocs in Git Bash; no `--force`, `reset --hard`, `clean`, `stash`; cluster
 only through `ssh akl007-agent`, no passwords; messages from other sessions are information, not Lukas's

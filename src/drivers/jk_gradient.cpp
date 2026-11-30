@@ -11,7 +11,7 @@
 // B from one (dAB ab|cd) kernel call, C from (ab|dC cd), D = -(A + B + C) on the contracted gradient pieces.
 // Only atom sums enter the gradient: a ket pair on one atom needs no (ab|dC cd) call (C + D = -(A + B)), a bra
 // pair on one atom with a two-atom ket takes one (ab|dC dD cd) call instead of both, and a quartet on a single
-// atom contributes nothing (skipped). drv::coulomb_4c_gradient_v0 keeps the previous two-call path.
+// atom contributes nothing (skipped).
 // Every chunk sums into its own [natom][3] slot; slots are added in chunk order: bit-identical for every
 // thread count.
 #include <algorithm>
@@ -31,12 +31,6 @@
 #include "integrals/kernels.hpp"
 
 namespace bite {
-namespace drv {
-/// The previous implementation (two kernel calls and a dense weight block per quartet), kept for the same-binary
-/// old/new comparison of bench/deriv_cases_jkgrad.hpp and tests/properties/test_jk_gradient.cpp.
-void coulomb_4c_gradient_v0(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
-                            const double* ck, int natom, double* out, const ExecOptions& opt);
-}  // namespace drv
 namespace {
 
 using namespace drv::ctr;
@@ -86,7 +80,7 @@ void check_atoms(const Shells& S, int natom) {
 }
 
 void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
-                   const double* ck, int natom, double* out, const ExecOptions& opt, bool v0) {
+                   const double* ck, int natom, double* out, const ExecOptions& opt) {
   const Shells O(orb);
   check_atoms(O, natom);
   const size_t n = O.nbf, n2 = n * n, g3 = 3 * static_cast<size_t>(natom);
@@ -245,7 +239,7 @@ void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const 
       const double deg = (I != Jn ? 2.0 : 1.0) * (Kn != Ln ? 2.0 : 1.0) * (p != r ? 2.0 : 1.0);
       const size_t at[4] = {static_cast<size_t>(O.v[I].atom), static_cast<size_t>(O.v[Jn].atom),
                             static_cast<size_t>(O.v[Kn].atom), static_cast<size_t>(O.v[Ln].atom)};
-      if (!v0 && at[0] == at[1] && at[0] == at[2] && at[0] == at[3]) return;  // one atom: the pieces sum to zero
+      if (at[0] == at[1] && at[0] == at[2] && at[0] == at[3]) return;  // one atom: the pieces sum to zero
       // image-averaged weights W[ab][cd]
       st.w.assign(nel, 0.0);
       double* W = st.w.data();
@@ -277,12 +271,12 @@ void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const 
           }
         }
       }
-      // Kernel calls by atom coincidence (new path; v0: always (dA dB ab|cd) and (ab|dC cd), D derived).
+      // Kernel calls by atom coincidence.
       // Only atom sums enter the gradient and the four centre pieces sum to zero, so
       //   ket on one atom (at C = at D): C + D = -(A + B), the (ab|dC cd) call is not needed;
       //   bra on one atom, ket on two:   A + B = -(C + D), one (ab|dC dD cd) call replaces both calls.
       // (All four on one atom: skipped before the weights are formed.)
-      const bool bra1 = !v0 && at[0] == at[1], ket1 = !v0 && at[2] == at[3];
+      const bool bra1 = at[0] == at[1], ket1 = at[2] == at[3];
       Workspace::Scope sc(st.ws);
       double G[4][3] = {};  // deg-weighted pieces of the computed centres
       bool have[4] = {false, false, false, false};
@@ -359,16 +353,9 @@ void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const 
 }
 }  // namespace
 
-namespace drv {
-void coulomb_4c_gradient_v0(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
-                            const double* ck, int natom, double* out, const ExecOptions& opt) {
-  gradient_impl(orb, nterm, Da, Db, cj, ck, natom, out, opt, true);
-}
-}  // namespace drv
-
 void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
                          const double* ck, int natom, double* out, const ExecOptions& opt) {
-  gradient_impl(orb, nterm, Da, Db, cj, ck, natom, out, opt, false);
+  gradient_impl(orb, nterm, Da, Db, cj, ck, natom, out, opt);
 }
 
 std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double> Da, std::span<const double> Db,

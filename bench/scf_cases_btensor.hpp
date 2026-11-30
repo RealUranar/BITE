@@ -1,8 +1,9 @@
 // scf cases for DensityFitter::b_tensor_packed / b_tensor_pairs (included from bench/suite_scf.hpp, inside the
 // anonymous namespace of bench/main.cpp): the two-pass path (the public default) against the bare
 // three-index integrals and, for b_tensor_pairs, against the batched path ("batched": transformation while the
-// integrals are in cache, b_tensor_pairs over the full Q range) and against the path before zero rows were
-// skipped ("old", drv::*_v0) and against the 64-row dtrmm blocks ("v1", drv::*_v1), same binary, interleaved by scf_case.
+// integrals are in cache, b_tensor_pairs over the full Q range); b_tensor_packed also against the path before zero
+// rows were skipped ("old", drv::b_tensor_packed_v0) and the 64-row dtrmm blocks ("v1", drv::b_tensor_packed_v1),
+// same binary, interleaved by scf_case.
 // benzene, decane and eicosane, def2-SVP + def2-universal-jkfit, 1 / 8 / 16 threads.
 // Run: tools\run_bench.ps1 -Suite scf -Filter "b_tensor" ...
 #pragma once
@@ -11,9 +12,7 @@
 #include "drivers/parallel.hpp"
 namespace bite::drv {  // the path before the zero rows were skipped (src/drivers/density_fit.cpp)
 void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out);
-void b_tensor_pairs_v0(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
 void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
-void b_tensor_pairs_v1(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, double* out);
 }  // namespace bite::drv
 namespace {
 
@@ -102,9 +101,7 @@ void scf_cases_btensor(Ctx& c) {
               {"coulomb_3c_packed", [&](int nt, double* out) { coulomb_3c_packed(o, jk, out, opt_nt(nt)); }, -1.0}});
     scf_case(c, "b_tensor_pairs A/B " + tag, plen, static_cast<double>(plen), "elem", {1, 8, 16},
              [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, out); },
-             {{"old", [&](int nt, double* out) { drv::b_tensor_pairs_v0(fi(nt), o, pairs, out); }, 1e-12},
-              {"v1", [&](int nt, double* out) { drv::b_tensor_pairs_v1(fi(nt), o, pairs, out); }, 1e-12},
-              {"batched", [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, 0, m, out); }, 1e-12},
+             {{"batched", [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, 0, m, out); }, 1e-12},
               {"coulomb_3c_pairs", [&](int nt, double* out) { coulomb_3c_pairs(o, jk, pairs, out, opt_nt(nt)); }, -1.0}});
   }
 }

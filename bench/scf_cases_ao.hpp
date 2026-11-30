@@ -8,16 +8,6 @@
 //        fresh  a new std::vector per block, resize + call timed together (DUSK with the AO cache on: its
 //               ao_block() resizes ao[k] right before ao_values and the timer covers both)
 //      Needs OpenMP (skipped otherwise). Not in --quick. Thread-count numbers are only meaningful on a quiet machine.
-//   "ao_values benzene/def2-SVP d<0|1|2>": one thread, 10 passes over the 48 blocks of 256 points (ao_blocks, shell lists
-//      as in DUSK), ao_values (hard-coded cart->sph for l <= 3) against side "old" = drv::ao_values_v0 (generic
-//      sparse-table loop, the code before), same binary, interleaved, checked to 1e-15 (identical expected).
-}  // leave main.cpp's anonymous namespace: the v0 function has external linkage
-namespace bite::drv {
-void ao_values_v0(const Basis& basis, std::span<const std::size_t> shells, std::size_t npts, const double* points, int deriv,
-                  double* out);
-}  // namespace bite::drv
-namespace {
-
 std::vector<Atom> ao_water18() {  // 18 waters on a 3 x 3 x 2 grid, O-O 3.0 A (as in suite_scf_jk_scaling)
   constexpr double kAng = 1.8897261246;
   std::vector<Atom> w;
@@ -122,32 +112,6 @@ void scf_cases_ao_threads(Ctx& c) {
 #endif
 }
 
-void scf_cases_ao_oldnew(Ctx& c) {
-  const std::string base = "ao_values benzene/def2-SVP d";
-  const auto atoms = testing::benzene();
-  const Basis b = load_basis(atoms, "def2-svp");
-  const std::vector<AoBlock> blocks = ao_blocks(b, atoms);
-  std::size_t npt = 0;
-  for (const AoBlock& B : blocks) npt += B.pts.size() / 3;
-  for (int deriv = 0; deriv <= 2; ++deriv) {
-    std::vector<std::size_t> off(blocks.size() + 1, 0);  // block k writes ao_ncomp * np * nbf_list doubles at off[k]
-    for (std::size_t k = 0; k < blocks.size(); ++k)
-      off[k + 1] = off[k] + ao_ncomp(deriv) * (blocks[k].pts.size() / 3) * blocks[k].nbf_list;
-    constexpr int passes = 10;  // one pass is about 10 ms: too short for a clock reading on a shared machine
-    const auto run = [&](bool old, double* out) {
-      for (std::size_t k = 0; k < passes * blocks.size(); ++k) {
-        const std::size_t kb = k % blocks.size();
-        const AoBlock& B = blocks[kb];
-        if (old) drv::ao_values_v0(b, B.shells, B.pts.size() / 3, B.pts.data(), deriv, out + off[kb]);
-        else ao_values(b, B.shells, B.pts.size() / 3, B.pts.data(), deriv, out + off[kb]);
-      }
-    };
-    scf_case(c, base + std::to_string(deriv), off.back(), static_cast<double>(passes * npt), "pt", {1},
-             [&](int, double* out) { run(false, out); }, {{"old", [&](int, double* out) { run(true, out); }, 1e-15}});
-  }
-}
-
 void scf_cases_ao(Ctx& c) {
-  scf_cases_ao_oldnew(c);
   scf_cases_ao_threads(c);
 }

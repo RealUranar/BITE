@@ -1,16 +1,8 @@
 // deriv cases for coulomb_4c_gradient (included by bench/main.cpp inside its anonymous namespace, after
 // deriv_drv_case): the J+K gradient of one RHF-like term (Da = Db = core density, cj = 1/2, ck = -1/4)
 //   * against a libcint int2e_ip1 loop as PySCF's grad.rhf.get_jk writes it (all (i, j), k >= l, the
-//     density weights contracted per block; no shell-quartet screening, as libcint's optimizer has none),
-//   * against the previous implementation drv::coulomb_4c_gradient_v0 (side "old", same binary).
+//     density weights contracted per block; no shell-quartet screening, as libcint's optimizer has none).
 // water cc-pVTZ and benzene def2-SVP, 1 and 8 threads.
-
-}  // namespace
-namespace bite::drv {
-void coulomb_4c_gradient_v0(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
-                            const double* ck, int natom, double* out, const ExecOptions& opt);
-}  // namespace bite::drv
-namespace {
 
 /// out[natom][3] = sum over all (mu nu la si) of d(mu nu|la si)/dR (cj A_mn B_ls + ck A_ml B_ns), A, B symmetric:
 /// only centre 1 is differentiated (int2e_ip1 = -d/dA), the other centres by the permutational images, which
@@ -93,7 +85,7 @@ void deriv_cases_jkgrad(Ctx& c) {
     auto want = [&](const std::string& nm) {
       return c.opt.filter.empty() || ("deriv/" + nm).find(c.opt.filter) != std::string::npos;
     };
-    if (!want(name) && !want(name + " new vs old")) continue;
+    if (!want(name)) continue;
     const Basis o = load_basis(s.atoms, s.orb);
     const int natom = static_cast<int>(s.atoms.size());
     const std::vector<double> D = testing::core_density(o, s.atoms);
@@ -111,11 +103,6 @@ void deriv_cases_jkgrad(Ctx& c) {
       // default screening on the bite side: agreement to the screening estimate, not to 1e-10
       deriv_drv_case(c, name, 3 * static_cast<std::size_t>(natom), nt, gt,
                      [&](int t, double* out) { lc_jk_gradient(lc, o, D.data(), D.data(), cj, ck, natom, out, t); }, 1e-8);
-      deriv_drv_case(c, name + " new vs old", 3 * static_cast<std::size_t>(natom), nt, gt,
-                     [&](int t, double* out) {
-                       bite::drv::coulomb_4c_gradient_v0(o, 1, D.data(), D.data(), &cj, &ck, natom, out, opt_nt(t));
-                     },
-                     1e-11);
     }
   }
 }

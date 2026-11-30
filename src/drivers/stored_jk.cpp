@@ -253,10 +253,9 @@ inline double dot4(const double* x, const double* y, size_t n) {
 }
 }  // namespace
 
-// Fixed accumulation orders per mode: bit-identical per thread count. v0: the previous scalar K loop and
-// the quartet-wise screening lookups (kept as drv::contract_v0 for the same-binary old/new benchmark).
+// Fixed accumulation orders per mode: bit-identical per thread count.
 static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D, double* J, double* K,
-                          const ExecOptions& opt, bool v0) {
+                          const ExecOptions& opt) {
   const Shells O(m.basis);
   const size_t n = O.nbf, n2 = n * n;
   require_ptr(D, ndens * n2, "density");
@@ -290,20 +289,9 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
         Dmax[I * ns + Jn] = w;
       }
     });
-  auto skip = [&](size_t p, size_t q) {
-    if (!scr) return false;
-    const PairIJ b = m.pairs[p], k = m.pairs[q];
-    double w = 0.0;
-    if (wantJ) w = std::max(Dmax[b.i * ns + b.j], Dmax[k.i * ns + k.j]);
-    if (wantK)
-      w = std::max({w, Dmax[b.i * ns + k.i], Dmax[b.i * ns + k.j], Dmax[b.j * ns + k.i], Dmax[b.j * ns + k.j]});
-    return m.q[p] * m.q[q] * std::min(1.0, w) < tau;
-  };
-
-  // new path: the same skip decision with fewer lookups: per bra row Mp[k] = max(Dmax[i][k], Dmax[j][k]) and
-  // per pair Dpair[q] = Dmax[k.i][k.j]; w = max of the very same Dmax entries as in `skip`
+  // screening lookups: per bra row Mp[k] = max(Dmax[i][k], Dmax[j][k]) and per pair Dpair[q] = Dmax[k.i][k.j]
   std::vector<double> Dpair;
-  if (scr && !v0) {
+  if (scr) {
     Dpair.resize(m.pairs.size());
     for (size_t q = 0; q < m.pairs.size(); ++q) Dpair[q] = Dmax[m.pairs[q].i * ns + m.pairs[q].j];
   }
@@ -342,21 +330,19 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   bool aborted = false;
   auto chunk_body = [&](size_t c) {
     double* buf = fold.acquire();
-    std::vector<double> Mp((v0 || !scr) ? 0 : ns);
+    std::vector<double> Mp(scr ? ns : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
       double wb = 0.0;
-      if (!v0 && scr) {
+      if (scr) {
         wb = Dmax[I * ns + Jn];
         for (size_t k = 0; k < ns; ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
       }
       for (size_t q = 0; q < m.nq[p]; ++q) {
         const PairIJ ket = m.pairs[q];
-        if (v0) {
-          if (skip(p, q)) continue;
-        } else if (scr) {
+        if (scr) {
           double w = 0.0;
           if (wantJ) w = std::max(wb, Dpair[q]);
           if (wantK) w = std::max(std::max(w, Mp[ket.i]), Mp[ket.j]);
@@ -470,25 +456,9 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       }
 }
 
-namespace {
-thread_local bool g_v0 = false;  // set by drv::contract_v0 on the calling thread, read at entry of contract()
-}
-
 void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
-  contract_impl(*p_, ndens, D, J, K, opt, g_v0);
+  contract_impl(*p_, ndens, D, J, K, opt);
 }
-
-namespace drv {
-/// The scalar K loop and quartet-wise screening of the previous version (old side of the benchmark).
-void contract_v0(const StoredJK& s, size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt);
-void contract_v0(const StoredJK& s, size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) {
-  struct Reset {
-    ~Reset() { g_v0 = false; }
-  } reset;
-  g_v0 = true;
-  s.contract(ndens, D, J, K, opt);
-}
-}  // namespace drv
 
 void StoredJK::save(const std::filesystem::path& path) const {
   const Impl& m = *p_;

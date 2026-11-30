@@ -1,12 +1,6 @@
-// StoredJK::contract; J only, K only, J+K, water cc-pVTZ and benzene def2-SVP, 1 and 8 threads;
-// nonsymmetric_k on / off with a symmetric density (printed "(x)" = time on / time off).
+// StoredJK::contract; J only, K only, J+K (no second side), and a symmetric density with nonsymmetric_k on against
+// off; water cc-pVTZ and benzene def2-SVP, 1 and 8 threads.
 // Included by suite_scf.hpp (inside bench/main.cpp's anonymous namespace).
-
-}  // namespace (reopened below): the old path lives in bite::drv
-namespace bite::drv {
-void contract_v0(const StoredJK& s, std::size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt);
-}
-namespace {
 
 void scf_cases_storedjk(Ctx& c) {
   for (const auto& [label, atoms, orb] : {std::tuple{"water/cc-pVTZ", testing::water(), "cc-pvtz"},
@@ -28,6 +22,7 @@ void scf_cases_storedjk(Ctx& c) {
       e.nonsymmetric_k = nsk;
       return e;
     };
+    // J, K, J+K without a second side (the old path was deleted on 2026-11-30): kept for build-against-build runs
     struct Mode {
       const char* name;
       bool j, k;
@@ -38,14 +33,7 @@ void scf_cases_storedjk(Ctx& c) {
                [&](int nt, double* out) {
                  s.contract(1, D.data(), m.j ? out : nullptr, m.k ? out + (m.j ? nb2 : 0) : nullptr, eo(nt, false));
                },
-               // old = drv::contract_v0 (scalar K loop), same binary, interleaved; only K modes differ
-               m.k ? std::vector<ScfAlt>{{"old",
-                                          [&](int nt, double* out) {
-                                            drv::contract_v0(s, 1, D.data(), m.j ? out : nullptr,
-                                                             out + (m.j ? nb2 : 0), eo(nt, false));
-                                          },
-                                          1e-12}}
-                   : std::vector<ScfAlt>{});
+               {});
     }
     // symmetric density with nonsymmetric_k: default path against off (antisymmetric part computed)
     scf_case(c, std::string("StoredJK contract nonsymmetric_k symmetric D ") + label, 2 * nb2, 1.0, "call", {1, 8},
