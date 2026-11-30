@@ -5,9 +5,9 @@
 **START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
-*State.* `origin/main` = 0265d29, PUSHED 2026-11-30 about 11:10 on Lukas's word ("Yes, push", with the one open
-benzene case shown to him). Local `main` = that commit plus documents and the macOS test fixes in progress
-(see below). Verification of 0265d29: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77, 0 warning
+*State.* `origin/main` = 5be1657 (macOS test fixes, pushed 2026-11-30 about 11:50 on Lukas's word "Push the Mac
+fixes once all three pass"; before it 0265d29, pushed about 11:10 on "Yes, push", with the one open benzene
+case shown to him). Local `main` = `origin/main` plus the commit of this text. Nothing is in progress. Verification of 0265d29: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77, 0 warning
 lines; Linux on the head node AKL007 (Lukas: "For these quick tests that are not benchmarks simply run on the
 headnode itself"; no Slurm job, recipe `Claude-Notes/Cluster/software/bite.md`): clang 22 + MKL 77/77, GCC 11.5
 77/77. The DUSK session was told once (11:20, no reply expected).
