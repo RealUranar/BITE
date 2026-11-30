@@ -30,8 +30,9 @@ if(NOT _lc_src)
   return()
 endif()
 
-# libcint is plain C: use the same compiler as C++ (clang-cl) unless the user chose one
-if(NOT CMAKE_C_COMPILER)
+# libcint is plain C: clang-cl compiles both, so reuse it unless the user chose one. Elsewhere CMake finds cc
+# itself (clang++ / g++ as the C compiler fails CMake's compiler test; found on macOS 2026-11-30)
+if(MSVC AND NOT CMAKE_C_COMPILER)
   set(CMAKE_C_COMPILER "${CMAKE_CXX_COMPILER}" CACHE FILEPATH "C compiler (same as CXX)" FORCE)
 endif()
 enable_language(C)

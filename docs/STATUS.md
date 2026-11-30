@@ -467,6 +467,39 @@ The five findings of that first run, all worked on the same evening (state after
 - **L5, doctest warning.** clang shows `#warning` even from system headers, so `-isystem` did not help; the
   test targets get `-Wno-#warnings` under clang (not clang-cl). Both Linux builds: 0 warning lines.
 
+## macOS: first run on the AKL Mac (2026-11-30, asked by Lukas; one run per tree)
+
+Machine: Apple M2, 8 GB, macOS 27.2.1, Apple clang 21, Homebrew cmake 4.4.0 (`ssh AKL_MAC`, Florian's account;
+folder `~/agent-work/bite`). Tree: an archive of bafaf5b plus the `cmake/LibcintRef.cmake` fix below. Recipe,
+machine facts and disk use: notes vault, `Setup/AKL-Mac-Access-and-BITE-Build.md`.
+
+| tree | configuration | build | tests |
+|---|---|---|---|
+| `accel` | preset `macos-clang-release` (Accelerate, OpenMP off) + libcint reference | 0 warning lines | 71 / 77 |
+| `omp` | the same + `-DBITE_OPENMP=SYSTEM -DOpenMP_ROOT=/opt/homebrew/opt/libomp`, 4 threads | 0 warning lines | 70 / 77 |
+
+- **M1, fixed.** `cmake/LibcintRef.cmake` gave the C++ compiler to CMake as the C compiler when none was set.
+  That is right for clang-cl only; with `clang++` the configure failed. Now `if(MSVC AND NOT CMAKE_C_COMPILER)`.
+  Checked on Windows by a fresh configure (`build\t-cfgcheck`: C compiler is clang-cl, target `cint` builds,
+  0 warning lines); the three-configuration run was NOT repeated for it.
+- **M2, open.** `unit.test_random_order` fails: libc++'s `std::uniform_int_distribution` and
+  `uniform_real_distribution` draw other numbers than libstdc++ and the MSVC library (first draw 8, not 2). The
+  random test cases are therefore other cases on macOS. A fix means own distributions over `mt19937_64` bits,
+  which changes the cases on every platform.
+- **M3, open, most likely a consequence of M2 (not shown).** `properties.test_pnucp` (4 checks),
+  `ref.test_deriv_blocks` (1), `ref.test_deriv_fast_misc` (1), `ref.test_one_electron_fast` (1): random cases
+  just outside a tolerance. pnucp: finite differences on blocks of size 1e-33 to 1e-47 (no absolute floor) and
+  one block at 1.27e-5 against 1e-5; `<abc>` (3,1,4) cart at 9 times the loose bound against libcint while the
+  test's arbiter has BITE at 1.5e-12 from finite differences; multipole order 2 (la=1, lb=4) 2.0e-10 of S;
+  multipole order 3 (la=3, lb=0) 1.125 times the strict bound. Golden, stress and driver tests all pass.
+- **M4, open.** `unit.test_boys_erfc`: `istream >> double` fails on `tests/unit/data/boys_erfc_ref.txt` with
+  libc++ (the file holds values in subnormal territory; which value was not looked up). A reader problem of
+  the test, the two cases that do not read the file pass.
+- **M5, open.** `install.consumer` fails in the `omp` tree: the installed `biteConfig.cmake` looks for OpenMP
+  and the consumer is configured without `OpenMP_ROOT`.
+- **M6, open.** `ref.no_cint_symbols` is not registered (no `llvm-nm` on the PATH), hence 77 tests, not 78.
+- Not run: OpenBLAS, Homebrew GCC, the shared build, the benchmarks, more than 4 threads.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.

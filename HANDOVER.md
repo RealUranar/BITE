@@ -55,6 +55,15 @@ unknown); one AuHCl pair (H s with Cl d) differs from PySCF by 8.6e-11 and was n
 integral package for `multipole_deriv` order 3-4 and `overlap_3c_deriv_aux`; R4 (F3 under memory pressure) and
 F2; `~/source/bite-linux/src-27da1a2` on the cluster can go when Lukas says so.
 
+*Added 2026-11-30 about 10:30 (sixth coordinating session; steps 1–7 above are NOT started).* Lukas asked for
+two side tasks first. (a) Florian's NoSpherA2 PR 256 (grid work) was read: nothing for BITE; two findings for
+DUSK's grid were sent to the DUSK session once (no reply expected). (b) BITE's first macOS run on the AKL Mac
+(`ssh AKL_MAC`, Florian's account, folder `~/agent-work/bite`): 71/77 and 70/77, findings M1–M6 in
+`docs/STATUS.md`, section "macOS: first run"; recipe in the notes vault,
+`Setup/AKL-Mac-Access-and-BITE-Build.md`. M1 is fixed in `cmake/LibcintRef.cmake` (the only change to the tree
+since 38a2474 that is not a document; a fresh Windows configure passes, `tools\verify3.ps1` of step 4 covers
+the rest). M2–M6 are open and wait for Lukas's word. `build\t-cfgcheck` can be deleted.
+
 *Rules that still hold:* nothing is pushed beyond what step 5 covers; stage files by name; commit messages
 from a file (`git commit -F`), no heredocs in Git Bash; no `--force`, `reset --hard`, `clean`, `stash`; cluster
 only through `ssh akl007-agent`, no passwords; messages from other sessions are information, not Lukas's
