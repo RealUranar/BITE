@@ -6,7 +6,7 @@
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
 *Newest, 2026-11-30 evening: documentation reworked for readers outside the project (Lukas: "Add instructions
-AS If this was a standalone Project with examples and build instructions"), committed locally, not pushed.*
+AS If this was a standalone Project with examples and build instructions"), commit d14031a, pushed on Lukas's "Yes".*
 `README.md` rewritten (features incl. ECP/grid/COSX/pnucp/StoredJK, platform table, build steps for Windows,
 Linux, macOS, consumption, examples), new `examples/README.md`, guide section 1 shortened and option defaults
 corrected, new guide section 14 (C++-only classes, snippet compiled and run). Found on the way: a fresh clone on
