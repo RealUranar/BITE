@@ -5,7 +5,7 @@ Contents: [1 Building](#1-building-and-configuration) - [2 Using it](#2-using-bi
 [5 Operators](#5-operators-and-parameters) - [6 Screening](#6-screening) - [7 Threading](#7-threading) -
 [8 Derivatives](#8-derivatives) - [9 Packed / pair outputs](#9-packed-and-pair-list-outputs) -
 [10 Error handling](#10-error-handling) - [11 Memory](#11-memory-and-practical-limits) - [12 Accuracy](#12-accuracy) -
-[13 How it works](#13-how-it-works)
+[13 How it works](#13-how-it-works) - [14 Further classes](#14-further-integral-classes-c-only)
 
 The exact definitions (basis functions, orderings, signs, layouts) are in [conventions.md](conventions.md);
 coming from libcint: [migrating_from_libcint.md](migrating_from_libcint.md). Everything below was run;
@@ -15,29 +15,29 @@ geometry of the examples: O (0, 0, 0.1173), H (0, +-0.7572, -0.4692) angstrom).
 
 ## 1. Building and configuration
 
-Requirements: CMake >= 3.25, a C++20 compiler. The tested toolchain is Windows 11 with clang-cl 22
-(MSVC STL, Visual Studio 2022 for the SDK), MKL and Intel OpenMP from a project-local micromamba
-environment; see the platform table in the [README](../README.md) for what has been run elsewhere.
+Requirements: CMake >= 3.25, Ninja, a C++20 compiler. The step-by-step commands for Windows (clang-cl,
+toolchain from `cmake -P cmake/Bootstrap.cmake`, `tools\build.ps1`), Linux (GCC or clang) and macOS (Apple
+clang) are in the [README](../README.md#building), together with the platforms the test suite has passed on.
+In short:
 
-    cmake -P cmake/Bootstrap.cmake                                   # once: .mambaenv/llvm (clang) and .mambaenv/env (MKL, iomp, ninja)
-    powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
-    cmake --install build\win-clang-release --prefix D:\bite       # headers, bite.lib, CMake package
+    cmake --preset <preset>                       # win-clang-release, linux-gcc-release, linux-clang-release, macos-clang-release
+    cmake --build build/<preset>
+    ctest --test-dir build/<preset>
+    cmake --install build/<preset> --prefix <prefix>   # headers, the library, the CMake package
 
-`tools\build.ps1` is the single entry point (configure, build, ctest; raw logs in `<builddir>\logs\`;
-`-BuildDir`, `-Target`, `-Label`, `-Filter`, `-Clean`, `-CMakeArgs '-DOPTION=value'`). Plain CMake needs a Visual Studio x64 developer environment
-(`build.ps1` imports it); the presets are in `CMakePresets.json`.
+(on Windows from a Visual Studio x64 developer prompt, or all in one with `tools\build.ps1 -Preset <preset> -Test`).
 The library is built **static** by default (`bite::bite`); `-DBITE_BUILD_SHARED=ON` (or `BUILD_SHARED_LIBS=ON`)
 builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [verification.md](verification.md).
 
 | option (cache variable) | values, default | what it implies for you |
 |---|---|---|
-| `BITE_OPENMP` | `OFF` / `LLVM` / `IOMP`; default `IOMP` on Windows and Linux x86-64, `LLVM` on macOS, else `OFF` | `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `bite_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
-| `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` (Windows, Linux x86-64), `ACCELERATE` (macOS), else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). |
+| `BITE_OPENMP` | `OFF` / `SYSTEM` / `LLVM` / `IOMP`; default `IOMP` on Windows, `SYSTEM` on Linux, `OFF` on macOS | `SYSTEM`: the compiler's own runtime (`find_package(OpenMP)`; libgomp with GCC, Homebrew `libomp` on macOS with `-DOpenMP_ROOT`). `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `bite_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
+| `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` on Windows, `ACCELERATE` on macOS, else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). `ACCELERATE` / `OPENBLAS`: the library is linked, but the fitter uses the built-in routines for now. |
 | `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
 | `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
-| `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows (`OFF` as a subproject), source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
+| `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, `OFF` elsewhere and as a subproject; `LIBCINT_SOURCE_DIR`: a libcint checkout | builds libcint **for the tests and benchmarks only** (`cint_ref`, the `ref.*` tests); the library never links or calls libcint. Without a checkout the configure step downloads the libcint version the tests were written against (github.com/RealUranar/libcint at a fixed commit: libcint 6.1.3 with a header that compiles with clang-cl; needs git and network). Set `OFF` to skip the reference tests. |
 | `BITE_ENV_PREFIX` | `<source>/.mambaenv/env`; empty as a subproject | prefix of MKL / Intel OpenMP. Empty: both are taken from the parent project (section 2). |
 
 `bite::build_info()` (C: `bite_build_info()`) reports the configuration of the library you are linked
@@ -82,8 +82,8 @@ Then only the library is built (tests, benchmarks and the libcint reference are 
 `CMAKE_MSVC_RUNTIME_LIBRARY`, and `BITE_ENV_PREFIX` is empty: bite links the `MKL::MKL` the parent found (it
 must be lp64) and the `libiomp5md` that MKL package found, so the program holds one MKL and one OpenMP
 runtime. Without a `MKL::MKL` of the parent, set `BITE_ENV_PREFIX`, or choose `BITE_BLAS` / `BITE_OPENMP`
-yourself. Checked 2026-11-30 on Windows with clang-cl and the static CRT (`MultiThreaded`), both ways; not
-checked as a subproject on Linux or macOS. bite's warning flags stay on its own targets; what a consumer
+yourself. Checked on Windows with clang-cl and the static CRT (`MultiThreaded`), both ways, and on Linux with
+GCC and the system OpenMP; not checked as a subproject on macOS. bite's warning flags stay on its own targets; what a consumer
 inherits is C++20, the include directories and the OpenMP compile flag.
 
 * **C++:** `#include <bite/bite.hpp>` (namespace `bite`).
@@ -570,3 +570,54 @@ unless you convert the coefficients (migration guide).
   AO block once.
 * **Derivatives.** Hermite method for Coulomb classes and the nuclear gradient helpers, cartesian
   `l+1` / `l-1` shell combinations for the one-electron and three-centre-overlap derivatives.
+
+## 14. Further integral classes (C++ only)
+
+These have no C ABI yet. Each header starts with a comment that defines the result exactly (layout, signs,
+screening, threads, limits); read it before use.
+
+| header | functions | computes |
+|---|---|---|
+| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_ncomp`, `ao_nbf` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; a cutoff radius per shell. Serial and re-entrant: call it from your own threads, one grid block per call |
+| `point_potential.hpp` | `point_potential`, `contract_point_potential` | `(mu nu \| 1/\|r - r_g\|)` for grid points `r_g`, as tensor or contracted with `F[g][nu]` (semi-numerical exchange, COSX); `omega` as for every Coulomb class |
+| `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
+| `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
+| `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds |
+| `density_fitting.hpp` | `DensityFitter::b_tensor_packed`, `b_tensor_pairs` | `B = X (ab\|P)` with `X` the inverse square root of the metric, for RI-MP2 / RI-K style codes |
+| `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |
+
+All of them in one program (water / def2-SVP, `n = 24` functions):
+
+```cpp
+    // basis functions and their gradients at grid points: out[comp][point][mu], comp = value, d/dx, d/dy, d/dz
+    const std::vector<double> pts = {0.0, 0.0, 0.0,   0.0, 0.5, -0.5};  // x y z per point, bohr
+    std::vector<double> chi(bite::ao_ncomp(1) * 2 * n);
+    bite::ao_values(orb, 2, pts.data(), /*deriv=*/1, chi.data());
+    const std::vector<double> radius = bite::ao_shell_radii(orb, 1e-10, /*deriv=*/1);  // per shell, bohr
+
+    // potential integrals (mu nu | 1/|r - r_g|) contracted with F[g][nu]: G[g][mu] (COSX)
+    const std::vector<double> F(2 * n, 1.0);
+    const std::vector<double> G = bite::contract_point_potential(orb, pts, F);
+
+    // X2C-1e: W = sum_x <d_x mu| V_nuc |d_x nu>
+    const std::vector<double> W = bite::pnucp(orb, nuclei);
+
+    // a semi-local ECP on the O atom (one local term), usually from bite::load_gaussian94_ecp + bite::make_ecp
+    bite::EcpCenter c;
+    c.position = water[0].position;
+    c.atom = 0;
+    c.potential.lmax = 0;
+    c.potential.local = {{/*power=*/2, /*exponent=*/1.5, /*coefficient=*/-2.0}};
+    const std::vector<double> U = bite::ecp(orb, std::span(&c, 1));
+
+    // stored four-centre integrals for many J/K builds; nullopt if they would need more than 1 GiB
+    std::string why;
+    const std::optional<bite::StoredJK> eri = bite::StoredJK::create(orb, {}, std::size_t(1) << 30, &why);
+    std::vector<double> D(n * n, 0.0), J(n * n), K(n * n);
+    for (std::size_t i = 0; i < n; ++i) D[i * n + i] = 0.1;
+    if (eri) eri->contract(1, D.data(), J.data(), K.data());
+```
+
+Here the stored integrals take 429 032 bytes, and `J`, `K` from `StoredJK` agree with `build_jk` to 2.2e-16 and
+1.1e-16 (largest element difference). The snippet was compiled against an installed BITE with the
+toolchain of section 1 and run (0 warnings).

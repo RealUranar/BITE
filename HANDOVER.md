@@ -5,7 +5,19 @@
 **START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
-*Newest, 2026-11-30 about 16:20: subproject build, commit 26ed546, PUSHED in the evening on Lukas's word.* The session "NoSpherA2
+*Newest, 2026-11-30 evening: documentation reworked for readers outside the project (Lukas: "Add instructions
+AS If this was a standalone Project with examples and build instructions"), committed locally, not pushed.*
+`README.md` rewritten (features incl. ECP/grid/COSX/pnucp/StoredJK, platform table, build steps for Windows,
+Linux, macOS, consumption, examples), new `examples/README.md`, guide section 1 shortened and option defaults
+corrected, new guide section 14 (C++-only classes, snippet compiled and run). Found on the way: a fresh clone on
+Windows did not build with the default options (no libcint checkout -> upstream libcint 6.1.3 downloaded, whose
+`cint.h` does not compile with clang-cl); `cmake/LibcintRef.cmake` now downloads Lukas's fork
+`RealUranar/libcint` at bffd551 instead. Verified by a fresh clone of 65a7ab5 + these files: 77/77, 0 warning
+lines, all five C/C++ examples built by hand with the README commands. Not checked: the Linux and macOS
+commands as written (they follow what was run there), the Bootstrap on Linux. The fork is public (HTTP 200
+without login); the BITE repository itself is private (404), so the README's clone line needs access.
+
+*Before that, 2026-11-30 about 16:20: subproject build, commit 26ed546, PUSHED in the evening on Lukas's word.* The session "NoSpherA2
 code cleanup" asked (a message from a session, not Lukas's word) for BITE to build as an `add_subdirectory`
 subproject, because NoSpherA2 replaces libcint and occ with BITE and DUSK as git submodules, and for the commit
 to pin. Done in `cmake/Options.cmake`, `CMakeLists.txt`, `bench/CMakeLists.txt`, `cmake/LibcintRef.cmake`,

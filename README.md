@@ -1,37 +1,192 @@
 # BITE – Basis-function Integral Engine
 
-C++20 library for Gaussian molecular integrals (static library `bite`, CMake target `bite::bite`) with a
-C ABI usable from C, Fortran, Python. Aimed at quantum-chemistry and quantum-crystallography codes
-(including codes that now call libcint: see the migration guide).
+BITE is a C++20 library for molecular integrals over Gaussian basis functions. It is written for
+quantum-chemistry and quantum-crystallography programs: SCF, density fitting, gradients, wavefunction
+fitting. It has a C++ API (`#include <bite/bite.hpp>`) and a C ABI (`#include <bite/bite.h>`) for C, Fortran
+and Python. Programs that call libcint today can switch function by function
+([docs/migrating_from_libcint.md](docs/migrating_from_libcint.md)).
 
-**Scope**
-- Integral classes over (generally) contracted cartesian or real-spherical Gaussians, `l <= 10`: overlap, kinetic,
-  nuclear attraction for arbitrary point charges, multipoles (order 0-4, any origin), two-, three- and
-  four-centre Coulomb integrals, three-centre overlap; screened, OpenMP-parallel, bit-identical for every thread count.
-- Range separation: `erf(w r)/r` and `erfc(w r)/r` for every Coulomb class.
-- First derivatives of all classes with respect to centre coordinates, with density-contracted gradient helpers.
-- Density fitting and J/K drivers: density-contracted three-index drivers, `DensityFitter` (Coulomb or overlap
-  metric, exact charge conservation), RI-J, integral-direct `build_jk`; packed and shell-pair-list three-centre outputs.
-- Shell-block `Engine` / `DerivEngine` for your own loops; C++ API (`bite/bite.hpp`) and C ABI (`bite/bite.h`).
+```cpp
+#include <bite/bite.hpp>
+const bite::Basis basis = bite::make_basis(atoms, bite::load_gaussian94("def2-svp.gbs"), bite::Angular::Spherical);
+const std::vector<double> S = bite::overlap(basis);   // row-major nbf x nbf, OpenMP-parallel
+```
 
-**Requirements.** CMake >= 3.25, C++20 compiler. Tested toolchain: Windows 11, clang-cl 22 with the MSVC STL
-(Visual Studio 2022), MKL (static) and Intel OpenMP (`libiomp5md.dll`), x86-64 with AVX2/FMA (`x86-64-v3`).
+Contents: [What it computes](#what-it-computes) · [Platforms](#platforms) · [Building](#building) ·
+[Using BITE in your project](#using-bite-in-your-project) · [A first program](#a-first-program) ·
+[Examples](#examples) · [Performance](#performance) · [Documentation](#documentation) · [Licence](#licence)
 
-## Quick start (Windows)
-    cmake -P cmake/Bootstrap.cmake                                       # once: clang, MKL, Intel OpenMP, ninja in .mambaenv
-    powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
-    cmake --install build\win-clang-release --prefix D:\bite
+## What it computes
 
-`tools\build.ps1` options: `-BuildDir`, `-Target`, `-Test -Label unit|properties|ref|golden|install -Filter <regex>`,
-`-Clean`, `-CMakeArgs '-DBITE_OPENMP=OFF'`; logs in `<builddir>\logs\`. Options (`cmake/Options.cmake`):
-`BITE_OPENMP` (OFF|LLVM|IOMP), `BITE_BLAS` (NONE|MKL|ACCELERATE|OPENBLAS), `BITE_ARCH`
-(portable|x86-64-v3|native), `BITE_BUILD_SHARED` (default OFF, see the guide), `BITE_BUILD_TESTS`, `BITE_BUILD_BENCH`, `BITE_WITH_LIBCINT_REF` (libcint is used for tests and
-benchmarks only). Consume it:
+Contracted cartesian or real-spherical Gaussians up to `l = 10`, general contractions, three normalisation
+modes. Every whole-tensor driver is OpenMP-parallel, screened with rigorous bounds, and gives **bit-identical
+results for every thread count**.
 
-    find_package(bite CONFIG REQUIRED)                  # cmake -DCMAKE_PREFIX_PATH=D:\bite
-    target_link_libraries(app PRIVATE bite::bite)     # copy ${bite_OPENMP_RUNTIME} next to app.exe on Windows
+| area | functions (C++; most also in the C ABI) |
+|---|---|
+| one-electron | `overlap`, `kinetic`, `nuclear` (any list of point charges), `multipole` (order 0–4, any origin) |
+| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`; packed and shell-pair-list forms of the three-index tensors |
+| range separation | `erf(ωr)/r` and `erfc(ωr)/r` for every Coulomb class (`ExecOptions::omega`) |
+| density-contracted (tensor never stored) | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter` (Coulomb or overlap metric, exact charge conservation), `coulomb_matrix_ri` (RI-J), `b_tensor_packed` / `b_tensor_pairs` (B = X (ab\|P)), integral-direct `build_jk`, stored-integral `StoredJK` |
+| first derivatives | all classes above as tensors (`*_deriv`) and as density-contracted gradients (`overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c/3c/4c_gradient`) |
+| more (C++ only) | semi-local ECPs and their gradient (`ecp`, `ecp_gradient`), basis functions and their derivatives on grid points (`ao_values`, `ao_shell_radii`), point potentials for COSX (`point_potential`, `contract_point_potential`), the X2C-1e integral `pnucp` |
+| your own loops | `Engine` / `DerivEngine`: one shell block at a time, one engine per thread |
 
-## C++ (water / def2-SVP, spherical; geometry in bohr)
+Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yukawa kernels, complex
+(periodic or Fourier) integrals.
+
+## Platforms
+
+| platform | compiler, OpenMP, BLAS | tests |
+|---|---|---|
+| Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite (77 tests; 78 in the shared build) |
+| Windows 11 x64 | the same with OpenMP off and no BLAS; shared library | full suite |
+| Windows 11 x64 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
+| Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 77/77 |
+| Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 77/77 |
+| macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 78/78 |
+| macOS, Apple M2 | the same with Homebrew `libomp` | full suite, 78/78 |
+
+Not run anywhere so far: `BITE_BLAS=OPENBLAS`, Homebrew GCC on macOS, the shared library on Linux or macOS,
+Windows on ARM. With `ACCELERATE` or `OPENBLAS` the library is linked, but the density fitter's linear algebra
+uses MKL or BITE's built-in routines only, so on macOS it runs the built-in ones.
+
+## Building
+
+You need CMake ≥ 3.25, Ninja and a C++20 compiler (clang ≥ 14 or GCC ≥ 11; on Windows clang-cl, see below).
+Get the source:
+
+```bash
+git clone https://github.com/RealUranar/BITE.git
+cd BITE
+```
+
+The build tree goes to `build/<preset>`. Configure presets are in `CMakePresets.json`: `win-clang-release`,
+`win-clang-debug`, `win-clang-asan`, `linux-gcc-release`, `linux-clang-release`, `macos-clang-release`.
+
+### Windows (clang-cl, Intel OpenMP, MKL)
+
+Requirements: Visual Studio 2022 or newer with the workload "Desktop development with C++" (it provides the
+Windows SDK and the C++ standard library; the compiler itself is clang-cl), CMake, PowerShell, and about
+6 GB of disk for the toolchain.
+
+```powershell
+cmake -P cmake/Bootstrap.cmake
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -Test
+cmake --install build\win-clang-release --prefix C:\opt\bite
+```
+
+1. `Bootstrap.cmake` (once) downloads micromamba and creates two environments inside the source tree:
+   `.mambaenv/llvm` (clang-cl 22, lld) and `.mambaenv/env` (static MKL, Intel OpenMP, Ninja). Nothing is
+   installed system-wide.
+2. `tools\build.ps1` loads the Visual Studio x64 environment, configures, builds, and with `-Test` runs ctest.
+   It prints a short summary; the complete output is in `build\<preset>\logs\`. Further switches:
+   `-BuildDir <dir>`, `-Target <target>`, `-Label unit|properties|golden|ref|install|stress`,
+   `-Filter <regex>`, `-Clean`, `-CMakeArgs '-DBITE_OPENMP=OFF -DBITE_BLAS=NONE'`.
+3. `cmake --install` copies the headers, `bite.lib` and the CMake package to the prefix.
+
+Without `build.ps1`, open an "x64 Native Tools Command Prompt for VS" and run
+`cmake --preset win-clang-release`, `cmake --build build/win-clang-release`,
+`ctest --test-dir build/win-clang-release`.
+
+### Linux (GCC or clang)
+
+With the system compiler and OpenMP runtime, no BLAS (this is what the preset selects):
+
+```bash
+cmake --preset linux-gcc-release            # or linux-clang-release (clang++ on PATH)
+cmake --build build/linux-gcc-release -j 8
+ctest --test-dir build/linux-gcc-release -j 8
+cmake --install build/linux-gcc-release --prefix $HOME/opt/bite
+```
+
+With Intel OpenMP and static MKL, as on Windows: create a conda environment with the packages of
+`environment.yaml` (`mkl-devel`, `mkl-static`, `intel-openmp`, `ninja`) and point BITE at it:
+
+```bash
+micromamba create -p $HOME/envs/bite -f environment.yaml
+cmake --preset linux-clang-release -DBITE_OPENMP=IOMP -DBITE_BLAS=MKL -DBITE_ENV_PREFIX=$HOME/envs/bite
+```
+
+That configuration was tested with conda-forge's clang 22; `cmake -P cmake/Bootstrap.cmake` also creates
+`.mambaenv/env` on Linux (then `BITE_ENV_PREFIX` is not needed), but that path has not been tried there.
+GCC 11 vectorises only at `-O3`, which BITE adds itself for GCC release builds.
+
+### macOS (Apple clang, Accelerate)
+
+```bash
+brew install cmake ninja
+cmake --preset macos-clang-release
+cmake --build build/macos-clang-release -j 4
+ctest --test-dir build/macos-clang-release
+```
+
+The preset builds without OpenMP (drivers run serially). For threads install `libomp` and add
+`-DBITE_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp)` to the configure line; programs that use the
+installed BITE then need `-DOpenMP_ROOT` as well.
+
+### Build options
+
+| option | values (default) | |
+|---|---|---|
+| `BITE_OPENMP` | `OFF` `SYSTEM` `LLVM` `IOMP` (Windows `IOMP`, Linux `SYSTEM`, macOS `OFF`) | OpenMP runtime of the drivers: `SYSTEM` is the compiler's own, `IOMP` Intel's |
+| `BITE_BLAS` | `NONE` `MKL` `ACCELERATE` `OPENBLAS` (Windows `MKL`, Linux `NONE`, macOS `ACCELERATE`) | linear algebra of the density fitter; MKL is linked statically |
+| `BITE_ARCH` | `portable` `x86-64-v3` `native` (`x86-64-v3` on x86-64) | `x86-64-v3` needs AVX2 + FMA |
+| `BITE_BUILD_SHARED` | `OFF` | shared library (`bite.dll`, `libbite.so`) |
+| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | test suite |
+| `BITE_WITH_LIBCINT_REF` | `ON` on Windows, `OFF` elsewhere and as a subproject | comparison tests against libcint (test only) |
+| `LIBCINT_SOURCE_DIR` | a libcint checkout; if none is found, libcint 6.1.3 is downloaded | |
+| `BITE_BUILD_BENCH` | `OFF` | benchmarks against libcint |
+| `BITE_ENV_PREFIX` | `.mambaenv/env` (empty as a subproject) | where MKL and Intel OpenMP are found |
+
+Details and what each choice means for your program: [docs/guide.md](docs/guide.md#1-building-and-configuration).
+`bite::build_info()` tells a running program how its BITE was built, e.g. `openmp=IOMP blas=MKL arch=x86-64-v3`.
+
+### Tests
+
+`ctest` runs unit tests, property tests (identities, symmetries, finite differences), golden values,
+comparisons with libcint (`BITE_WITH_LIBCINT_REF=ON`), a short differential stress run, and `install.consumer`,
+which installs the build tree and builds and runs the examples against it; a release build takes a few minutes
+with 16 threads. What is tested and how: [docs/verification.md](docs/verification.md).
+
+## Using BITE in your project
+
+**An installed BITE**, found with `find_package` (pass `-DCMAKE_PREFIX_PATH=<install prefix>`):
+
+```cmake
+find_package(bite CONFIG REQUIRED)
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE bite::bite)   # brings C++20, OpenMP and MKL along
+if(bite_OPENMP_RUNTIME AND EXISTS "${bite_OPENMP_RUNTIME}")   # Windows + Intel OpenMP: libiomp5md.dll
+  add_custom_command(TARGET app POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${bite_OPENMP_RUNTIME}" "$<TARGET_FILE_DIR:app>")
+endif()
+```
+
+Use the same compiler family as the BITE build. A C program links through the C++ linker: list `CXX` next to
+`C` in `project()`.
+
+**As a subproject** (git submodule, no installation):
+
+```cmake
+find_package(MKL CONFIG REQUIRED)       # only with BITE_BLAS=MKL: static, lp64, intel_thread; BITE reuses it
+add_subdirectory(bite EXCLUDE_FROM_ALL)
+target_link_libraries(app PRIVATE bite::bite)
+get_target_property(_omp_dll bite::bite BITE_OPENMP_RUNTIME_DLL)   # Windows + Intel OpenMP, else empty
+```
+
+As a subproject only the library is built, with the parent's MSVC runtime setting, and the program ends up
+with one MKL and one OpenMP runtime. Tested on Windows and Linux, not on macOS. More:
+[docs/guide.md, section 2](docs/guide.md#2-using-bite-from-your-project).
+
+**From C, Fortran or Python:** the C ABI in `bite/bite.h` (status codes, `bite_last_error()`, caller-owned
+buffers; [guide section 2.1](docs/guide.md#21-the-c-api-in-one-page)). Fortran binds it with `iso_c_binding`,
+Python with `ctypes` against the shared library (examples below).
+
+## A first program
+
+Water in def2-SVP, spherical functions, geometry in bohr:
+
 ```cpp
 #include <cstdio>
 #include <vector>
@@ -52,7 +207,8 @@ int main() {
 }  // prints: nbf=24  Tr S=24.000000  Tr T=81.328652  Tr V=-235.259527
 ```
 
-## C
+The same in C:
+
 ```c
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,65 +229,65 @@ int main(void) {
 }
 ```
 
+Basis sets are read from Gaussian94 files as the [Basis Set Exchange](https://www.basissetexchange.org)
+writes them. A few common sets are in `data/basis/` (def2, cc-pVnZ, their fitting sets); they are not
+installed with the library, so point your program at that folder or at your own files.
+
+## Examples
+
+Each folder in [`examples/`](examples/README.md) is a small stand-alone CMake project that uses an installed
+BITE. The examples README says how to build and run them and what they print.
+
+| example | language | shows |
+|---|---|---|
+| `cpp_overlap` | C++ | basis from a file, overlap and kinetic matrices |
+| `df_fit` | C++ | density fitting with and without charge conservation, RI-J against exact J |
+| `gradient` | C++ | analytic gradient checked against finite differences |
+| `c_api` | C | the C ABI: basis from a file, overlap and kinetic, error handling |
+| `c_df` | C | density fitting and J/K through the C ABI |
+| `fortran_overlap` | Fortran | `iso_c_binding` interface to the C ABI |
+| `python_ctypes` | Python | `ctypes` against the shared library |
+
 ## Performance
-Against libcint 6.1.3 (CINTOpt, spherical) on an i9-13900, clang-cl 22, AVX2; ratio = bite time / libcint time
-(below 1 = bite faster), from `bench/results/speed-4-*.json`:
+
+Against libcint 6.1.3 (with `CINTOpt`, spherical) on an Intel i9-13900, clang-cl 22, AVX2. Ratio = BITE time /
+libcint time; below 1 means BITE is faster.
 
 | single thread | ratio | 8 threads (drivers) | ratio |
 |---|---:|---|---:|
 | overlap / kinetic / nuclear (benzene TZVP) | 0.68 / 0.43 / 0.13 | (ab\|P) benzene TZVP, decane SVP | 0.45 / 0.37 |
-| (P\|Q) | 0.83-0.87 | (ab\|cd) benzene SVP, dense | 0.47 |
-| (ab\|P), <abP> | 0.43-0.62 | gamma / J(c), J-engine, decane | 0.16 / 0.17 (vs libcint loop) |
+| (P\|Q) | 0.83–0.87 | (ab\|cd) benzene SVP, dense | 0.47 |
+| (ab\|P), <abP> | 0.43–0.62 | γ / J(c) via J-engine, decane | 0.16 / 0.17 (vs libcint loop) |
 | (ab\|cd) water TZVP, benzene SVP | 0.43, 0.56 | `build_jk` benzene SVP, decane | 0.73, 0.82 |
 
-The density-contracted three-index drivers use a J-engine (density folded into the pair's Hermite expansion), cost
-0.34-0.54 of the dense-tensor route (8 threads: 0.34-0.41) and never store the tensor. Slower than libcint: micro (dd|f) K=1 (1.37),
-single-use first-derivative (ff|g) K=1 (1.97). Details, history and caveats: [docs/benchmarks.md](docs/benchmarks.md).
+Slower than libcint: small (dd|f) blocks with one primitive (1.37) and one-off first-derivative (ff|g) blocks
+(1.97). Method, all classes and caveats: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation
-- [docs/guide.md](docs/guide.md): building, basis sets, the three levels of API (tensors, shell blocks, density-contracted),
-  screening, threading, derivatives, error handling, memory, how it works.
-- [docs/conventions.md](docs/conventions.md): exact basis-function, ordering, normalisation, sign and layout conventions.
-- [docs/migrating_from_libcint.md](docs/migrating_from_libcint.md): `atm/bas/env` and function-by-function mapping.
-- [docs/breaking-changes.md](docs/breaking-changes.md): every interface-breaking change, newest first, with what to
-  change on the consumer side. There is no backward compatibility: read it before updating your BITE checkout.
-- Examples (`examples/`): `cpp_overlap`, `c_api`, `df_fit` (density fitting + RI-J), `gradient` (finite-difference check), `c_df`
-  (C ABI) are built and run against the installed tree by the ctest entry `install.consumer`;
-  `fortran_overlap` (not compiled here) and `python_ctypes` (run by the ctest entry `examples.python_ctypes` in a
-  `-DBITE_BUILD_SHARED=ON` build).
-- Accuracy notes vs libcint: [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md); timings: [docs/benchmarks.md](docs/benchmarks.md);
-  design literature: [docs/literature.md](docs/literature.md).
-- Before the first use: [docs/pitfalls.md](docs/pitfalls.md) (normalisation, ordering, signs, screening and other
-  mistakes that give wrong numbers without an error). How the library works inside, with formulas and code:
-  [docs/implementation.md](docs/implementation.md).
 
-## Status and limitations
-- Developed and tested on Windows 11 only (see the platform table below for anything else); Linux/macOS presets are untested placeholders.
-- Maximum angular momentum 10 (derivatives 9); first derivatives only; no relativistic, spinor, spin-orbit or magnetic-field
-  integrals, no F12/Yukawa kernels, no ECPs, no grid integrals, no complex-valued integrals.
-- Static by default; `-DBITE_BUILD_SHARED=ON` builds a shared library (C ABI and C++ API exported; guide section 1.1).
-- Bundled basis sets (`data/basis`, from the Basis Set Exchange) are not installed with the library.
+For users:
+- [docs/guide.md](docs/guide.md): building, basis sets, the three levels of the API (tensors, shell blocks,
+  density-contracted), operators, screening, threading, derivatives, the further integral classes, errors,
+  memory, accuracy, how it works.
+- [docs/conventions.md](docs/conventions.md): the exact definitions: basis functions, ordering, normalisation,
+  signs, tensor layouts.
+- [docs/pitfalls.md](docs/pitfalls.md): mistakes that give wrong numbers without an error. Read it before
+  comparing with another program.
+- [docs/migrating_from_libcint.md](docs/migrating_from_libcint.md): `atm/bas/env` and function-by-function mapping.
+- [docs/breaking-changes.md](docs/breaking-changes.md): every interface change, newest first. There is no
+  backward compatibility between versions yet: read it before updating.
+- [examples/README.md](examples/README.md): the example programs.
+
+Background:
+- [docs/implementation.md](docs/implementation.md): how the library works inside, with formulas and code.
+- [docs/verification.md](docs/verification.md): the test suite and the differential stress tester.
+- [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md): where libcint loses digits and BITE does not.
+- [docs/benchmarks.md](docs/benchmarks.md), [docs/literature.md](docs/literature.md).
+
+Development records (state of the work, measurements, open items): `docs/STATUS.md`,
+`docs/optimization-backlog.md`, `docs/bench-*.md`, `HANDOVER.md`, `REPORT.md`.
 
 ## Licence
-Licence to be decided by the owner.
 
-## Platform status
-Only Windows x64 (clang-cl 22 from `.mambaenv`, MSVC STL) has the full test suite behind it. Everything else is listed with what was
-actually run; "untested" means no machine was available, not that it is known to fail. Counts are ctest entries unless noted.
-
-| Platform / configuration | Status |
-|---|---|
-| Windows x64, clang-cl, `win-clang-release` (IOMP + MKL, AVX2) | built, full suite (unit, properties, golden, ref vs libcint, install consumers, stress) |
-| Windows x64, `win-clang-debug` | built, full suite |
-| Windows x64, `BITE_OPENMP=OFF`, `BITE_BLAS=NONE`, both, `BITE_OPENMP=LLVM` (libomp), `BITE_ARCH=portable` / `native`, SIMD width 1 / 2 | built, full suite |
-| Windows x64, `BITE_WITH_LIBCINT_REF=OFF` (golden + unit + properties) | built, tested |
-| Windows x64, `BITE_BUILD_TESTS=OFF` (library + install + all `examples/` consumers) | built, install and examples run |
-| Windows x64, AddressSanitizer (`win-clang-asan`) | built; unit, properties, golden, ref run (`install.consumer` is not meaningful there) |
-| Windows x64, UndefinedBehaviorSanitizer (clang-cl, standalone runtime) | built; unit, properties, golden run, no reports |
-| Linux x86-64, g++ 11.4, `-O2`, portable (SSE2, width 2), `-march=native` (AVX2, width 4), widths 1 and 2, `-fopenmp`; no BLAS | built by a direct `g++` command line (WSL Ubuntu 22.04); unit, properties, golden run |
-| Linux x86-64, g++ 11.4, `-fsanitize=address,undefined` | unit, properties, golden run, no reports |
-| Linux, `linux-gcc-release` / `linux-clang-release` presets (CMake >= 3.25, Ninja) | untested (WSL only has CMake 3.22 and no clang) |
-| Linux x86-64 (Xeon cluster node), clang 22 + MKL + Intel OpenMP, and GCC 11.5 (`linux-gcc-release`), libcint reference tests ON | built, full suite (since 2026-11-28; `docs/STATUS.md`) |
-| macOS (AppleClang, `macos-clang-release`, Accelerate / optional libomp) | untested |
-| ARM64 (Windows `aarch64-pc-windows-msvc`, also the NEON width-2 path) | every library source compiles with `clang-cl --target=aarch64-pc-windows-msvc -fsyntax-only`; nothing linked or run |
-| `BITE_BLAS=OPENBLAS`, `BITE_BLAS=ACCELERATE` | untested; the library is linked, but the linear algebra (`src/drivers/linalg.cpp`) calls only MKL or the built-in routines |
+Not yet decided. Until a licence is added, ask the owner before using or redistributing the code. Bundled basis
+sets come from the Basis Set Exchange: cite the original basis-set papers (`data/basis/README.md`).

@@ -7,14 +7,15 @@ It needs a **shared** library and runs as the ctest entry `examples.python_ctype
     powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Preset win-clang-release -BuildDir build\a-shared ^
         -CMakeArgs "-DBITE_BUILD_SHARED=ON" -Test -Filter python
 
-By hand (Python 3.8+):
+By hand (Python 3.8+), from the source directory:
 
-    set BITE_DLL_DIRS=D:\Claude_Integration\.mambaenv\env\Library\bin
-    py -3.11 bite_water.py <builddir>\bite.dll D:\Claude_Integration\data\basis
+    set BITE_DLL_DIRS=%CD%\.mambaenv\env\Library\bin
+    py -3 examples\python_ctypes\bite_water.py build\a-shared\bite.dll data\basis
 
 `BITE_DLL_DIRS` lists directories to add with `os.add_dll_directory` (here the one with `libiomp5md.dll`;
-since Python 3.8 dependent DLLs are not searched on `PATH`). On Linux/macOS the library is `libbite.so` /
-`libbite.dylib`.
+since Python 3.8 dependent DLLs are not searched on `PATH`). On Linux/macOS build with
+`-DBITE_BUILD_SHARED=ON` and pass `libbite.so` / `libbite.dylib`
+(`python3 examples/python_ctypes/bite_water.py build/<dir>/libbite.so data/basis`; not run there yet).
 
 Output (ctest checks the last line):
 

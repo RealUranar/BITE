@@ -570,7 +570,7 @@ column-major → row-major (O4), sign of derivatives (S1), unique multipole comp
 
 ```python
 import ctypes as C, os, numpy as np
-B = r"D:\Claude_Integration\build\p-pitfalls"      # your directory with bite.dll and libiomp5md.dll (shared build)
+B = r"C:\path\to\bite\build\shared"      # your directory with bite.dll and libiomp5md.dll (shared build)
 os.add_dll_directory(B)
 lib = C.CDLL(B + r"\bite.dll")
 lib.bite_last_error.restype = C.c_char_p

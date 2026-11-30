@@ -9,19 +9,20 @@ set(_lc_src "")
 if(LIBCINT_SOURCE_DIR AND EXISTS "${LIBCINT_SOURCE_DIR}/CMakeLists.txt")
   set(_lc_src "${LIBCINT_SOURCE_DIR}")
 else()
-  # UNTESTED fallback: upstream libcint, same tag as the local fork's base version
-  message(STATUS "bite: LIBCINT_SOURCE_DIR='${LIBCINT_SOURCE_DIR}' not found; trying FetchContent (untested)")
-  include(FetchContent)
-  FetchContent_Declare(libcint_upstream
-    GIT_REPOSITORY https://github.com/sunqm/libcint
-    GIT_TAG v6.1.3
-    GIT_SHALLOW ON)
-  FetchContent_GetProperties(libcint_upstream)
-  if(NOT libcint_upstream_POPULATED)
-    FetchContent_Populate(libcint_upstream)
+  # No checkout given: the libcint fork the reference tests were developed with (upstream 6.1.3 plus a cint.h
+  # that compiles with clang-cl; upstream's `double complex` does not, found 2026-11-30)
+  set(_lc_fetched "${CMAKE_BINARY_DIR}/_deps/libcint-src")
+  if(NOT EXISTS "${_lc_fetched}/CMakeLists.txt")
+    message(STATUS "bite: LIBCINT_SOURCE_DIR='${LIBCINT_SOURCE_DIR}' not found; downloading libcint for the reference tests")
+    include(FetchContent)
+    FetchContent_Populate(libcint_ref QUIET
+      GIT_REPOSITORY https://github.com/RealUranar/libcint.git
+      GIT_TAG bffd551aa47e1e17a53fe22994dcf623bf5347c7
+      SOURCE_DIR "${_lc_fetched}"
+      SUBBUILD_DIR "${CMAKE_BINARY_DIR}/_deps/libcint-subbuild")
   endif()
-  if(EXISTS "${libcint_upstream_SOURCE_DIR}/CMakeLists.txt")
-    set(_lc_src "${libcint_upstream_SOURCE_DIR}")
+  if(EXISTS "${_lc_fetched}/CMakeLists.txt")
+    set(_lc_src "${_lc_fetched}")
   endif()
 endif()
 

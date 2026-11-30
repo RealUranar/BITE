@@ -3,8 +3,8 @@
 BITE is young, so there is **no backward compatibility**: no deprecated aliases, no transition headers, no
 old option names kept alive. When an interface changes, the old form disappears in the same commit.
 This file is the one place where every such change is recorded, newest first, with what a consumer has to
-change. If you maintain code that builds against BITE (DUSK, NoSpherA2), read the entries above the commit
-you last built against.
+change. If you maintain code that builds against BITE, read the entries above the commit you last built
+against.
 
 Rules for whoever changes BITE:
 
