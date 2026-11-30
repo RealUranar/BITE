@@ -105,7 +105,7 @@ set(BITE_LIBCINT_GENERATED_INCLUDE "${CMAKE_BINARY_DIR}/_deps/libcint/include" C
 # ---- guard: libcint symbols must never end up in the shipped library ------------------------
 if(BITE_BUILD_TESTS)
   get_filename_component(_llvm_root "${CMAKE_CXX_COMPILER}/../.." ABSOLUTE)
-  find_program(BITE_LLVM_NM llvm-nm HINTS "${_llvm_root}/bin" "${CMAKE_SOURCE_DIR}/.mambaenv/llvm/Library/bin")
+  find_program(BITE_LLVM_NM llvm-nm HINTS "${_llvm_root}/bin" "${PROJECT_SOURCE_DIR}/.mambaenv/llvm/Library/bin")
   if(NOT BITE_LLVM_NM AND APPLE)
     find_program(BITE_LLVM_NM nm)   # Xcode's nm is llvm-nm; its llvm-nm is not on the PATH
   endif()

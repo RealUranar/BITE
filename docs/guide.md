@@ -35,10 +35,10 @@ builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [v
 | `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` (Windows, Linux x86-64), `ACCELERATE` (macOS), else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). |
 | `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
-| `BITE_BUILD_TESTS` | `ON` | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
+| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
-| `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
-| `BITE_ENV_PREFIX` | `<source>/.mambaenv/env` | prefix of MKL / Intel OpenMP. |
+| `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows (`OFF` as a subproject), source dir `D:/NoSpherA2_work/libcint` | builds libcint **for the tests and benchmarks only** (`cint_ref`); the library does not link or call libcint. Set `OFF` if you have no libcint source tree. |
+| `BITE_ENV_PREFIX` | `<source>/.mambaenv/env`; empty as a subproject | prefix of MKL / Intel OpenMP. Empty: both are taken from the parent project (section 2). |
 
 `bite::build_info()` (C: `bite_build_info()`) reports the configuration of the library you are linked
 against, e.g. `openmp=IOMP blas=MKL arch=x86-64-v3`; `bite::version_string()` is `major.minor.patch`.
@@ -70,6 +70,21 @@ CMake (the package config transports compile flags, the OpenMP runtime and MKL):
 
 Use the same compiler family (and CRT setting) as the installed library. Pure C programs link through
 a C++ linker: enable `CXX` next to `C` in `project()` (`examples/c_api/CMakeLists.txt`).
+
+As a subproject (git submodule), without an installation:
+
+    find_package(MKL CONFIG REQUIRED)                  # static, lp64, intel_thread: yours, bite reuses the target
+    add_subdirectory(bite EXCLUDE_FROM_ALL)
+    target_link_libraries(app PRIVATE bite::bite)
+    get_target_property(_omp_dll bite::bite BITE_OPENMP_RUNTIME_DLL)   # Windows + Intel OpenMP, else empty
+
+Then only the library is built (tests, benchmarks and the libcint reference are off), with the parent's
+`CMAKE_MSVC_RUNTIME_LIBRARY`, and `BITE_ENV_PREFIX` is empty: bite links the `MKL::MKL` the parent found (it
+must be lp64) and the `libiomp5md` that MKL package found, so the program holds one MKL and one OpenMP
+runtime. Without a `MKL::MKL` of the parent, set `BITE_ENV_PREFIX`, or choose `BITE_BLAS` / `BITE_OPENMP`
+yourself. Checked 2026-11-30 on Windows with clang-cl and the static CRT (`MultiThreaded`), both ways; not
+checked as a subproject on Linux or macOS. bite's warning flags stay on its own targets; what a consumer
+inherits is C++20, the include directories and the OpenMP compile flag.
 
 * **C++:** `#include <bite/bite.hpp>` (namespace `bite`).
 * **C:** `#include <bite/bite.h>`; see section 2.1.

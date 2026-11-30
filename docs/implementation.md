@@ -1866,7 +1866,7 @@ The same holds for `coulomb_3c`, `coulomb_4c`, `build_jk`, the contracted Coulom
 
 **Code.**
 
-Source: `cmake/Options.cmake` lines 118–131
+Source: `cmake/Options.cmake` lines 157–170
 ```cpp
 # Warnings, arch and fp-contract on every target; runtime + BLAS on the library
 # (PUBLIC, so test executables inherit them). Never -ffast-math.

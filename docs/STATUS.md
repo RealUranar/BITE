@@ -537,6 +537,22 @@ machine facts and disk use: notes vault, `Setup/AKL-Mac-Access-and-BITE-Build.md
     77/77 (with the flag); macOS `accel` 78/78 and `omp` 78/78.
 - Not run: OpenBLAS, Homebrew GCC, the shared build, the benchmarks, more than 4 threads.
 
+## BITE as a CMake subproject (2026-11-30, asked by the NoSpherA2 session)
+
+NoSpherA2 takes BITE and DUSK in as git submodules in place of libcint and occ. `add_subdirectory(bite)` now
+builds only the library, with the parent's CRT setting, MKL and Intel OpenMP runtime; how to use it is in
+`docs/guide.md`, section 2. Before, `BITE_ENV_PREFIX` pointed into the parent's source directory, the tests and
+the libcint reference were on, and an MKL found by BITE was not visible where the parent linked `bite::bite`.
+
+- Checked with a stand-in parent project that builds and runs two of the examples. Windows, clang-cl, static
+  CRT (`MultiThreaded`): with the parent's `MKL::MKL` and with `BITE_ENV_PREFIX` given, 0 warning lines, every
+  compile line `-MT`, runs without the Intel runtime on `PATH`. Linux, GCC 11.5, system OpenMP, no BLAS: builds
+  and runs, 0 warning lines.
+- The suites after the change: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77, 0 warning lines;
+  Linux head node clang 22 + MKL 77/77, GCC 11.5 77/77.
+- Not checked: macOS, a parent with OpenBLAS (`BITE_BLAS=OPENBLAS` looks for its own `OpenBLAS` package), the
+  real MSVC compiler (never supported), tests or benchmarks switched on under a parent, and NoSpherA2 itself.
+
 ## Conventions fixed
 - Kernels integrate unnormalised cartesian primitives × internal coefficient; cart→sph matrix maps
   to r^l Y_lm (orthonormal real Y_lm, m = −l…l). Cartesian order lexicographic.

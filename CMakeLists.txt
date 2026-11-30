@@ -79,7 +79,7 @@ if(BITE_BUILD_TESTS)
       # the app directory wins the DLL search: guarantees libiomp5md from the env, never another runtime
       add_custom_command(TARGET ${_name} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          "${BITE_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:${_name}>")
+          "${BITE_OPENMP_RUNTIME_DLL}" "$<TARGET_FILE_DIR:${_name}>")
     endif()
     if(WIN32 AND CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
       # VS puts its own (different) ASan DLL on PATH; use the one matching clang
@@ -128,7 +128,7 @@ if(BITE_BUILD_TESTS)
       if(WIN32 AND BITE_OPENMP STREQUAL "IOMP")
         add_custom_command(TARGET bite_refgen POST_BUILD
           COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${BITE_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:bite_refgen>")
+            "${BITE_OPENMP_RUNTIME_DLL}" "$<TARGET_FILE_DIR:bite_refgen>")
       endif()
     endif()
   endif()
@@ -149,7 +149,7 @@ if(BITE_BUILD_TESTS)
     if(WIN32 AND BITE_OPENMP STREQUAL "IOMP")
       add_custom_command(TARGET bite_stress POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          "${BITE_ENV_PREFIX}/Library/bin/libiomp5md.dll" "$<TARGET_FILE_DIR:bite_stress>")
+          "${BITE_OPENMP_RUNTIME_DLL}" "$<TARGET_FILE_DIR:bite_stress>")
     endif()
     add_test(NAME stress.smoke COMMAND bite_stress --smoke --seed 1 --count 60 --maxl 4)
     set_tests_properties(stress.smoke PROPERTIES LABELS stress TIMEOUT 60)
@@ -178,11 +178,8 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/bite/config.hpp"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/bite)
 install(EXPORT biteTargets NAMESPACE bite:: FILE biteTargets.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bite)
-# Windows + Intel OpenMP: exported so that consumers can copy the runtime next to their executables
-set(BITE_OPENMP_RUNTIME_DLL "")
-if(WIN32 AND BITE_OPENMP STREQUAL "IOMP")
-  set(BITE_OPENMP_RUNTIME_DLL "${BITE_ENV_PREFIX}/Library/bin/libiomp5md.dll")
-endif()
+# BITE_OPENMP_RUNTIME_DLL (cmake/Options.cmake): in the package as bite_OPENMP_RUNTIME, for a parent project here
+set_target_properties(bite PROPERTIES BITE_OPENMP_RUNTIME_DLL "${BITE_OPENMP_RUNTIME_DLL}")
 configure_package_config_file(cmake/biteConfig.cmake.in
   "${CMAKE_CURRENT_BINARY_DIR}/biteConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bite)

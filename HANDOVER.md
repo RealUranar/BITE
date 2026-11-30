@@ -5,7 +5,19 @@
 **START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
-*State.* `origin/main` = 5be1657 (macOS test fixes, pushed 2026-11-30 about 11:50 on Lukas's word "Push the Mac
+*Newest, 2026-11-30 about 16:20: subproject build, COMMITTED LOCALLY, NOT PUSHED.* The session "NoSpherA2
+code cleanup" asked (a message from a session, not Lukas's word) for BITE to build as an `add_subdirectory`
+subproject, because NoSpherA2 replaces libcint and occ with BITE and DUSK as git submodules, and for the commit
+to pin. Done in `cmake/Options.cmake`, `CMakeLists.txt`, `bench/CMakeLists.txt`, `cmake/LibcintRef.cmake`,
+`docs/guide.md` section 2 (what a parent gets and has to do). Verified: Windows 77/78/77 with 0 warning lines,
+Linux head node clang 77/77 and GCC 77/77, and a stand-in parent project on Windows (clang-cl, static CRT, with
+the parent's MKL and with `BITE_ENV_PREFIX`) and on Linux (GCC, system OpenMP); macOS not run. **The push
+waits for Lukas's word**; the NoSpherA2 session was told the local commit id and that it is not on GitHub.
+The DUSK session answered Lukas's question which integrals it foresees (16:00): new work would be a whole-tensor
+`mo_eri` driver for MP2/CC (the shell-quartet blocks of `Engine` are enough for its first round) and a
+shell-pair bound per grid block for its XC build; nothing started, nothing decided.
+
+*State (before that).* `origin/main` = 5be1657 (macOS test fixes, pushed 2026-11-30 about 11:50 on Lukas's word "Push the Mac
 fixes once all three pass"; before it 0265d29, pushed about 11:10 on "Yes, push", with the one open benzene
 case shown to him). Local `main` = `origin/main` plus the commit of this text. Nothing is in progress. Verification of 0265d29: Windows default 77/77, shared 78/78, OpenMP-off/BLAS-none 77/77, 0 warning
 lines; Linux on the head node AKL007 (Lukas: "For these quick tests that are not benchmarks simply run on the
