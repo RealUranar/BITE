@@ -4,6 +4,9 @@ Ledger of code that is correct and tested but was written without a speed pass, 
 Every new feature gets an entry here in the same change that adds it; an entry is removed (or moved to
 "Done") only with a benchmark result in `bench/results/` and a line in `docs/benchmarks.md`.
 In the source the same places carry a comment starting with `shortcut:`.
+Since 2026-11-30 each open row with a next step is also a GitHub issue (label `performance`): rows 3 (#30),
+4/6 (#24), 8 (#29), 9 (#25), 10 (#26), 11/12 (#27), 13 (#28), 15 (#19), 16 (#18), K1/K2 (#21), K3 (#20),
+K4 (#22), K5 (#23).
 
 Benchmark rules are in `HANDOVER.md` section 9: idle machine, same-sitting A/B, tests never compare wall time.
 Numbers in `REPORT.md` are from the first machine and are not comparable with runs on the second one.

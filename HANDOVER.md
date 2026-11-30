@@ -5,7 +5,13 @@
 **START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
-*Newest, 2026-11-30 evening: documentation reworked for readers outside the project (Lukas: "Add instructions
+*Newest, 2026-11-30 late evening: every open item is a GitHub issue* (Lukas: "Please write issues for
+remaining Open items"): https://github.com/RealUranar/BITE/issues #1-#31, from `docs/STATUS.md`, section 8 below,
+the backlog's Open and K tables, and the DUSK / NoSpherA2 requests. Labels `performance`, `platform` and
+`consumer-request` were created for them. Left out: backlog rows marked "nothing further unless a profile shows
+it" (1, 2, 5, 7, 14) and local leftovers (old build folders, cluster extracts), which wait for Lukas's word here.
+
+*Before that, 2026-11-30 evening: documentation reworked for readers outside the project (Lukas: "Add instructions
 AS If this was a standalone Project with examples and build instructions"), commit d14031a, pushed on Lukas's "Yes".*
 `README.md` rewritten (features incl. ECP/grid/COSX/pnucp/StoredJK, platform table, build steps for Windows,
 Linux, macOS, consumption, examples), new `examples/README.md`, guide section 1 shortened and option defaults

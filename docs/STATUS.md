@@ -1,5 +1,8 @@
 # bite — coordinator status
 
+**Open items are GitHub issues since 2026-11-30:** https://github.com/RealUranar/BITE/issues (#1-#31, labels
+`performance`, `platform`, `consumer-request`). New open points go there; this file keeps the history.
+
 Resume file for the coordinating session. Plan: `C:\Users\Daniel\.claude\plans\i-want-you-to-smooth-dolphin.md`.
 Rules: coordinator only briefs/checks/commits; subagents implement (haiku = mechanical, sonnet =
 build/IO/tests/drivers, opus = numerics). Budget: stop launching above 65% of either weekly limit.
