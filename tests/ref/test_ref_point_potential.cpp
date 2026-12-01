@@ -49,20 +49,40 @@ struct Cint {
   bool sph() const { return b.angular() == Angular::Spherical; }
   // all (mu nu) with 1/|r-origin| of range-separation parameter zeta (0: plain Coulomb); layout [mu][nu]
   Vec rinv(const P3& origin, double zeta) {
+    return blocks(origin, zeta, 1, sph() ? int1e_rinv_sph : int1e_rinv_cart);
+  }
+  Vec hessian(const P3& origin, double zeta) {
+    const Vec aa = blocks(origin, zeta, 9, sph() ? int1e_ipiprinv_sph : int1e_ipiprinv_cart);
+    const Vec ab = blocks(origin, zeta, 9, sph() ? int1e_iprinvip_sph : int1e_iprinvip_cart);
+    const std::size_t n = b.nbf(), n2 = n * n;
+    Vec H(6 * n2);
+    const std::size_t components[] = {0, 1, 2, 4, 5, 8};
+    // d_C = -(d_A + d_B). AO transposition supplies BB and BA.
+    for (std::size_t c = 0; c < 6; ++c)
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+          const std::size_t a = components[c] * n2 + i * n + j, t = components[c] * n2 + j * n + i;
+          H[c * n2 + i * n + j] = aa[a] + aa[t] + ab[a] + ab[t];
+        }
+    return H;
+  }
+  Vec blocks(const P3& origin, double zeta, std::size_t ncomp, CINTIntegralFunction* integral) {
     for (int d = 0; d < 3; ++d) env[PTR_RINV_ORIG + d] = origin[static_cast<std::size_t>(d)];
     env[PTR_RINV_ZETA] = zeta;
     const std::size_t n = b.nbf();
-    Vec A(n * n), raw;
+    Vec A(ncomp * n * n), raw;
     for (std::size_t i = 0; i < b.nshell(); ++i)
       for (std::size_t j = 0; j < b.nshell(); ++j) {
         const ShellView si = b.shell(i), sj = b.shell(j);
         const std::size_t da = static_cast<std::size_t>(si.nfunc), db = static_cast<std::size_t>(sj.nfunc);
-        raw.assign(da * db, 0.0);
+        raw.assign(ncomp * da * db, 0.0);
         int shls[2] = {static_cast<int>(i), static_cast<int>(j)};
-        (sph() ? int1e_rinv_sph : int1e_rinv_cart)(raw.data(), nullptr, shls, atmv.data(), static_cast<int>(atmv.size() / 6),
-                                                    basv.data(), static_cast<int>(basv.size() / 8), env.data(), nullptr, nullptr);
-        for (std::size_t x = 0; x < da; ++x)
-          for (std::size_t y = 0; y < db; ++y) A[(si.offset + x) * n + sj.offset + y] = raw[x + da * y];
+        integral(raw.data(), nullptr, shls, atmv.data(), static_cast<int>(atmv.size() / 6),
+                 basv.data(), static_cast<int>(basv.size() / 8), env.data(), nullptr, nullptr);
+        for (std::size_t c = 0; c < ncomp; ++c)
+          for (std::size_t x = 0; x < da; ++x)
+            for (std::size_t y = 0; y < db; ++y)
+              A[(c * n + si.offset + x) * n + sj.offset + y] = raw[(c * db + y) * da + x];
       }
     return A;
   }
@@ -179,6 +199,39 @@ void run(const Sys& S, const char* tag) {
 }
 
 }  // namespace
+
+TEST_CASE("point_potential_hessian vs libcint centre derivatives for Coulomb, erf and erfc") {
+  for (Angular angular : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis = make_basis(water(), load("cc-pvtz"), angular);
+    const ref::CintEnv env({&basis});
+    Cint ref(env);
+    const std::array<P3, 3> samples = {{{0.0, 0.0, 0.0}, {0.35, -0.5, 0.8}, {12.0, 8.0, 9.0}}};
+    Vec points;
+    for (std::size_t g = 0; g < 129; ++g)
+      points.insert(points.end(), samples[g % samples.size()].begin(), samples[g % samples.size()].end());
+    const std::size_t nb = basis.nbf(), stride = 6 * nb * nb;
+    for (const double omega : {0.0, 0.4, -0.4}) {
+      const auto got = point_potential_hessian(basis, points, opts(1, omega, {}));
+      REQUIRE(got.size() == 129 * stride);
+      CHECK(got == point_potential_hessian(basis, points, opts(4, omega, {})));
+      for (std::size_t g : {0, 1, 128}) {
+        CAPTURE(g);
+        CAPTURE(omega);
+        auto expected = ref.hessian(samples[g % samples.size()], omega < 0.0 ? 0.0 : omega * omega);
+        if (omega < 0.0) {
+          const auto erf = ref.hessian(samples[g % samples.size()], omega * omega);
+          for (std::size_t i = 0; i < stride; ++i) expected[i] -= erf[i];
+        }
+        double error = 0.0;
+        for (std::size_t i = 0; i < stride; ++i) {
+          const double actual = got[g * stride + i];
+          error = std::max(error, std::abs(actual - expected[i]) / (1e-11 + 1e-10 * std::abs(expected[i])));
+        }
+        CHECK(error < 1.0);
+      }
+    }
+  }
+}
 
 TEST_CASE("libcint rinv with zeta = omega^2 is erf(omega r)/r (closed form, s primitives)") {
   const Basis b({s_prim(0.9, {0.1, -0.3, 0.2}), s_prim(0.35, {1.0, 0.4, -0.5})}, Angular::Spherical, Normalization::Raw);

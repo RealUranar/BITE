@@ -24,6 +24,7 @@
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
 #include "integrals/kernels.hpp"
+#include "md/hermite_box.hpp"
 #include "md/hermite_point_batch.hpp"
 
 namespace bite {
@@ -37,6 +38,7 @@ using std::size_t;
 constexpr size_t kBlock = 128;                       // points per task
 constexpr size_t kChunkDoubles = size_t{1} << 25;    // estimated pair-data doubles built at a time (256 MiB)
 constexpr double kPi = 3.14159265358979323846;
+constexpr int kHessianShifts[][3] = {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}};
 
 inline size_t sz(int n) { return static_cast<size_t>(n); }
 
@@ -45,16 +47,18 @@ struct PairInfo {
   drv::PairEnvelope env;
 };
 
-// F == nullptr: dense out[g][mu][nu]; else out = G[g][mu].
+// F == nullptr: dense potential or Hessian; else out = G[g][mu].
+template <bool hessian = false>
 void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt) {
   const Shells S(basis);
   const size_t n = S.nbf, ns = S.size();
-  const bool dense = F == nullptr;
-  const size_t ldo = dense ? n * n : n;
+  const bool dense = hessian || F == nullptr;
+  constexpr size_t ncomp = hessian ? 6 : 1;
+  const size_t ldo = dense ? ncomp * n * n : n;
   drv::ctr::require_ptr(pts, npts, "points");
   drv::ctr::require_ptr(out, npts * ldo, "output");
   if (!dense) drv::ctr::require_ptr(F, npts * n, "F");
-  const double tau = drv::ctr::screen_threshold(opt);
+  const double tau = hessian ? 0.0 : drv::ctr::screen_threshold(opt);
   const size_t nblk = (npts + kBlock - 1) / kBlock;
   if (npts == 0 || n == 0) return;
 
@@ -68,15 +72,15 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
   });
   const double fglob = dense ? 1.0 : *std::max_element(fblk.begin(), fblk.end());
 
-  // significant pairs (point-independent bound), natural order
-  std::vector<drv::Envelope> env(ns);
-  for (size_t s = 0; s < ns; ++s) env[s] = drv::shell_envelope(S.v[s], S.ang);
+  // Shell pairs in natural order, with the point-independent bound when screening is active.
+  std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
+  for (size_t s = 0; s < env.size(); ++s) env[s] = drv::shell_envelope(S.v[s], S.ang);
   std::vector<PairInfo> pairs;
   std::vector<size_t> chunk{0};
   size_t acc = 0;
   for (size_t i = 0; i < ns; ++i)
     for (size_t j = 0; j <= i; ++j) {
-      const drv::PairEnvelope pe = drv::pair_envelope(env[i], env[j]);
+      const drv::PairEnvelope pe = env.empty() ? drv::PairEnvelope{} : drv::pair_envelope(env[i], env[j]);
       if (tau > 0.0 && pe.S * 2.0 * std::sqrt(pe.p / kPi) * fglob < tau) continue;
       pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), pe});
       acc += sz(S.v[i].nprim * S.v[j].nprim * md::nherm(S.v[i].l + S.v[j].l)) * (S.dim[i] * S.dim[j] + 4);
@@ -126,7 +130,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
       std::uint32_t* idx = st.ibuf.data();
       for (size_t q = c0; q < c1; ++q) {
         const PairInfo& pi = pairs[q];
-        const double cap = 2.0 * std::sqrt(pi.env.p / kPi);
+        const double cap = tau > 0.0 ? 2.0 * std::sqrt(pi.env.p / kPi) : 0.0;
         const kernel::ShellPairData& d = pd[q - c0];
         if (d.nprim == 0) continue;
         size_t m = 0;
@@ -145,14 +149,16 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
 
         Workspace::Scope s2(ws);
         const int L = d.L, nh = d.nherm, nk = d.nprim, nrows = d.nrows;
+        const int order = L + (hessian ? 2 : 0), nh_full = md::nherm(order);
         const size_t ldh = sz(nk) * sz(nh), ldr = (m + 7) & ~size_t{7};
         double* Vt = ws.alloc(ldh * ldr);  // Hermite-space potential [k*nherm + h][point]: the gemm's transposed A
+        double* full = hessian ? ws.alloc(sz(nk) * sz(nh_full) * ldr) : Vt;
         // Gather once for all primitives. Padding repeats the first point. Each primitive writes its
         // scaled Hermite rows straight into Vt in box order.
         double* rx = ws.alloc(3 * ldr);
         double* ry = rx + ldr;
         double* rz = ry + ldr;
-        double* scr = ws.alloc(md::hermite_r_point_box_scratch(L, m, omega));
+        double* scr = ws.alloc(md::hermite_r_point_box_scratch(order, m, omega));
         for (size_t j = 0; j < ldr; ++j) {
           const double* r = pts + 3 * (g0 + idx[j < m ? j : 0]);
           rx[j] = r[0];
@@ -161,38 +167,50 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
         }
         for (int k = 0; k < nk; ++k) {
           const double P[3] = {d.Px[k], d.Py[k], d.Pz[k]};
-          md::hermite_r_point_box(L, m, d.p[k], 2.0 * kPi / d.p[k], omega, P, rx, ry, rz,
-                                  Vt + sz(k) * sz(nh) * ldr, ldr, scr);
+          md::hermite_r_point_box(order, m, d.p[k], 2.0 * kPi / d.p[k], omega, P, rx, ry, rz,
+                                  full + sz(k) * sz(nh_full) * ldr, ldr, scr);
         }
         // A[point][row] = sum_{kh} Vt[kh][point] E[kh][row]: one gemm per (pair, block) instead of the loop nest of
         // kernel::hermite_apply. Single-threaded inside the task (the tasks are the parallelism); same block shape for
         // any thread count, so the result does not depend on it.
-        double* A = nullptr;
-        if (dense) {
-          A = ws.alloc(m * sz(nrows));
-          la::gemm(true, false, static_cast<int>(m), nrows, static_cast<int>(ldh), 1.0, Vt, static_cast<int>(ldr), d.E,
-                   d.nrows_pad, 0.0, A, nrows, 1);
-        } else {  // transposed product At[row][point] = sum_kh E[kh][row] Vt[kh][point]
-          A = ws.alloc(sz(nrows) * ldr);
-          la::gemm(true, false, nrows, static_cast<int>(m), static_cast<int>(ldh), 1.0, d.E, d.nrows_pad, Vt,
-                   static_cast<int>(ldr), 0.0, A, static_cast<int>(ldr), 1);
-        }
-
         const size_t oa = S.v[pi.i].offset, ob = S.v[pi.j].offset, da = S.dim[pi.i], db = S.dim[pi.j];
         const bool diag = pi.i == pi.j;
         if (dense) {
-          for (size_t j = 0; j < m; ++j) {
-            const size_t g = g0 + idx[j];
-            const double* a = A + j * sz(nrows);
-            double* o = out + g * ldo;
-            for (size_t x = 0; x < da; ++x)
-              for (size_t y = 0; y < (diag ? x + 1 : db); ++y) {
-                const double v = a[x * db + y];
-                o[(oa + x) * n + ob + y] = v;
-                o[(ob + y) * n + oa + x] = v;
-              }
+          double* A = ws.alloc(m * sz(nrows));
+          for (size_t component = 0; component < ncomp; ++component) {
+            if constexpr (hessian) {
+              // Each point derivative shifts the Hermite index and contributes a minus sign.
+              // The two signs cancel. E is independent of the point.
+              const auto& shift = kHessianShifts[component];
+              size_t h = 0;
+              for (int t = 0; t <= L; ++t)
+                for (int u = 0; u <= L - t; ++u)
+                  for (int v = 0; v <= L - t - u; ++v, ++h) {
+                    const size_t hp = sz(md::box_index(order, t + shift[0], u + shift[1], v + shift[2]));
+                    for (int k = 0; k < nk; ++k)
+                      std::copy_n(full + (sz(k) * sz(nh_full) + hp) * ldr, m,
+                                  Vt + (sz(k) * sz(nh) + h) * ldr);
+                  }
+            }
+            la::gemm(true, false, static_cast<int>(m), nrows, static_cast<int>(ldh), 1.0, Vt, static_cast<int>(ldr), d.E,
+                     d.nrows_pad, 0.0, A, nrows, 1);
+            for (size_t j = 0; j < m; ++j) {
+              const size_t g = g0 + idx[j];
+              const double* a = A + j * sz(nrows);
+              double* o = out + g * ldo + component * n * n;
+              for (size_t x = 0; x < da; ++x)
+                for (size_t y = 0; y < (diag ? x + 1 : db); ++y) {
+                  const double v = a[x * db + y];
+                  o[(oa + x) * n + ob + y] = v;
+                  o[(ob + y) * n + oa + x] = v;
+                }
+            }
           }
         } else {
+          // transposed product At[row][point] = sum_kh E[kh][row] Vt[kh][point]
+          double* A = ws.alloc(sz(nrows) * ldr);
+          la::gemm(true, false, nrows, static_cast<int>(m), static_cast<int>(ldh), 1.0, d.E, d.nrows_pad, Vt,
+                   static_cast<int>(ldr), 0.0, A, static_cast<int>(ldr), 1);
           // gt[idx[j]] += a[j] * f[idx[j]]; all points kept (m == nb): idx is the identity, the loop vectorises
           auto fma_pts = [&](double* gt, const double* a, const double* f) {
             if (m == nb)
@@ -236,6 +254,19 @@ std::vector<double> point_potential(const Basis& basis, std::span<const double> 
   const size_t np = npoints(points);
   auto r = detail::result_buffer({np, basis.nbf(), basis.nbf()});
   point_potential(basis, np, points.data(), r.data(), opt);
+  return r;
+}
+
+void point_potential_hessian(const Basis& basis, std::size_t npts, const double* points, double* out,
+                             const ExecOptions& opt) {
+  (void)detail::result_size({npts, 6, basis.nbf(), basis.nbf()});
+  run<true>(basis, npts, points, nullptr, out, opt);
+}
+
+std::vector<double> point_potential_hessian(const Basis& basis, std::span<const double> points, const ExecOptions& opt) {
+  const size_t np = npoints(points);
+  auto r = detail::result_buffer({np, 6, basis.nbf(), basis.nbf()});
+  point_potential_hessian(basis, np, points.data(), r.data(), opt);
   return r;
 }
 

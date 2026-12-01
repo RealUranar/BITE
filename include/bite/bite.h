@@ -213,6 +213,9 @@ BITE_API int bite_ao_shell_radii(const bite_basis* basis, double threshold, int 
  * point's matrix by F[point][nu] and writes G[point][mu]. F and G must not overlap. */
 BITE_API int bite_point_potential(const bite_basis* basis, int64_t npts, const double* xyz,
                                  double* out, int64_t nout, const bite_exec_options* opts);
+/* Point-coordinate Hessian of the positive potential, out[point][xx,xy,xz,yy,yz,zz][mu][nu]. */
+BITE_API int bite_point_potential_hessian(const bite_basis* basis, int64_t npts, const double* xyz,
+                                         double* out, int64_t nout, const bite_exec_options* opts);
 BITE_API int bite_contract_point_potential(const bite_basis* basis, int64_t npts, const double* xyz,
                                           const double* F, int64_t nF, double* G, int64_t nG,
                                           const bite_exec_options* opts);

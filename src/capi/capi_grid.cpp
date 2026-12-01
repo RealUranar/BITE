@@ -74,6 +74,17 @@ int bite_point_potential(const bite_basis* basis, int64_t npts, const double* xy
   });
 }
 
+int bite_point_potential_hessian(const bite_basis* basis, int64_t npts, const double* xyz,
+                                 double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(basis);
+    const std::size_t n = grid_size(npts, xyz), nbf = b.nbf();
+    const bite::ExecOptions op = exec_of(opts);
+    check_out(out, nout, mul(mul(n, 6), nbf, nbf));
+    if (n != 0 && nbf != 0) bite::point_potential_hessian(b, n, xyz, out, op);
+  });
+}
+
 int bite_contract_point_potential(const bite_basis* basis, int64_t npts, const double* xyz,
                                   const double* F, int64_t nF, double* G, int64_t nG,
                                   const bite_exec_options* opts) {
