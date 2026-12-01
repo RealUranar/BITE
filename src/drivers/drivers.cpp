@@ -470,14 +470,8 @@ struct ThreeCentre {
           }
           continue;
         }
-        for (size_t k = sg.k0; k < sg.k1; ++k) {
-          const size_t dk = X.dim[k];
-          st.blk.resize(drow * dk);
-          double* b = st.blk.data();
-          kernel::overlap_3c(opd, X.v[k], st.ws, b);
-          double* dst = buf + (X.v[k].offset - col0);
-          for (size_t row = 0; row < drow; ++row) std::memcpy(dst + row * ncols, b + row * dk, dk * sizeof(double));
-        }
+        kernel::overlap_3c(opd, std::span<const ShellView>(X.v).subspan(sg.k0, sg.k1 - sg.k0), ncols,
+                           st.ws, buf + (X.v[sg.k0].offset - col0));
       }
       if (nlist > 0)
         kernel::coulomb_3c(cpd, std::span<const kernel::ShellPairData* const>(clist, nlist), coff, ncols, opt.omega,

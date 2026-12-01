@@ -483,6 +483,96 @@ void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, Worksp
   }
 }
 
+namespace {
+
+bool small_ket(const ShellView& c) noexcept { return c.l >= 0 && c.l <= 1 && c.nprim == 1 && c.ncontr == 1; }
+
+// Each lane is the only primitive triple of a different ket shell. Reuse the single-shell
+// quadrature with the same multiplication order, then scatter lanes directly into the output columns.
+void overlap_small_batch(const OverlapPairData& ab, std::span<const ShellView> cs, int lc, std::size_t ld,
+                         double* out) {
+  const bool sph = ab.ang == Angular::Spherical;
+  const auto a = index_map(ab.la, sph), b = index_map(ab.lb, sph), c = index_map(lc, sph);
+  const double fold = a.fold * b.fold * c.fold;
+  double exponent[W], coef[W], ca[3][W], cb[3][W];
+  for (int l = 0; l < W; ++l) {
+    const auto& shell = cs[sz(l) < cs.size() ? sz(l) : 0];
+    exponent[l] = shell.exps[0];
+    coef[l] = sz(l) < cs.size() ? shell.coefs[0] * fold : 0.0;
+    for (int d = 0; d < 3; ++d) {
+      ca[d][l] = shell.center[d] - ab.A[d];
+      cb[d][l] = shell.center[d] - ab.B[d];
+    }
+  }
+  const vd p = simd::set1(ab.p[0]), ce = simd::load(exponent);
+  const vd s = p + ce, is = simd::set1(1.0) / s, sig = simd::sqrt(s) * is;
+  const vd tp = p * is, tc = ce * is;
+  double fields[11 * W];
+  vd pc2 = simd::set1(0.0);
+  for (int d = 0; d < 3; ++d) {
+    const vd pa = simd::set1(ab.PA[sz(d) * sz(ab.stride)]), pb = simd::set1(ab.PB[sz(d) * sz(ab.stride)]);
+    const vd C_A = simd::load(ca[d]), C_B = simd::load(cb[d]), pc = pa - C_A;
+    simd::store(fields + (2 + d) * W, tp * pa + tc * C_A);
+    simd::store(fields + (5 + d) * W, tp * pb + tc * C_B);
+    simd::store(fields + (8 + d) * W, tp * pc);
+    pc2 = pc2 + pc * pc;
+  }
+  const vd e0 = simd::set1(ab.K[0]) * exp_neg((p * ce * is) * pc2) *
+                simd::set1(kPi * std::sqrt(kPi)) * (is * sig);
+  const vd scale = e0 * simd::set1(ab.w[0]) * simd::load(coef);
+  double prefactors[W];
+  simd::store(prefactors, e0);
+  simd::store(fields, scale);
+  simd::store(fields + W, sig);
+  double acc[27 * W] = {};
+  const int live = 0;
+  const Pass2 args{fields, W, &live, 1, a.pw, b.pw, c.pw, acc, true, 1, 1, 1, W, 1, ab.w, nullptr, nullptr};
+  kPass2[sz((ab.la * 3 + ab.lb) * 5 + lc)](args);
+  for (int row = 0; row < a.pw->n * b.pw->n; ++row)
+    for (int f = 0; f < c.pw->n; ++f)
+      for (std::size_t l = 0; l < cs.size(); ++l) {
+        const auto src = sz(row * c.pw->n + f) * W + l;
+        out[sz(row) * ld + l * sz(c.pw->n) + sz(f)] =
+            prefactors[l] > 0.0 && cs[l].coefs[0] != 0.0 ? acc[src] : 0.0;
+      }
+}
+
+}  // namespace
+
+void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, std::size_t ld, Workspace& ws, double* out) {
+  const bool sph = ab.ang == Angular::Spherical;
+  const auto rows = sz(ab.ncontr_a * (sph ? nsph(ab.la) : ncart(ab.la))) *
+                    sz(ab.ncontr_b * (sph ? nsph(ab.lb) : ncart(ab.lb)));
+  const bool batch = W > 1 && ab.la <= 1 && ab.lb <= 1 && ab.nprim == 1 && ab.ncontr_a == 1 && ab.ncontr_b == 1;
+  Workspace::Scope scope(ws);
+  double* block = nullptr;
+  std::size_t capacity = 0;
+  for (std::size_t i = 0, col = 0; i < cs.size();) {
+    const auto& c = cs[i];
+    const auto dim = sz(block_dim(c, ab.ang));
+    std::size_t count = 1;
+    if (batch && small_ket(c)) {
+      while (count < sz(W) && i + count < cs.size() && cs[i + count].l == c.l && small_ket(cs[i + count]))
+        ++count;
+    }
+    if (count > 1) {
+      overlap_small_batch(ab, cs.subspan(i, count), c.l, ld, out + col);
+    } else if (rows == 1 || dim == ld) {
+      overlap_3c(ab, c, ws, out + col);
+    } else {
+      if (rows * dim > capacity) {
+        capacity = rows * dim;
+        block = ws.alloc(capacity);
+      }
+      overlap_3c(ab, c, ws, block);
+      for (std::size_t row = 0; row < rows; ++row)
+        std::memcpy(out + row * ld + col, block + row * dim, dim * sizeof(double));
+    }
+    i += count;
+    col += count * dim;
+  }
+}
+
 void overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c, Angular ang, Workspace& ws,
                 double* out) {
   check_l(c);

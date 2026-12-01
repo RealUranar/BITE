@@ -129,6 +129,8 @@ void overlap_3c(const OverlapPairData& ab, const ShellView& c, Workspace& ws, do
 /// int a b c for a list of third shells: the blocks [a][b][c_i] are written one after another
 /// (block i starts at out + sum_{i' < i} dim(a) dim(b) dim(c_i')).
 void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, Workspace& ws, double* out);
+/// List form with auxiliary shell columns packed in order, written into out[a*b][ld].
+void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, std::size_t ld, Workspace& ws, double* out);
 
 /// Default relative primitive-quartet screening threshold of coulomb_4c (see coulomb_4c.cpp): quartet
 /// (k, l) is skipped if bound_k bound_l sqrt(alpha_kl) < threshold * max over all (k, l).
