@@ -585,7 +585,7 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 
 | header | functions | computes |
 |---|---|---|
-| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_ncomp`, `ao_nbf`, `AOShellPairBounds` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; a cutoff radius per shell; shell-pair product bounds on each grid block. Serial and re-entrant: call it from your own threads, one grid block per call |
+| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_shells_in_block`, `ao_ncomp`, `ao_nbf`, `AOShellPairBounds` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; shell selection and shell-pair product bounds on each grid block. Serial and re-entrant. |
 | `point_potential.hpp` | `point_potential`, `contract_point_potential` | `(mu nu \| 1/\|r - r_g\|)` for grid points `r_g`, as tensor or contracted with `F[g][nu]` (semi-numerical exchange, COSX); `omega` as for every Coulomb class |
 | `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. For Coulomb the trace is the contact term, -4π times the density at the point, not zero; subtract a third of it from the diagonal for the traceless tensor. The derivative evaluates every shell pair and supports the same `omega` values. |
 | `point_potential.hpp` | `contract_point_potential_hessian` | Electronic electric-field gradient for a single AO density. Output is `[point][xx,xy,xz,yy,yz,zz]`. Projects the density once per shell pair and contracts directly in the Hermite basis. |
@@ -602,9 +602,10 @@ Examples for water / def2-SVP with `n = 24` basis functions.
 ```cpp
     // basis functions and their gradients at grid points: out[comp][point][mu], comp = value, d/dx, d/dy, d/dz
     const std::vector<double> pts = {0.0, 0.0, 0.0,   0.0, 0.5, -0.5};  // x y z per point, bohr
-    std::vector<double> chi(bite::ao_ncomp(1) * 2 * n);
-    bite::ao_values(orb, 2, pts.data(), /*deriv=*/1, chi.data());
     const std::vector<double> radius = bite::ao_shell_radii(orb, 1e-10, /*deriv=*/1);  // per shell, bohr
+    const auto shells = bite::ao_shells_in_block(orb, radius, pts);
+    std::vector<double> chi(bite::ao_ncomp(1) * 2 * bite::ao_nbf(orb, shells));
+    bite::ao_values(orb, shells, 2, pts.data(), /*deriv=*/1, chi.data());
 
     // Shell-pair products on the block in packed lower-triangular shell order.
     const bite::AOShellPairBounds grid_bounds(orb);

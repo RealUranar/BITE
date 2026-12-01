@@ -35,6 +35,26 @@ Basis smooth_basis(Angular ang) {
 
 }  // namespace
 
+TEST_CASE("AO shell selection uses the bounding box and keeps touching spheres") {
+  const Basis basis({{0, {0.0, 0.0, 0.0}, {1.0}, {1.0}},
+                     {0, {2.0, 0.0, 0.0}, {1.0}, {1.0}},
+                     {0, {2.0, 2.0, 2.0}, {1.0}, {1.0}},
+                     {0, {20.0, 0.0, 0.0}, {1.0}, {1.0}}}, Angular::Cartesian);
+  const std::vector<double> points{-1.0, -1.0, -1.0, 1.0, 1.0, 1.0};
+  std::vector<double> radii{0.0, 1.0, 1.5, std::numeric_limits<double>::infinity()};
+  const std::vector<std::size_t> expected{0, 1, 3};
+  CHECK(ao_shells_in_block(basis, radii, points) == expected);
+  CHECK(ao_shells_in_block(basis, radii, {}).empty());
+  CHECK_THROWS_AS((void)ao_shells_in_block(basis, {}, points), std::invalid_argument);
+  CHECK_THROWS_AS((void)ao_shells_in_block(basis, radii, std::span(points).first(4)), std::invalid_argument);
+  const std::vector<double> invalid_point{0.0, std::numeric_limits<double>::infinity(), 0.0};
+  CHECK_THROWS_AS((void)ao_shells_in_block(basis, radii, invalid_point), std::invalid_argument);
+  radii[2] = -1.0;
+  CHECK_THROWS_AS((void)ao_shells_in_block(basis, radii, points), std::invalid_argument);
+  radii[2] = std::numeric_limits<double>::quiet_NaN();
+  CHECK_THROWS_AS((void)ao_shells_in_block(basis, radii, points), std::invalid_argument);
+}
+
 TEST_CASE("AOShellPairBounds: bounds every AO pair over the block") {
   const std::vector<double> points = {-1.0, -0.5, 0.1, 0.2, 0.7, -0.9, 1.0, 0.5, -0.2, -0.1, 0.3, 0.5};
   for (Angular ang : {Angular::Cartesian, Angular::Spherical}) {

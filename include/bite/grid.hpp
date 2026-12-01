@@ -56,6 +56,13 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
 /// Throws std::invalid_argument for deriv outside 0..2.
 std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int deriv = 0);
 
+/// Shells whose cutoff spheres intersect the bounding box of the block, in basis order.
+/// radii has one nonnegative value in bohr per shell, as returned by ao_shell_radii. An infinite
+/// radius keeps that shell. points contains finite xyz triples in bohr. An empty block selects
+/// no shells. Throws std::invalid_argument for a wrong length, nonfinite point, negative radius or NaN radius.
+[[nodiscard]] std::vector<std::size_t> ao_shells_in_block(const Basis& basis, std::span<const double> radii,
+                                                         std::span<const double> points);
+
 /// Precomputed Gaussian envelopes for screening shell pairs in a grid block.
 /// The object owns its data and can be shared between threads.
 class AOShellPairBounds {

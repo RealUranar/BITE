@@ -44,6 +44,7 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 Additions:
 - `AOShellPairBounds` supplies grid-block bounds for Cartesian or spherical shell pairs.
+  `ao_shells_in_block` selects shells from precomputed radii for the subset form of `ao_values`.
 - `mo_eri` computes four-centre integrals in an MO basis directly from four sets of AO coefficients.
 - `fourier_overlap`, `contract_fourier_overlap` and `contract_fourier_overlap_adjoint` expose the
   Fourier overlap and its density contractions through `bite/fourier.hpp`.
