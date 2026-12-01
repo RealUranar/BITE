@@ -88,12 +88,17 @@ inline std::uint64_t mix64(std::uint64_t x) {
   return x ^ (x >> 31);
 }
 
-/// Deterministic, order-preserving random subset (fraction f of the tuples).
+/// Deterministic, order-preserving random subset (fraction f of the tuples). Chosen per leading shell pair
+/// (s[0], s[1]), so all tuples of a pair stay together: the (ab|P) case computes a pair's whole auxiliary row
+/// once, and a per-tuple subset made it recompute that row for almost every tuple (2026-12-01, AKL029).
 inline std::vector<Tup> subset(const std::vector<Tup>& all, double f) {
   std::vector<Tup> out;
   const double thr = f * 18446744073709551616.0;
-  for (std::size_t i = 0; i < all.size(); ++i)
-    if (static_cast<double>(mix64(i ^ 0x5eedULL)) < thr) out.push_back(all[i]);
+  for (const Tup& t : all) {
+    const std::uint64_t pair = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(t.s[0])) << 32) |
+                               static_cast<std::uint32_t>(t.s[1]);
+    if (static_cast<double>(mix64(pair ^ 0x5eedULL)) < thr) out.push_back(t);
+  }
   if (out.empty()) out.push_back(all[all.size() / 2]);
   return out;
 }
