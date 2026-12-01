@@ -40,6 +40,10 @@ namespace bite::math {
 void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w, std::size_t n, double* G,
                      std::size_t ldg) noexcept;
 
+/// Same values with one shared u and w for all points of a primitive pair.
+void boys_erfc_batch_fixed(int mmax, const double* T, double u, double w, std::size_t n, double* G,
+                           std::size_t ldg) noexcept;
+
 /// G[m] = G_m(T, u), m = 0..mmax (same arithmetic as one lane of boys_erfc_batch).
 void boys_erfc(int mmax, double T, double u, double w, double* G) noexcept;
 

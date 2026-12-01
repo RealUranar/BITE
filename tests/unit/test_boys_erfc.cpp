@@ -17,6 +17,7 @@
 #include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -112,6 +113,22 @@ TEST_CASE("boys_erfc: batch lanes are bit-identical to the scalar call (mixed re
       }
       for (int m = 0; m <= mmax; ++m)
         for (std::size_t i = n; i < ldg; ++i) REQUIRE(Gb[m * ldg + i] == -7.0);  // padding untouched
+    }
+  }
+}
+
+TEST_CASE("boys_erfc: fixed-window batches agree bit for bit with lane-specific windows") {
+  const std::vector<double> T{0.0, 0.12, 0.25, 0.5, 0.7, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 6.0,
+                              10.0, 15.0, 40.0, 80.0, 150.0, 400.0, 1e4};
+  const std::size_t ldg = T.size() + 2;
+  for (const auto& [u, w] : {std::pair{0.0, 1.0}, std::pair{0.25, 0.75}, std::pair{0.8, 0.2},
+                            std::pair{1.0, 1e-20}}) {
+    const std::vector<double> uu(T.size(), u), ww(T.size(), w);
+    for (int mmax : {0, 5, 40}) {
+      std::vector<double> expected((mmax + 1) * ldg, -7.0), actual(expected);
+      bite::math::boys_erfc_batch(mmax, T.data(), uu.data(), ww.data(), T.size(), expected.data(), ldg);
+      bite::math::boys_erfc_batch_fixed(mmax, T.data(), u, w, T.size(), actual.data(), ldg);
+      CHECK(std::memcmp(expected.data(), actual.data(), expected.size() * sizeof(double)) == 0);
     }
   }
 }

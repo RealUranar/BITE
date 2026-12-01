@@ -635,6 +635,12 @@ took 1.00 and 0.99 times the previous median with points interleaved by atom, an
 points grouped into single-atom blocks. The medians used nine alternating runs per case.
 This trial did not produce a material speedup and was dropped.
 
+The erfc Boys batch for points now uses one shared range-separation window per primitive pair.
+It saves two lane arrays and uses the same Boys arithmetic. In a one-thread, same-binary run on
+1,024 decane/def2-SVP points at omega = −0.5, the median of seven paired time ratios ranged from
+0.974 to 0.993 across the four point ordering and threshold combinations above. The contracted
+outputs were bit-identical in each case.
+
 ### Density-contracted point Hessian
 
 For water/cc-pVTZ at 257 points, with erfc at omega = −0.5 and MKL, contracting in the Hermite basis

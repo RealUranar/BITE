@@ -188,7 +188,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
         double* rx = ws.alloc(3 * ldr);
         double* ry = rx + ldr;
         double* rz = ry + ldr;
-        double* scr = ws.alloc(md::hermite_r_point_box_scratch(order, m, omega));
+        double* scr = ws.alloc(md::hermite_r_point_box_scratch(order, m));
         for (size_t j = 0; j < ldr; ++j) {
           const double* r = pts + 3 * (g0 + idx[j < m ? j : 0]);
           rx[j] = r[0];

@@ -232,11 +232,7 @@ void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, doubl
       for (int h = 0; h < nherm(L); ++h) std::fill_n(R + sz(h) * ldr, nw, 0.0);
       return;
     }
-    double* U = buf0 + 2 * sz(nherm(L)) * kLanes;
-    double* Wc = U + np;
-    std::fill_n(U, nw, u);
-    std::fill_n(Wc, nw, w);
-    math::boys_erfc_batch(L, T, U, Wc, nw, F, np);
+    math::boys_erfc_batch_fixed(L, T, u, w, nw, F, np);
   } else {
     math::boys_batch_simd(L, T, nw, F, np);
   }

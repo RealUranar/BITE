@@ -17,8 +17,8 @@
 namespace bite::md {
 
 /// Scratch doubles for hermite_r_point_box(L, n, ...).
-constexpr std::size_t hermite_r_point_box_scratch(int L, std::size_t n, double omega) noexcept {
-  return hermite_r_batch_scaled_scratch(L, n) + (omega < 0.0 ? 2 * hermite_lanes_padded(n) : 0);
+constexpr std::size_t hermite_r_point_box_scratch(int L, std::size_t n) noexcept {
+  return hermite_r_batch_scaled_scratch(L, n);
 }
 
 /// See header. 0 <= L <= 40, alpha > 0.
