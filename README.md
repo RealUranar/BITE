@@ -50,7 +50,7 @@ integrals.
 | Linux x86-64 (Ubuntu WSL) | GCC 13.3, shared BITE in an OpenBLAS parent project | 81/81 tests, including the parent smoke test, installed Fortran and Python ctypes examples, and libcint references. The overlap benchmark also passed. |
 | Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, LLVM OpenMP, no BLAS (preset `linux-clang-release`) | 52/52, including the installation tests and overlap example |
 | Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, Intel OpenMP, static MKL from `Bootstrap.cmake` | 52/52, including the installed Fortran example (Clang builds now skip it, see `install.consumer` in the guide) |
-| Linux ARM64 (QEMU user mode) | GCC 13.3, two-lane NEON, OpenMP off, no BLAS | targeted numerical tests for Boys and Hermite kernels, fitting, the C ABI, AO grids, point potentials and Fourier integrals |
+| Linux ARM64 (QEMU user mode) | GCC 13.3, two-lane NEON, OpenMP off, no BLAS | 11/11 targeted tests, including the PySCF ECP golden case |
 | Windows ARM64 | clang-cl 22.1.3, OpenMP off, no BLAS | static library cross-built from x64. Executable verification needs the ARM64 MSVC runtime libraries and an ARM64 Windows host. |
 | macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 80/80 in the PR review |
 | macOS, Apple M2 | Apple clang 21, Accelerate, Homebrew `libomp` | full suite, 80/80 in the PR review |
