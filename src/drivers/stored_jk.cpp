@@ -291,6 +291,22 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   const double density_bound = scr ? std::min(1.0, *std::max_element(Dmax.begin(), Dmax.end())) : 1.0;
   const bool shorten_prefix = scr && (density_bound < 1.0 || tau > m.tau_b);
 
+  // Keep the Schwarz order and group adjacent ket blocks of the same shape. Every bra row is
+  // a prefix of this list, so the boundaries need to be found only once per contraction.
+  struct KetRun {
+    size_t end, rows, cols;
+  };
+  std::vector<KetRun> ket_runs;
+  if (wantK)
+    for (size_t q = 0; q < m.pairs.size(); ++q) {
+      const auto pair = m.pairs[q];
+      const size_t rows = O.dim[pair.i], cols = O.dim[pair.j];
+      if (!ket_runs.empty() && ket_runs.back().rows == rows && ket_runs.back().cols == cols)
+        ket_runs.back().end = q + 1;
+      else
+        ket_runs.push_back({q + 1, rows, cols});
+    }
+
   // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
   // shortcut: a chunk is at least one bra row (coarse balance if a few rows dominate), split rows if needed
   const size_t np = m.pairs.size();
@@ -345,15 +361,15 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
           end = static_cast<size_t>(it - m.q.begin());
         }
       }
-      for (size_t q = 0; q < end; ++q) {
+      auto quartet = [&]<size_t fixed_cols>(size_t q) {
         const PairIJ ket = m.pairs[q];
         if (scr) {
           double w = 0.0;
           if (wantJ) w = std::max(wb, Dpair[q]);
           if (wantK) w = std::max(std::max(w, Mp[ket.i]), Mp[ket.j]);
-          if (m.q[p] * m.q[q] * std::min(1.0, w) < tau) continue;
+          if (m.q[p] * m.q[q] * std::min(1.0, w) < tau) return;
         }
-        const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = O.dim[Ln];
+        const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = fixed_cols ? fixed_cols : O.dim[Ln];
         const size_t ok = O.v[Kn].offset, ol = O.v[Ln].offset, skl = dk * dl;
         const double* v = m.val.get() + m.rowoff[p] + fp * m.cum[q];
         // build_jk's update (jk_direct.cpp), on deg * (ab|cd) as stored
@@ -371,9 +387,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
               Jb[ab] += s;
             }
           }
-        if (!wantK) continue;
-        // shortcut: scalar loop per density as in build_jk (short inner loops over dl); a blocked kernel with
-        // expanded density vectors was measured slower, see AGENT_REPORT, upgrade only with a different formulation
+        if (!wantK) return;
         for (size_t d = 0; d < ndk; ++d) {
           const double* Dd = Ds.data() + d * n2;
           double* Ka = buf + lenJ + d * n2;
@@ -402,6 +416,31 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
                 Krb[kc] += sbc;
               }
             }
+          }
+        }
+      };
+      size_t q = 0;
+      if (!wantK) {
+        for (; q < end; ++q) quartet.template operator()<0>(q);
+      } else {
+        for (const KetRun& run : ket_runs) {
+          if (q == end) break;
+          const size_t last = std::min(run.end, end);
+          // A fixed last dimension lets the compiler unroll the short exchange sum without
+          // changing its accumulation order. Larger and general-contracted shells use the general loop.
+          switch (run.cols) {
+            case 1:
+              for (; q < last; ++q) quartet.template operator()<1>(q);
+              break;
+            case 3:
+              for (; q < last; ++q) quartet.template operator()<3>(q);
+              break;
+            case 5:
+              for (; q < last; ++q) quartet.template operator()<5>(q);
+              break;
+            default:
+              for (; q < last; ++q) quartet.template operator()<0>(q);
+              break;
           }
         }
       }

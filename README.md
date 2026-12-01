@@ -43,6 +43,7 @@ integrals.
 | Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite (77 tests; 78 in the shared build) |
 | Windows 11 x64 | the same with OpenMP off and no BLAS; shared library | full suite |
 | Windows 11 x64 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
+| Windows 11 x64 | MSVC 19.51, portable scalar Release, OpenMP off, no BLAS | exploratory run, 24/24 unit tests |
 | Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 77/77 |
 | Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 77/77 |
 | Linux x86-64 (Ubuntu WSL) | GCC 13.3, libgomp, OpenBLAS, shared library | full suite including the Fortran install example and Python ctypes |

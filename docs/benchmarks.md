@@ -600,6 +600,12 @@ For benzene/def2-SVP K-only builds at one thread, the density-bounded ket prefix
 0.65 times the old median with density scales of 1, 1e-10 and 1e-13 (nine alternating samples per
 case, same binary and OpenMP build flags). The Fock matrices were bit-identical.
 
+Grouping adjacent ket blocks of identical shape allows unrolling the short exchange sum.
+On water/cc-pVTZ the new path took 0.81–0.82 times the previous K-only median and 0.85–0.87
+times the previous J+K median. On benzene/def2-SVP the ratios were 0.75–0.77 and 0.78–0.81.
+The eight comparisons per molecule used 1 and 4 threads, density scales of 1 and 1e-10,
+and nine alternating samples. Fock matrices were bit-identical.
+
 ### High-angular-momentum three-centre derivatives
 
 In the `deriv` suite, cold single-centre `int3c2e_ip1` calls for the (dd|f) and (ff|g) K=1 probes took
