@@ -139,6 +139,11 @@ inline constexpr double kQuartetThreshold = 1e-18;
 /// threshold: relative primitive-quartet screening threshold (0 = no quartet screening).
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
                 double threshold = kQuartetThreshold);
+/// Reduce a derivative quartet against the undifferentiated Cartesian or spherical pair weights [ab][cd].
+/// Exactly one pair has component-expanded rows: [component][ab] for the bra or [component][cd] for the ket.
+/// Writes one scalar per component, without copying the full quartet out of the kernel.
+void contract_coulomb_4c_deriv(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
+                              const double* weights, int ncomp, bool bra, double* out);
 /// Diagonal of (ab|ab) for a prebuilt pair (Schwarz factors):  diag[r] = (ab|ab)[r][r],  r < dim(a) dim(b)
 /// (coulomb_4c.cpp; exploits bra = ket: half the primitive quartets and no outer product; no primitive-
 /// quartet screening). Equal to the diagonal of coulomb_4c(ab, ab, omega, ws, out, 0.0) up to rounding.

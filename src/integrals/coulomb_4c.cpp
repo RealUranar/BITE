@@ -553,16 +553,40 @@ void coulomb_4c_diag_core(const ShellPairData& ab, double omega, Workspace& ws, 
   for (int r = 0; r < nr; ++r) diag[r] = acc[r];
 }
 
+template <bool Transposed>
+void reduce_deriv_block(const double* C, int ld, int nab, int ncd, const double* weights, int ncomp, bool bra,
+                        double* out) {
+  const int bra_rows = bra ? nab / ncomp : nab;
+  const int ket_rows = bra ? ncd : ncd / ncomp;
+  for (int comp = 0; comp < ncomp; ++comp) {
+    double sum = 0.0;
+    for (int row = 0; row < bra_rows; ++row) {
+      const int i = bra ? comp * bra_rows + row : row;
+      const int j = bra ? 0 : comp * ket_rows;
+      const double* w = weights + sz(row) * sz(ket_rows);
+      if constexpr (Transposed) {
+        const double* c = C + sz(j) * sz(ld) + sz(i);
+        for (int col = 0; col < ket_rows; ++col) sum += w[col] * c[sz(col) * sz(ld)];
+      } else {
+        const double* c = C + sz(i) * sz(ld) + sz(j);
+        for (int col = 0; col < ket_rows; ++col) sum += w[col] * c[col];
+      }
+    }
+    out[comp] = sum;
+  }
+}
+
 void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double omega, double thr, Workspace& ws,
-                     double* out) {
+                     double* out, const double* weights = nullptr, int ncomp = 0, bool bra = false) {
   check_pairs(ab, cd);
   const int nab = ab.nrows, ncd = cd.nrows;
+  const std::size_t out_size = weights ? sz(ncomp) : sz(nab) * sz(ncd);
   if (ab.nprim == 0 || cd.nprim == 0) {
-    std::memset(out, 0, sz(nab) * sz(ncd) * sizeof(double));
+    std::fill_n(out, out_size, 0.0);
     return;
   }
   const int L = ab.L + cd.L;
-  if (L == 0) {
+  if (L == 0 && !weights) {
     coulomb_4c_ssss(ab, cd, omega, thr, ws, out);
     return;
   }
@@ -856,17 +880,22 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
     }
   }
   if (first) {
-    std::memset(out, 0, sz(nab) * sz(ncd) * sizeof(double));
+    std::fill_n(out, out_size, 0.0);
     return;
   }
 
   // ---- output ----
   // C[r_X][j] (ldc nrYp) or D[j][r_X] (ldd nrXp) -> out[r_ab][r_cd]
-  if (x_is_ab != gemm2_t) {  // row copies
-    const int nr = gemm2_t ? nrY : nrX, nc = gemm2_t ? nrX : nrY, ld = gemm2_t ? nrXp : nrYp;
+  const int nr = gemm2_t ? nrY : nrX, nc = gemm2_t ? nrX : nrY, ld = gemm2_t ? nrXp : nrYp;
+  const bool transposed = x_is_ab == gemm2_t;
+  if (weights) {
+    if (transposed)
+      reduce_deriv_block<true>(C, ld, nab, ncd, weights, ncomp, bra, out);
+    else
+      reduce_deriv_block<false>(C, ld, nab, ncd, weights, ncomp, bra, out);
+  } else if (!transposed) {  // row copies
     for (int r = 0; r < nr; ++r) std::memcpy(out + sz(r) * sz(nc), C + sz(r) * sz(ld), sz(nc) * sizeof(double));
   } else {  // transpose
-    const int nr = gemm2_t ? nrY : nrX, nc = gemm2_t ? nrX : nrY, ld = gemm2_t ? nrXp : nrYp;
     for (int r = 0; r < nr; ++r)
       for (int j = 0; j < nc; ++j) out[sz(j) * sz(nr) + sz(r)] = C[sz(r) * sz(ld) + sz(j)];
   }
@@ -882,6 +911,11 @@ void check_l(const ShellView& s) {
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
                 double threshold) {
   coulomb_4c_core(ab, cd, omega, threshold, ws, out);
+}
+
+void contract_coulomb_4c_deriv(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
+                              const double* weights, int ncomp, bool bra, double* out) {
+  coulomb_4c_core(ab, cd, omega, kQuartetThreshold, ws, out, weights, ncomp, bra);
 }
 
 void coulomb_4c_diag(const ShellPairData& ab, double omega, Workspace& ws, double* diag) {

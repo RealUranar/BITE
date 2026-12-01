@@ -282,48 +282,24 @@ void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const 
       double G[4][3] = {};  // deg-weighted pieces of the computed centres
       bool have[4] = {false, false, false, false};
       int derived = 3;  // the centre obtained by translational invariance
-      // v: [ncen][3][nab][skl] (bra derivative view) -> G[c0 + cen]
-      auto contract_bra = [&](const double* v, size_t ncen, size_t c0) {
-        for (size_t cen = 0; cen < ncen; ++cen)
-          for (size_t x = 0; x < 3; ++x) {
-            const double* vx = v + (cen * 3 + x) * nel;
-            double sum = 0.0;
-            for (size_t e = 0; e < nel; ++e) sum += W[e] * vx[e];
-            G[c0 + cen][x] = deg * sum;
-          }
-        for (size_t cen = 0; cen < ncen; ++cen) have[c0 + cen] = true;
-      };
-      // v: [nab][ncen][3][skl] (ket derivative view) -> G[c0 + cen]
-      auto contract_ket = [&](const double* v, size_t ncen, size_t c0) {
-        for (size_t cen = 0; cen < ncen; ++cen)
-          for (size_t x = 0; x < 3; ++x) {
-            double sum = 0.0;
-            for (size_t row = 0; row < nab; ++row) {
-              const double* vx = v + ((row * ncen + cen) * 3 + x) * skl;
-              const double* w = W + row * skl;
-              for (size_t e = 0; e < skl; ++e) sum += w[e] * vx[e];
-            }
-            G[c0 + cen][x] = deg * sum;
-          }
-        for (size_t cen = 0; cen < ncen; ++cen) have[c0 + cen] = true;
+      auto contract = [&](const kernel::ShellPairData& bra, const kernel::ShellPairData& ket, int ncen, int c0,
+                          bool deriv_bra) {
+        double v[6];
+        kernel::contract_coulomb_4c_deriv(bra, ket, opt.omega, st.ws, W, 3 * ncen, deriv_bra, v);
+        for (int cen = 0; cen < ncen; ++cen) {
+          for (int x = 0; x < 3; ++x) G[c0 + cen][x] = deg * v[3 * cen + x];
+          have[c0 + cen] = true;
+        }
       };
       if (bra1 && !ket1) {
-        double* vcd = st.ws.alloc(6 * nel);
-        kernel::coulomb_4c(ab.base, cd.dab, opt.omega, st.ws, vcd);
-        contract_ket(vcd, 2, 2);
+        contract(ab.base, cd.dab, 2, 2, false);
         derived = 0;
       } else {
-        double* vab = st.ws.alloc(6 * nel);
-        kernel::coulomb_4c(ab.dab, cd.base, opt.omega, st.ws, vab);
-        if (ket1) {
-          contract_bra(vab, 2, 0);
+        contract(ab.dab, cd.base, 2, 0, true);
+        if (ket1)
           derived = 2;
-        } else {
-          double* vc = st.ws.alloc(3 * nel);
-          kernel::coulomb_4c(ab.base, cd.da, opt.omega, st.ws, vc);
-          contract_bra(vab, 2, 0);
-          contract_ket(vc, 1, 2);
-        }
+        else
+          contract(ab.base, cd.da, 1, 2, false);
       }
       for (size_t x = 0; x < 3; ++x) {
         double sum = 0.0;
@@ -335,10 +311,6 @@ void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const 
         g[3 * at[derived] + x] -= sum;  // translational invariance
       }
     };
-    // shortcut: the derivative block is formed and contracted with the dense weights W afterwards; contracting
-    // the density into the Hermite expansion first (as coulomb_3c_gradient does) would avoid it for J. Measured
-    // 2026-11-29 (1 thread): weights + contraction ~8 % of the quartet time, the two kernel calls ~90 %; the
-    // larger gain is a kernel that serves (dA dB ab|cd) and (ab|dC cd) from one R evaluation.
     const std::uint64_t L0 = bounds[ch], L1 = bounds[ch + 1];
     const std::uint64_t p0 = row_of(L0), q0 = L0 - tri(p0);
     const std::uint64_t pl = row_of(L1 - 1), ql = L1 - 1 - tri(pl);
