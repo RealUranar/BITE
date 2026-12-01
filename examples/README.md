@@ -11,7 +11,7 @@ Each folder is a small stand-alone CMake project that uses an **installed** BITE
 | [`gradient`](gradient/main.cpp) | C++ | nuclear-attraction and overlap gradients checked against finite differences |
 | [`c_api`](c_api/main.c) | C | the C ABI: basis from a file, overlap and kinetic matrices, status codes and `bite_last_error()` |
 | [`c_df`](c_df/main.c) | C | density fitting, RI-J and `bite_build_jk` through the C ABI |
-| [`fortran_overlap`](fortran_overlap/) | Fortran | `iso_c_binding` access to the C ABI. Runs in `install.consumer` when CMake finds a Fortran compiler. |
+| [`fortran_overlap`](fortran_overlap/) | Fortran | `iso_c_binding` access to the C ABI. Runs in `install.consumer` when the C++ compiler is GCC or Intel and CMake finds a Fortran compiler. |
 | [`python_ctypes`](python_ctypes/README.md) | Python | `ctypes` against the shared library, no numpy |
 
 ## Building one

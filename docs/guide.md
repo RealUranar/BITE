@@ -35,7 +35,7 @@ builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [v
 | `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` on Windows, `ACCELERATE` on macOS, else `NONE` | Selects the backend for Cholesky, eigen-decomposition and matrix products. `MKL` links statically, and its CMake package must be available to consumers. `OPENBLAS` needs LP64 CBLAS and LAPACKE. `NONE` uses BITE's built-in routines. |
 | `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
-| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples (and the Fortran one, when CMake finds a Fortran compiler) against it. |
+| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples (and the Fortran one, when the C++ compiler is GCC or Intel and CMake finds a Fortran compiler; it links with the C++ compiler, so the two must share a toolchain) against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
 | `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, `OFF` elsewhere and as a subproject; `LIBCINT_SOURCE_DIR`: a libcint checkout | builds libcint **for the tests and benchmarks only** (`cint_ref`, the `ref.*` tests); the library never links or calls libcint. Without a checkout the configure step downloads the libcint version the tests were written against (github.com/RealUranar/libcint at a fixed commit: libcint 6.1.3 with a header that compiles with clang-cl; needs git and network). Set `OFF` to skip the reference tests. |
 | `BITE_ENV_PREFIX` | `<source>/.mambaenv/env`; empty as a subproject | prefix of MKL / Intel OpenMP. Empty: both are taken from the parent project (section 2). |
@@ -89,7 +89,7 @@ inherits is C++20, the include directories and the OpenMP compile flag.
 * **C++:** `#include <bite/bite.hpp>` (namespace `bite`).
 * **C:** `#include <bite/bite.h>`; see section 2.1.
 * **Fortran:** `iso_c_binding` interfaces to the C ABI, see `examples/fortran_overlap/main.f90`
-  (built and run by `install.consumer` when CMake finds a Fortran compiler). Arrays are row-major: a Fortran array
+  (built and run by `install.consumer` with GCC or Intel C++ when CMake finds a Fortran compiler). Arrays are row-major: a Fortran array
   `T(nk,nj,ni)` receives the C tensor `[i][j][k]`.
 * **Python:** `ctypes` against a shared build (section 1.1), `examples/python_ctypes/bite_water.py`
   (run by ctest in the shared configuration).

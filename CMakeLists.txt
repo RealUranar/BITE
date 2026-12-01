@@ -199,8 +199,13 @@ endif()
 # ---- install consumer test: install, then build + run the examples against the installation ------
 # Registered after the install rules so that `cmake --install` of this tree is what is tested.
 if(BITE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake")
-  include(CheckLanguage)
-  check_language(Fortran)
+  # The Fortran example links with the C++ compiler, so it needs a Fortran compiler of the same toolchain.
+  # Only GNU and Intel are paired that way here: a gfortran next to clang++ or clang-cl brings another C++ runtime
+  # (system gfortran 11 with conda clang++ 22 linked the old libstdc++ and failed on AKL007).
+  if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|IntelLLVM)$")
+    include(CheckLanguage)
+    check_language(Fortran)
+  endif()
   add_test(NAME install.consumer
     COMMAND ${CMAKE_COMMAND}
       -DBUILD_DIR=${CMAKE_BINARY_DIR}
