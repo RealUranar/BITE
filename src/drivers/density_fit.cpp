@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "bite/config.hpp"
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
@@ -336,8 +337,10 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
   // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
   const bool tri = im.info.method == FitInfo::Method::Cholesky;
   constexpr size_t bs = 64;
-  // shortcut: column tile of the triangular product fixed at 256 (measured on one CPU, MKL), upgrade to a per-machine choice if the quiet run says so
   constexpr int kTile = 256;
+  // Keep the larger MKL transforms tiled. Plain dtrmm avoids call overhead for smaller
+  // MKL matrices and was consistently faster with OpenBLAS in the tile sweep.
+  const int tile = (BITE_HAVE_OPENBLAS || (BITE_HAVE_MKL && n < 3 * kTile)) ? 0 : kTile;
   // Rows that are exact zeros (screened orbital pairs) stay zeros (0 X = 0) and are skipped: blocks are bs
   // NONZERO rows, gathered into a contiguous buffer where they are not consecutive. The blocks depend only on
   // which rows are zero, so the result is the same for every thread count.
@@ -356,13 +359,13 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
     const int nri = static_cast<int>(nr);
     const bool run = rows[k0 + nr - 1] - rows[k0] == nr - 1;  // consecutive rows: in place
     if (tri && run) {
-      la::trmm_right_upper_tiled(nri, ni, X.data(), T + rows[k0] * n, kTile, 1);
+      la::trmm_right_upper_tiled(nri, ni, X.data(), T + rows[k0] * n, tile, 1);
       return;
     }
     st.tmp.resize(nr * n);
     for (size_t k = 0; k < nr; ++k) std::copy(T + rows[k0 + k] * n, T + (rows[k0 + k] + 1) * n, st.tmp.data() + k * n);
     if (tri) {
-      la::trmm_right_upper_tiled(nri, ni, X.data(), st.tmp.data(), kTile, 1);
+      la::trmm_right_upper_tiled(nri, ni, X.data(), st.tmp.data(), tile, 1);
       for (size_t k = 0; k < nr; ++k) std::copy(st.tmp.data() + k * n, st.tmp.data() + (k + 1) * n, T + rows[k0 + k] * n);
       return;
     }

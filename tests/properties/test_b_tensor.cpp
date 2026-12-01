@@ -61,7 +61,7 @@ Vec times_root(const Vec& T, std::span<const double> X, std::size_t nrow, std::s
 }
 
 struct Sys {
-  std::vector<Atom> at = testing::alkane(2);  // ethane: naux > 300, several column tiles
+  std::vector<Atom> at = testing::alkane(2);  // ethane: naux > 300
   Basis orb = load_basis(at, "def2-svp"), aux = load_basis(at, "def2-universal-jkfit");
 };
 
@@ -175,7 +175,7 @@ TEST_CASE("b_tensor: identical bits at 1 and 4 threads") {
   check(p1, p4);
 }
 
-TEST_CASE("b_tensor: tiled triangular product agrees with the 64-row dtrmm version (v1), packed") {
+TEST_CASE("b_tensor: packed transform agrees with the 64-row dtrmm version (v1)") {
   const Sys s;
   for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
     const DensityFitter fit(s.aux, fit_opts(2, solver));

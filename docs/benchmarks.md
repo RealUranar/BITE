@@ -663,6 +663,12 @@ In the triangular product alone, MKL column tiles of 64, 128, 256 and 512 took
 row-count and auxiliary-size cases described below. Each used 11 rotating samples.
 There was no consistent winner between plain `dtrmm` and the larger tiles on this host.
 
+The benzene tensor has 558 auxiliary columns and 9 zero rows out of 6555. With plain `dtrmm`
+for MKL matrices below 768 columns, the packed/v0 ratios at 1, 2, 4, 8, 12, 16, 24 and 32 threads
+were 1.002, 1.007, 0.991, 0.992, 0.989, 1.012, 1.001 and 1.016 in a second 15-sample run.
+The maximum relative difference versus v0 was 7.2e-16. A separate local-by-block row compaction
+trial was slower for scattered sparse rows at 1 thread and was dropped.
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Four-centre gradient Hermite R share
