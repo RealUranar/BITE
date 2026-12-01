@@ -1,8 +1,6 @@
 // pnucp: W = sum_x <d_x mu| V_nuc |d_x nu> (bite/relativistic.hpp).
 //
 // pnucp: fused shell-pair kernel (integrals/pnucp_kernel.cpp).
-#include <algorithm>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -13,7 +11,6 @@
 #include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/pnucp_kernel.hpp"
-#include "math/cart2sph.hpp"
 
 namespace bite {
 
@@ -38,16 +35,9 @@ void pnucp(const Basis& basis, std::span<const PointCharge> charges, double* out
   drv::parallel_tasks(tasks.size(), opt.nthreads, [&](std::size_t ti, drv::ThreadState& st) {
     const drv::Task tk = tasks[ti];
     const ShellView& vs = bv[tk.row];
-    const std::size_t ma = static_cast<std::size_t>(vs.ncontr * vs.nfunc_per_contr);
     for (std::size_t t = tk.begin; t < tk.end; ++t) {
       const ShellView& vt = bv[t];
-      const std::size_t mb = static_cast<std::size_t>(vt.ncontr * vt.nfunc_per_contr);
-      kernel::Workspace::Scope scope(st.ws);
-      double* blk = st.ws.alloc(static_cast<std::size_t>(kernel::cart_block_dim(vs)) *
-                                static_cast<std::size_t>(kernel::cart_block_dim(vt)));
-      kernel::pnucp_pair(vs, vt, charges, ang, st.ws, blk);
-      for (std::size_t a = 0; a < ma; ++a)
-        std::memcpy(out + (vs.offset + a) * nbf + vt.offset, blk + a * mb, mb * sizeof(double));
+      kernel::pnucp_pair(vs, vt, charges, ang, st.ws, out + vs.offset * nbf + vt.offset, nbf);
     }
   });
   for (std::size_t i = 0; i < nbf; ++i)
