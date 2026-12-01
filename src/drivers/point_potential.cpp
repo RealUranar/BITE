@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "drivers/linalg.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
+#include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 #include "md/hermite_box.hpp"
 #include "md/hermite_point_batch.hpp"
@@ -349,6 +351,116 @@ std::vector<double> contract_point_potential(const Basis& basis, std::span<const
   auto r = detail::result_buffer({np, basis.nbf()});
   contract_point_potential(basis, np, points.data(), F.data(), r.data(), opt);
   return r;
+}
+
+void contract_point_potential_gradient(const Basis& basis, std::span<const double> points,
+                                       std::span<const double> left, std::span<const double> right,
+                                       std::span<double> basis_gradient, std::span<double> point_gradient,
+                                       const ExecOptions& opt) {
+  const Shells S(basis);
+  const size_t n = S.nbf, np = points.size() / 3, natom = basis_gradient.size() / 3;
+  const size_t factor_size = detail::result_size({np, n});
+  if (points.size() % 3 || basis_gradient.size() % 3 || point_gradient.size() != points.size() ||
+      left.size() != factor_size || right.size() != factor_size)
+    throw std::invalid_argument("bite::contract_point_potential_gradient: wrong point, factor or output size");
+  for (const ShellView& shell : S.v) {
+    if (shell.atom < 0 || static_cast<size_t>(shell.atom) >= natom)
+      throw std::invalid_argument("bite::contract_point_potential_gradient: shell atom outside the output range");
+    if (shell.l > kernel::deriv_max_l)
+      throw std::invalid_argument("bite::contract_point_potential_gradient: shell angular momentum exceeds derivative limit");
+  }
+  std::fill(basis_gradient.begin(), basis_gradient.end(), 0.0);
+  std::fill(point_gradient.begin(), point_gradient.end(), 0.0);
+  if (np == 0 || n == 0) return;
+
+  std::vector<ShellPair> pairs;
+  std::vector<size_t> chunks{0};
+  size_t used = 0;
+  for (size_t i = 0; i < S.size(); ++i)
+    for (size_t j = 0; j <= i; ++j) {
+      const auto a = S.v[i], b = S.v[j];
+      // Approximate storage for the base pair and combined derivative view.
+      const size_t cost = detail::result_size(
+          {sz(a.nprim), sz(b.nprim), sz(md::nherm(a.l + b.l + 1)), 7, S.dim[i] * S.dim[j] + 8});
+      if (used && cost > kChunkDoubles - used) {
+        chunks.push_back(pairs.size());
+        used = 0;
+      }
+      used += std::min(cost, kChunkDoubles);
+      pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
+    }
+  chunks.push_back(pairs.size());
+
+  const size_t nblocks = 1 + (np - 1) / kBlock;
+  const size_t partitions = std::min<size_t>(nblocks, 32);
+  auto partial = detail::result_buffer({partitions, basis_gradient.size()});
+  for (size_t chunk = 0; chunk + 1 < chunks.size(); ++chunk) {
+    const size_t first = chunks[chunk], count = chunks[chunk + 1] - first;
+    std::vector<drv::PooledArena> arena(static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
+    std::vector<kernel::ShellPairData> deriv(count);
+    drv::parallel_for(count, opt.nthreads, [&](size_t q, ThreadState& st) {
+      const auto [i, j] = pairs[first + q];
+      deriv[q] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang,
+                                       kernel::kPairNeedA | kernel::kPairNeedB | kernel::kPairNeedCombined,
+                                       *arena[static_cast<size_t>(st.tid)]).dab;
+      if (detail::result_size({sz(deriv[q].nprim), sz(deriv[q].nherm)}) > sz(std::numeric_limits<int>::max()))
+        throw std::length_error("bite::contract_point_potential_gradient: shell pair exceeds BLAS integer range");
+    });
+
+    drv::parallel_tasks(partitions, opt.nthreads, [&](size_t task, ThreadState& st) {
+      Workspace& ws = st.ws;
+      Workspace::Scope scope(ws);
+      double* atom = partial.data() + task * basis_gradient.size();
+      const size_t block_first = task * nblocks / partitions, block_end = (task + 1) * nblocks / partitions;
+      for (size_t block = block_first; block < block_end; ++block) {
+        Workspace::Scope block_scope(ws);
+        const size_t g0 = block * kBlock, m = std::min(kBlock, np - g0), ld = (m + 7) & ~size_t{7};
+        double* xyz = ws.alloc(3 * ld);
+        for (size_t axis = 0; axis < 3; ++axis)
+          for (size_t g = 0; g < ld; ++g)
+            xyz[axis * ld + g] = points[3 * (g0 + (g < m ? g : 0)) + axis];
+        for (size_t q = 0; q < count; ++q) {
+          const auto& d = deriv[q];
+          if (d.nprim == 0) continue;
+          Workspace::Scope pair_scope(ws);
+          const auto [i, j] = pairs[first + q];
+          const auto a = S.v[i], b = S.v[j];
+          const size_t da = S.dim[i], db = S.dim[j], rows = da * db;
+          const size_t nk = sz(d.nprim) * sz(d.nherm);
+          double* R = ws.alloc(detail::result_size({nk, ld}));
+          double* scratch = ws.alloc(md::hermite_r_point_box_scratch(d.L, m));
+          for (int k = 0; k < d.nprim; ++k) {
+            const double P[3] = {d.Px[k], d.Py[k], d.Pz[k]};
+            md::hermite_r_point_box(d.L, m, d.p[k], 2.0 * kPi / d.p[k], opt.omega, P, xyz, xyz + ld,
+                                    xyz + 2 * ld, R + sz(k) * sz(d.nherm) * ld, ld, scratch);
+          }
+          double* block_deriv = ws.alloc(detail::result_size({m, sz(d.nrows)}));
+          la::gemm(true, false, static_cast<int>(m), d.nrows, static_cast<int>(nk), 1.0, R, static_cast<int>(ld),
+                   d.E, d.nrows_pad, 0.0, block_deriv, d.nrows, 1);
+          for (size_t g = 0; g < m; ++g) {
+            const double* l = left.data() + (g0 + g) * n;
+            const double* r = right.data() + (g0 + g) * n;
+            const double* v = block_deriv + g * sz(d.nrows);
+            double grad[6]{};
+            for (size_t x = 0; x < da; ++x)
+              for (size_t y = 0; y < db; ++y) {
+                const size_t mu = a.offset + x, nu = b.offset + y;
+                const double w = l[mu] * r[nu] + (i == j ? 0.0 : l[nu] * r[mu]);
+                for (size_t c = 0; c < 6; ++c) grad[c] += w * v[c * rows + x * db + y];
+              }
+            for (size_t axis = 0; axis < 3; ++axis) {
+              atom[3 * sz(a.atom) + axis] += grad[axis];
+              atom[3 * sz(b.atom) + axis] += grad[axis + 3];
+              point_gradient[3 * (g0 + g) + axis] -= grad[axis] + grad[axis + 3];
+            }
+          }
+        }
+      }
+    });
+  }
+  for (size_t task = 0; task < partitions; ++task)
+    for (size_t i = 0; i < basis_gradient.size(); ++i)
+      basis_gradient[i] += partial[task * basis_gradient.size() + i];
 }
 
 }  // namespace bite

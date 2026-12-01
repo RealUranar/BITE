@@ -50,6 +50,8 @@ Additions:
   Fourier overlap and its density contractions through `bite/fourier.hpp`.
 - `point_potential_hessian` and `contract_point_potential_hessian` return six field-gradient components
   in the C++ and C APIs.
+- `contract_point_potential_gradient` provides the AO-centre and grid-point contributions to a
+  grid-weighted point-potential contraction for COSX.
 - The C ABI also exposes AO grid values and radii, `pnucp`, point potentials, ECPs and their gradients,
   four-centre gradients, fitting B tensors and StoredJK.
 - `DensityFitter(aux, opts, metric_threads)` and `bite_fitter_create_with_metric_threads` control metric

@@ -243,6 +243,61 @@ TEST_CASE("point_potential_hessian vs libcint centre derivatives for Coulomb, er
   }
 }
 
+TEST_CASE("COSX point-potential contraction gradient vs libcint centre derivatives") {
+  const auto atoms = water();
+  constexpr std::size_t np = 137;
+  for (const Angular ang : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis = make_basis(atoms, load("def2-svp"), ang);
+    const std::size_t n = basis.nbf();
+    Cint ref(ref::CintEnv({&basis}));
+    std::vector<std::size_t> atom(n);
+    for (std::size_t s = 0; s < basis.nshell(); ++s) {
+      const auto shell = basis.shell(s);
+      std::fill_n(atom.begin() + shell.offset, shell.nfunc, static_cast<std::size_t>(shell.atom));
+    }
+    Vec points(np * 3), left(np * n), right(np * n);
+    for (std::size_t g = 0; g < np; ++g) {
+      for (std::size_t x = 0; x < 3; ++x)
+        points[3 * g + x] = std::sin(0.13 * static_cast<double>(3 * g + x)) + atoms[g % atoms.size()].position[x];
+      for (std::size_t i = 0; i < n; ++i) {
+        left[g * n + i] = 0.1 * std::cos(static_cast<double>(g + 3 * i));
+        right[g * n + i] = 0.2 * std::sin(static_cast<double>(2 * g + i));
+      }
+    }
+    for (double omega : {0.0, 0.4, -0.4}) {
+      Vec atom_ref(3 * atoms.size(), 0.0), point_ref(points.size(), 0.0);
+      auto ip = ang == Angular::Spherical ? int1e_iprinv_sph : int1e_iprinv_cart;
+      for (std::size_t g = 0; g < np; ++g) {
+        const P3 point{points[3 * g], points[3 * g + 1], points[3 * g + 2]};
+        Vec first = ref.blocks(point, omega > 0 ? omega * omega : 0.0, 3, ip);
+        if (omega < 0) {
+          const Vec erf = ref.blocks(point, omega * omega, 3, ip);
+          for (std::size_t k = 0; k < first.size(); ++k) first[k] -= erf[k];
+        }
+        for (std::size_t x = 0; x < 3; ++x)
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+              const double w = (left[g * n + i] * right[g * n + j] + right[g * n + i] * left[g * n + j]);
+              // libcint differentiates the electron coordinate, opposite to the AO centre.
+              const double centre = -w * first[(x * n + i) * n + j];
+              atom_ref[3 * atom[i] + x] += centre;
+              point_ref[3 * g + x] -= centre;
+            }
+      }
+      Vec ga(atom_ref.size(), 1.0), gp(point_ref.size(), 1.0), ga_mt(ga.size()), gp_mt(gp.size());
+      ExecOptions opt{.nthreads = 1, .omega = omega};
+      contract_point_potential_gradient(basis, points, left, right, ga, gp, opt);
+      opt.nthreads = 4;
+      contract_point_potential_gradient(basis, points, left, right, ga_mt, gp_mt, opt);
+      CAPTURE(omega);
+      CHECK(compare(ga, atom_ref, 1e-11, 1e-10).ok);
+      CHECK(compare(gp, point_ref, 1e-11, 1e-10).ok);
+      CHECK(ga == ga_mt);
+      CHECK(gp == gp_mt);
+    }
+  }
+}
+
 TEST_CASE("libcint rinv with zeta = omega^2 is erf(omega r)/r (closed form, s primitives)") {
   const Basis b({s_prim(0.9, {0.1, -0.3, 0.2}), s_prim(0.35, {1.0, 0.4, -0.5})}, Angular::Spherical, Normalization::Raw);
   ref::CintEnv e({&b});

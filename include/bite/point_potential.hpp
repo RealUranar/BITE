@@ -83,4 +83,20 @@ std::vector<double> contract_point_potential_hessian(const Basis& basis, std::sp
 std::vector<double> contract_point_potential(const Basis& basis, std::span<const double> points,
                                              std::span<const double> F, const ExecOptions& opt = {});
 
+/// Derivatives of sum_g left[g]^T A[g] right[g] with respect to the AO centres and the point coordinates.
+/// points is [point][xyz], and both real factors are [point][AO]. The factors are held fixed and may share
+/// storage. Use the same factor twice for a quadratic form. Include any quadrature or exchange prefactor
+/// in a factor before calling. The caller adds factor and weight derivatives separately.
+/// basis_gradient[atom][xyz] sums the AO-centre response by Shell::atom, with the grid fixed.
+/// point_gradient[point][xyz] gives the operator response of each point, with the AOs fixed.
+/// Both outputs are overwritten and must be disjoint from one another and the inputs.
+/// All shell atom indices must be in [0, basis_gradient.size()/3), and shell l must be <= 9.
+/// Supports Coulomb, erf and erfc.
+/// The derivative evaluates all shell pairs with the usual primitive screening. Results are bit-identical
+/// across integral thread counts for the same inputs.
+void contract_point_potential_gradient(const Basis& basis, std::span<const double> points,
+                                       std::span<const double> left, std::span<const double> right,
+                                       std::span<double> basis_gradient, std::span<double> point_gradient,
+                                       const ExecOptions& opt = {});
+
 }  // namespace bite

@@ -589,6 +589,7 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 | `point_potential.hpp` | `point_potential`, `contract_point_potential` | `(mu nu \| 1/\|r - r_g\|)` for grid points `r_g`, as tensor or contracted with `F[g][nu]` (semi-numerical exchange, COSX); `omega` as for every Coulomb class |
 | `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. For Coulomb the trace is the contact term, -4π times the density at the point, not zero; subtract a third of it from the diagonal for the traceless tensor. The derivative evaluates every shell pair and supports the same `omega` values. |
 | `point_potential.hpp` | `contract_point_potential_hessian` | Electronic electric-field gradient for a single AO density. Output is `[point][xx,xy,xz,yy,yz,zz]`. Projects the density once per shell pair and contracts directly in the Hermite basis. |
+| `point_potential.hpp` | `contract_point_potential_gradient` | Analytic integral contribution to the COSX gradient for two grid-by-AO factors. Returns the basis-centre response by atom and the operator response by point. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds |
@@ -596,6 +597,22 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 | `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |
 | `drivers.hpp` | `mo_eri` (C++) | four-centre MO integrals in `out[p][q][r][s]`, from up to four different `[AO][MO]` coefficient matrices, without a dense AO tensor. Pack a subset of columns in a coefficient matrix to compute a slice of the output. |
 | `fourier.hpp` | `fourier_overlap`, `contract_fourier_overlap`, `contract_fourier_overlap_adjoint` (C++) | products of real AOs integrated against `exp(+i k·r)`, as complex shell blocks or contracted structure factors. Pass wave vectors in inverse bohr, including any crystallographic factor of `2π`. The real adjoint maps complex weights back to a real symmetric AO matrix. |
+
+### Combining the COSX gradient contributions
+
+For a plain COSX contraction, let `f[g] = D * chi[g]` and `G[g] = A[g] * f[g]`, where `D` is the
+symmetric density and `chi[g]` contains the AO values on the exchange grid. The energy before
+its spin and exchange prefactor is `sum_g w[g] * f[g]^T * G[g]`. Use `contract_point_potential`
+for `G` and pass `left[g] = w[g] * f[g]` and `right[g] = f[g]` to the gradient call.
+[COSX integral and grid definitions](https://doi.org/10.1063/5.0058766)
+
+Add the returned basis derivative by atom. For an atom-centred grid, also add the returned point
+derivative to the atom that owns each point. Complete the response with
+`sum_g (2*w[g] * (df[g])^T * G[g] + dw[g] * f[g]^T * G[g])`. At fixed density, `df[g]` is
+`D * dchi[g]`. The AO spatial gradients from `ao_values` with `deriv = 1` contribute with a
+positive sign for motion of the grid point and a negative sign for motion of the AO centre.
+The grid weight response and any overlap-fitting response belong to the caller's quadrature
+and choice of factors. Apply the exchange prefactor once to the complete result.
 
 Examples for water / def2-SVP with `n = 24` basis functions.
 
