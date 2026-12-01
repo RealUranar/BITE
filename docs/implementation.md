@@ -1695,7 +1695,7 @@ The pseudo-inverse is triggered by a failed Cholesky (non-positive or non-finite
 
 The solve is per vector: two triangular solves `la::trsv_lower` (plain C++ in every build) on the Cholesky path, or two plain C++ `gemv` (`la::fallback::gemv`) on the eigen path. The comment in `apply_inverse` gives the reason: the result of one vector does not depend on how many vectors are solved together, which a blocked multi-right-hand-side solve would not guarantee. The constraint is then added per vector:
 
-Source: `src/drivers/density_fit.cpp` lines 232–240
+Source: `src/drivers/density_fit.cpp` lines 249–257
 ```cpp
     const bool constrain = opt.conserve_charge && charges != nullptr;
     std::vector<double> lam(nvec, 0.0);

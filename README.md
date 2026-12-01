@@ -40,22 +40,22 @@ integrals.
 
 | platform | compiler, OpenMP, BLAS | tests |
 |---|---|---|
-| Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite (77 tests; 78 in the shared build) |
+| Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite, 80/80 static and 81/81 shared in the PR review |
 | Windows 11 x64 | the same with OpenMP off and no BLAS; shared library | full suite |
 | Windows 11 x64 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
 | Windows 11 x64 | MSVC 19.51, portable scalar Release, OpenMP off, no BLAS | exploratory run, 24/24 unit tests |
-| Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 77/77 |
-| Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 77/77 |
+| Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 80/80 in the PR review |
+| Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 80/80 in the PR review |
 | Linux x86-64 (Ubuntu WSL) | GCC 13.3, libgomp, OpenBLAS, shared library | full suite including the Fortran install example and Python ctypes |
-| Linux x86-64 (Ubuntu WSL) | GCC 13.3, shared BITE in an OpenBLAS parent project | C++ parent smoke test, installed consumers, Python ctypes, libcint fitting reference and overlap benchmark |
+| Linux x86-64 (Ubuntu WSL) | GCC 13.3, shared BITE in an OpenBLAS parent project | 81/81 tests, including the parent smoke test, installed Fortran and Python ctypes examples, and libcint references. The overlap benchmark also passed. |
 | Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, LLVM OpenMP, no BLAS (preset `linux-clang-release`) | 52/52, including the installation tests and overlap example |
 | Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, Intel OpenMP, static MKL from `Bootstrap.cmake` | 52/52, including the installed Fortran example (Clang builds now skip it, see `install.consumer` in the guide) |
+| Linux ARM64 (QEMU user mode) | GCC 13.3, two-lane NEON, OpenMP off, no BLAS | targeted numerical tests for Boys and Hermite kernels, fitting, the C ABI, AO grids, point potentials and Fourier integrals |
 | Windows ARM64 | clang-cl 22.1.3, OpenMP off, no BLAS | static library cross-built from x64. Executable verification needs the ARM64 MSVC runtime libraries and an ARM64 Windows host. |
-| macOS 27, Apple M2 (arm64) | Apple clang 21, OpenMP off (preset `macos-clang-release`) | historical run with built-in linear algebra, 78/78 |
-| macOS, Apple M2 | Apple clang 21, Homebrew `libomp` | historical run with built-in linear algebra, 78/78 |
+| macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 80/80 in the PR review |
+| macOS, Apple M2 | Apple clang 21, Accelerate, Homebrew `libomp` | full suite, 80/80 in the PR review |
 
-The Accelerate linear-algebra path, Homebrew GCC, macOS shared builds and Windows on ARM still need
-verification.
+Homebrew GCC, macOS shared builds and Windows ARM64 execution still need verification.
 
 ## Building
 
@@ -135,6 +135,10 @@ ctest --test-dir build/macos-clang-release
 The preset builds without OpenMP (drivers run serially). For threads install `libomp` and add
 `-DBITE_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp)` to the configure line; programs that use the
 installed BITE then need `-DOpenMP_ROOT` as well.
+
+The macOS preset uses Apple's compiler and Accelerate. The steps above need no
+micromamba environment. `cmake -P cmake/Bootstrap.cmake` prepares the Intel MKL environment
+used by the Windows and Linux MKL builds and has been verified on those systems.
 
 ### Build options
 
