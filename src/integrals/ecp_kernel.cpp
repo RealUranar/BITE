@@ -26,6 +26,8 @@
 #include <cstdio>
 #include <stdexcept>
 
+#include "math/simd.hpp"
+
 namespace bite::ecpk {
 
 namespace {
@@ -213,6 +215,28 @@ void monomials(int l, const double* v, double* out) {
     for (int j = l - i; j >= 0; --j) out[c++] = px[i] * py[j] * pz[l - i - j];
 }
 
+// Vectorize over angular components. Each lane keeps the original order of quadrature contributions.
+template <bool cached_abs>
+void add_angular_point(double f, const double* y, const double* ya, int n, double* out, double* abs_out) noexcept {
+  const double fa = std::abs(f);
+  int i = 0;
+  if constexpr (simd::width > 1) {
+    const auto weight = simd::set1(f), abs_weight = simd::set1(fa);
+    for (; i + simd::width <= n; i += simd::width) {
+      const auto x = weight * simd::load(y + i);
+      const auto ax = cached_abs ? abs_weight * simd::load(ya + i)
+                                 : simd::as_vd(simd::as_vi(x) & simd::set1i(0x7fffffffffffffffLL));
+      simd::store(out + i, simd::load(out + i) + x);
+      simd::store(abs_out + i, simd::load(abs_out + i) + ax);
+    }
+  }
+  for (; i < n; ++i) {
+    const double x = f * y[i];
+    out[i] += x;
+    abs_out[i] += cached_abs ? fa * ya[i] : std::abs(x);
+  }
+}
+
 // One side of a semi-local channel: P[c*nm + m] = int Y_lm(u) poly_c(r u - P') exp(-x w) dOmega, and
 // P[(nc + c)*nm + m] the same with the absolute value of every quadrature contribution (scale of the rounding
 // error, also for projections that vanish by symmetry).
@@ -297,13 +321,7 @@ void project_cached(int lsh, double d, const Frame& F, double r, double alpha, i
     for (int k = 0; k < 3; ++k) v[k] = r * X * F.e1[k] + r * Yv * F.e2[k] + z * F.n[k];
     monomials(lsh, v, mono);
     for (int c = 0; c < nc; ++c) {
-      const double f = wt * mono[c], fa = std::abs(f);
-      double* pc = P + c * nm;
-      double* pa = Pabs + c * nm;
-      for (int m = 0; m < nm; ++m) {
-        pc[m] += f * y[m];
-        pa[m] += fa * ya[m];
-      }
+      add_angular_point<true>(wt * mono[c], y, ya, nm, P + c * nm, Pabs + c * nm);
     }
   };
   if (x >= D + 25.0) {
@@ -499,7 +517,7 @@ void real_ylm(int L, double x, double y, double z, double* out) {
 // ---------------------------------------------------------------------------------------------------------------
 // The semi-local projections use the cached angular tables (project_cached).
 // shortcut: the radial nodes differ between primitive pairs (intervals) and between the l+1 / l-1 shells of the
-// gradient (degree M), so projections themselves are not shared; no SIMD. See the optimisation backlog.
+// gradient (degree M), so projections themselves are not shared. See the optimisation backlog.
 namespace {
 void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                      Scratch& s) {
@@ -587,10 +605,7 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
               const double x = rule.wt[g] * mono_a[ca];
               double* o = nd.data() + static_cast<std::size_t>(ca) * nb;
               double* oa = o + nab;
-              for (int cb = 0; cb < nb; ++cb) {
-                o[cb] += x * mono_b[cb];
-                oa[cb] += std::abs(x * mono_b[cb]);
-              }
+              add_angular_point<false>(x, mono_b, nullptr, nb, o, oa);
             }
           }
           for (std::size_t e = 0; e < nab; ++e) {
