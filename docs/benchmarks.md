@@ -619,6 +619,29 @@ took 1.00 and 0.99 times the previous median with points interleaved by atom, an
 points grouped into single-atom blocks. The medians used nine alternating runs per case.
 This trial did not produce a material speedup and was dropped.
 
+### Packed B-tensor thread counts with MKL
+
+Benzene/def2-SVP plus def2-universal-jkfit, using oneAPI MKL 2025.3 and Intel OpenMP.
+Each row uses the same prebuilt inverse root for all paths and 15 same-binary measurements with
+rotating call order. Timings are medians, and the ratios are medians of the paired times.
+
+| Threads | Packed (ms) | Bare integrals (ms) | Packed / v0 | Packed / v1 |
+|---:|---:|---:|---:|---:|
+| 1 | 121.86 | 49.65 | 1.045 | 1.044 |
+| 2 | 108.69 | 40.96 | 1.042 | 1.042 |
+| 4 | 55.19 | 21.08 | 1.043 | 1.043 |
+| 8 | 27.43 | 10.69 | 0.989 | 1.033 |
+| 12 | 21.48 | 7.94 | 1.066 | 1.060 |
+| 16 | 22.22 | 8.49 | 1.070 | 1.044 |
+| 24 | 21.99 | 8.57 | 1.047 | 1.041 |
+| 32 | 22.36 | 9.05 | 1.062 | 1.049 |
+
+The 16-thread regression is visible on this host. It has 12 logical CPUs, so thread counts above 12
+oversubscribe it. The largest relative element error versus the two older paths was 1.2e-12 of the
+maximum tensor magnitude. In a separate comparison between fitters, every multi-threaded inverse root
+differed in the last bits from the one-thread root. The choice of inverse-root thread count affects all
+three packed paths.
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Four-centre gradient Hermite R share
