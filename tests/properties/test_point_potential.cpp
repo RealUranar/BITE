@@ -204,3 +204,13 @@ TEST_CASE("point potentials are bit-identical for 1, 2, 3 and 8 threads") {
     }
   }
 }
+
+TEST_CASE("density-contracted point Hessian handles empty bases and antisymmetric densities") {
+  const Vec points{0.25, 0.5, 0.75};
+  const Vec zero(6, 0.0);
+  const Basis empty({}, Angular::Cartesian);
+  CHECK(contract_point_potential_hessian(empty, points, {}) == zero);
+  const Basis basis({{1, {}, {0.8}, {1.0}}}, Angular::Cartesian);
+  const Vec antisymmetric{0.0, 0.25, -0.5, -0.25, 0.0, 1.0, 0.5, -1.0, 0.0};
+  CHECK(contract_point_potential_hessian(basis, points, antisymmetric) == zero);
+}

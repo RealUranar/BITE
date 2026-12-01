@@ -47,20 +47,29 @@ struct PairInfo {
   drv::PairEnvelope env;
 };
 
-// F == nullptr: dense potential or Hessian; else out = G[g][mu].
-template <bool hessian = false>
+enum class PointMode { Potential, Hessian, ContractedHessian };
+
+// For Potential, F is an optional grid-by-AO matrix. For ContractedHessian, F is the AO density.
+template <PointMode mode = PointMode::Potential>
 void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt) {
   const Shells S(basis);
   const size_t n = S.nbf, ns = S.size();
+  constexpr bool hessian = mode != PointMode::Potential;
+  constexpr bool contracted_hessian = mode == PointMode::ContractedHessian;
   const bool dense = hessian || F == nullptr;
   constexpr size_t ncomp = hessian ? 6 : 1;
-  const size_t ldo = dense ? ncomp * n * n : n;
+  const size_t ldo = contracted_hessian ? ncomp : (dense ? ncomp * n * n : n);
   drv::ctr::require_ptr(pts, npts, "points");
   drv::ctr::require_ptr(out, npts * ldo, "output");
+  if constexpr (contracted_hessian) drv::ctr::require_ptr(F, n * n, "density");
   if (!dense) drv::ctr::require_ptr(F, npts * n, "F");
   const double tau = hessian ? 0.0 : drv::ctr::screen_threshold(opt);
   const size_t nblk = (npts + kBlock - 1) / kBlock;
-  if (npts == 0 || n == 0) return;
+  if (npts == 0) return;
+  if (n == 0) {
+    if constexpr (contracted_hessian) std::fill_n(out, npts * ldo, 0.0);
+    return;
+  }
 
   // zero the output, global max |F| (max is order independent)
   std::vector<double> fblk(nblk, 0.0);
@@ -97,9 +106,28 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
     // shortcut: pair data are rebuilt per call and chunk (profile: 0.3 % of the time at 4000 points, def2-SVP, 1 thread); a caller-held pair table would save it across SCF steps, upgrade if profiles at small point counts show it.
     std::vector<drv::PooledArena> arena(static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
     std::vector<kernel::ShellPairData> pd(c1 - c0);
+    std::vector<std::vector<double>> density_h(contracted_hessian ? c1 - c0 : 0);
     drv::parallel_for(c1 - c0, opt.nthreads, [&](size_t q, ThreadState& st) {
       const PairInfo& p = pairs[c0 + q];
       pd[q] = kernel::make_shell_pair_data(S.v[p.i], S.v[p.j], S.ang, *arena[static_cast<size_t>(st.tid)]);
+      if constexpr (contracted_hessian) {
+        const auto& d = pd[q];
+        if (d.nprim == 0) return;
+        const size_t oa = S.v[p.i].offset, ob = S.v[p.j].offset, da = S.dim[p.i], db = S.dim[p.j];
+        const bool diag = p.i == p.j;
+        st.tmp.assign(sz(d.nrows), 0.0);
+        for (size_t x = 0; x < da; ++x)
+          for (size_t y = 0; y < (diag ? x + 1 : db); ++y) {
+            const size_t mu = oa + x, nu = ob + y;
+            st.tmp[x * db + y] = mu == nu ? F[mu * n + nu] : F[mu * n + nu] + F[nu * n + mu];
+          }
+        if (std::none_of(st.tmp.begin(), st.tmp.end(), [](double v) { return v != 0.0; })) return;
+        // Change basis on the density once per pair. Subsequent points contract only Hermite rows.
+        auto& weights = density_h[q];
+        weights.resize(sz(d.nprim) * sz(d.nherm));
+        la::gemv(false, static_cast<int>(weights.size()), d.nrows, 1.0, d.E, d.nrows_pad, st.tmp.data(), 0.0,
+                 weights.data(), 1);
+      }
     });
 
     drv::parallel_tasks(nblk, opt.nthreads, [&](size_t b, ThreadState& st) {
@@ -133,6 +161,8 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
         const double cap = tau > 0.0 ? 2.0 * std::sqrt(pi.env.p / kPi) : 0.0;
         const kernel::ShellPairData& d = pd[q - c0];
         if (d.nprim == 0) continue;
+        if constexpr (contracted_hessian)
+          if (density_h[q - c0].empty()) continue;
         size_t m = 0;
         for (size_t i = 0; i < nb; ++i) {
           if (tau > 0.0) {
@@ -151,7 +181,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
         const int L = d.L, nh = d.nherm, nk = d.nprim, nrows = d.nrows;
         const int order = L + (hessian ? 2 : 0), nh_full = md::nherm(order);
         const size_t ldh = sz(nk) * sz(nh), ldr = (m + 7) & ~size_t{7};
-        double* Vt = ws.alloc(ldh * ldr);  // Hermite-space potential [k*nherm + h][point]: the gemm's transposed A
+        double* Vt = contracted_hessian ? nullptr : ws.alloc(ldh * ldr);
         double* full = hessian ? ws.alloc(sz(nk) * sz(nh_full) * ldr) : Vt;
         // Gather once for all primitives. Padding repeats the first point. Each primitive writes its
         // scaled Hermite rows straight into Vt in box order.
@@ -169,6 +199,30 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
           const double P[3] = {d.Px[k], d.Py[k], d.Pz[k]};
           md::hermite_r_point_box(order, m, d.p[k], 2.0 * kPi / d.p[k], omega, P, rx, ry, rz,
                                   full + sz(k) * sz(nh_full) * ldr, ldr, scr);
+        }
+        if constexpr (contracted_hessian) {
+          double* G = ws.alloc_zero(ncomp * ldr);
+          const auto& weights = density_h[q - c0];
+          for (int k = 0; k < nk; ++k) {
+            size_t h = 0;
+            const double* R = full + sz(k) * sz(nh_full) * ldr;
+            for (int t = 0; t <= L; ++t)
+              for (int u = 0; u <= L - t; ++u)
+                for (int v = 0; v <= L - t - u; ++v, ++h) {
+                  const double w = weights[sz(k) * sz(nh) + h];
+                  for (size_t component = 0; component < ncomp; ++component) {
+                    const auto& shift = kHessianShifts[component];
+                    const auto hp = sz(md::box_index(order, t + shift[0], u + shift[1], v + shift[2]));
+                    double* dst = G + component * ldr;
+                    const double* row = R + hp * ldr;
+                    for (size_t j = 0; j < m; ++j) dst[j] += w * row[j];
+                  }
+                }
+          }
+          for (size_t j = 0; j < m; ++j)
+            for (size_t component = 0; component < ncomp; ++component)
+              out[(g0 + idx[j]) * ldo + component] += G[component * ldr + j];
+          continue;
         }
         // A[point][row] = sum_{kh} Vt[kh][point] E[kh][row]: one gemm per (pair, block) instead of the loop nest of
         // kernel::hermite_apply. Single-threaded inside the task (the tasks are the parallelism); same block shape for
@@ -260,7 +314,7 @@ std::vector<double> point_potential(const Basis& basis, std::span<const double> 
 void point_potential_hessian(const Basis& basis, std::size_t npts, const double* points, double* out,
                              const ExecOptions& opt) {
   (void)detail::result_size({npts, 6, basis.nbf(), basis.nbf()});
-  run<true>(basis, npts, points, nullptr, out, opt);
+  run<PointMode::Hessian>(basis, npts, points, nullptr, out, opt);
 }
 
 std::vector<double> point_potential_hessian(const Basis& basis, std::span<const double> points, const ExecOptions& opt) {
@@ -268,6 +322,23 @@ std::vector<double> point_potential_hessian(const Basis& basis, std::span<const 
   auto r = detail::result_buffer({np, 6, basis.nbf(), basis.nbf()});
   point_potential_hessian(basis, np, points.data(), r.data(), opt);
   return r;
+}
+
+void contract_point_potential_hessian(const Basis& basis, std::size_t npts, const double* points, const double* D,
+                                      double* out, const ExecOptions& opt) {
+  (void)detail::result_size({npts, 6});
+  (void)detail::result_size({basis.nbf(), basis.nbf()});
+  run<PointMode::ContractedHessian>(basis, npts, points, D, out, opt);
+}
+
+std::vector<double> contract_point_potential_hessian(const Basis& basis, std::span<const double> points,
+                                                     std::span<const double> D, const ExecOptions& opt) {
+  const size_t np = npoints(points);
+  if (D.size() != detail::result_size({basis.nbf(), basis.nbf()}))
+    throw std::invalid_argument("bite::contract_point_potential_hessian: D.size() must be nbf * nbf");
+  auto out = detail::result_buffer({np, 6});
+  contract_point_potential_hessian(basis, np, points.data(), D.data(), out.data(), opt);
+  return out;
 }
 
 std::vector<double> contract_point_potential(const Basis& basis, std::span<const double> points,

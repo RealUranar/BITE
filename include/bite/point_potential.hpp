@@ -67,6 +67,18 @@ void point_potential_hessian(const Basis& basis, std::size_t npts, const double*
 std::vector<double> point_potential_hessian(const Basis& basis, std::span<const double> points,
                                             const ExecOptions& opt = {});
 
+/// Electronic electric-field gradient from the row-major AO density D[mu][nu] (nbf^2 doubles).
+/// out[point][xx,xy,xz,yy,yz,zz] = sum D[mu][nu] * point_potential_hessian[point][component][mu][nu].
+/// The output (6 * npts doubles) is overwritten and must be disjoint from the inputs.
+/// The density is projected into the Hermite basis without building per-point AO matrices.
+/// Uses the same omega and screening rules as point_potential_hessian.
+void contract_point_potential_hessian(const Basis& basis, std::size_t npts, const double* points, const double* D,
+                                      double* out, const ExecOptions& opt = {});
+
+/// npts = points.size() / 3; D.size() must be nbf * nbf.
+std::vector<double> contract_point_potential_hessian(const Basis& basis, std::span<const double> points,
+                                                     std::span<const double> D, const ExecOptions& opt = {});
+
 /// npts = points.size() / 3; F.size() must be npts * nbf.
 std::vector<double> contract_point_potential(const Basis& basis, std::span<const double> points,
                                              std::span<const double> F, const ExecOptions& opt = {});

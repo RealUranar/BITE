@@ -635,6 +635,13 @@ took 1.00 and 0.99 times the previous median with points interleaved by atom, an
 points grouped into single-atom blocks. The medians used nine alternating runs per case.
 This trial did not produce a material speedup and was dropped.
 
+### Density-contracted point Hessian
+
+For water/cc-pVTZ at 257 points, with erfc at omega = −0.5 and MKL, contracting in the Hermite basis
+took 0.28 and 0.22 times the median of forming and contracting the dense Hessian at 1 and 4 threads
+(nine alternating samples). The two results agreed to 9.2e-16 absolute. The dense intermediate held
+41.5 MB of values. The contracted output held 12.3 kB, in addition to the per-pair workspace.
+
 ### Packed B-tensor thread counts with MKL
 
 Benzene/def2-SVP plus def2-universal-jkfit, using oneAPI MKL 2025.3 and Intel OpenMP.

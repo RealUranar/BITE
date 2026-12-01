@@ -137,6 +137,14 @@ TEST_CASE("capi: AO grid, point potentials and pnucp match C++ bit for bit") {
   CHECK(same(expected, actual));
   CHECK(bite_point_potential_hessian(cb.h, npts, xyz.data(), actual.data(), len(actual) - 1, &co) ==
         BITE_ERR_BUFFER_TOO_SMALL);
+  const Vec test_density(basis.nbf() * basis.nbf(), 0.75);
+  expected = contract_point_potential_hessian(basis, xyz, test_density, opt);
+  actual.resize(expected.size());
+  REQUIRE(bite_contract_point_potential_hessian(cb.h, npts, xyz.data(), test_density.data(), len(test_density),
+                                                 actual.data(), len(actual), &co) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_contract_point_potential_hessian(cb.h, npts, xyz.data(), test_density.data(), len(test_density) - 1,
+                                              actual.data(), len(actual), &co) == BITE_ERR_INVALID_ARGUMENT);
 
   Vec F(npts * basis.nbf());
   for (std::size_t i = 0; i < F.size(); ++i) F[i] = static_cast<double>(i) / 7.0 - 0.6;

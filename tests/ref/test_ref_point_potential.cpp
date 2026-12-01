@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <numeric>
 #include <random>
 #include "common/portable_random.hpp"
 #include <string>
@@ -210,10 +211,15 @@ TEST_CASE("point_potential_hessian vs libcint centre derivatives for Coulomb, er
     for (std::size_t g = 0; g < 129; ++g)
       points.insert(points.end(), samples[g % samples.size()].begin(), samples[g % samples.size()].end());
     const std::size_t nb = basis.nbf(), stride = 6 * nb * nb;
+    Vec density(nb * nb);
+    for (std::size_t i = 0; i < density.size(); ++i) density[i] = std::sin(0.37 * static_cast<double>(i));
     for (const double omega : {0.0, 0.4, -0.4}) {
       const auto got = point_potential_hessian(basis, points, opts(1, omega, {}));
       REQUIRE(got.size() == 129 * stride);
       CHECK(got == point_potential_hessian(basis, points, opts(4, omega, {})));
+      const auto field = contract_point_potential_hessian(basis, points, density, opts(1, omega, {}));
+      REQUIRE(field.size() == 129 * 6);
+      CHECK(field == contract_point_potential_hessian(basis, points, density, opts(4, omega, {})));
       for (std::size_t g : {0, 1, 128}) {
         CAPTURE(g);
         CAPTURE(omega);
@@ -228,6 +234,10 @@ TEST_CASE("point_potential_hessian vs libcint centre derivatives for Coulomb, er
           error = std::max(error, std::abs(actual - expected[i]) / (1e-11 + 1e-10 * std::abs(expected[i])));
         }
         CHECK(error < 1.0);
+        for (std::size_t c = 0; c < 6; ++c) {
+          const double value = std::inner_product(density.begin(), density.end(), expected.data() + c * nb * nb, 0.0);
+          CHECK(std::abs(field[g * 6 + c] - value) <= 1e-11 + 1e-10 * std::abs(value));
+        }
       }
     }
   }
