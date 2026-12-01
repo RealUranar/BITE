@@ -62,7 +62,8 @@
 // depend on the thread count, centres are summed in list order: results are BIT-IDENTICAL for every
 // thread count (opt.nthreads).
 //
-// Not validated against an external ECP code (none was available when this was written).
+// Validation includes independent quadrature and stored PySCF ECP matrix and gradient values.
+// See docs/verification.md and the libecpint comparison in docs/benchmarks.md.
 #pragma once
 
 #include <array>

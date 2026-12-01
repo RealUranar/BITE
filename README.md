@@ -47,6 +47,7 @@ integrals.
 | Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 77/77 |
 | Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 77/77 |
 | Linux x86-64 (Ubuntu WSL) | GCC 13.3, libgomp, OpenBLAS, shared library | full suite including the Fortran install example and Python ctypes |
+| Linux x86-64 (Ubuntu WSL) | GCC 13.3, shared BITE in an OpenBLAS parent project | C++ parent smoke test, installed consumers, Python ctypes, libcint fitting reference and overlap benchmark |
 | Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, LLVM OpenMP, no BLAS (preset `linux-clang-release`) | 52/52, including the installation tests and overlap example |
 | Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, Intel OpenMP, static MKL from `Bootstrap.cmake` | 52/52, including the installed Fortran example (Clang builds now skip it, see `install.consumer` in the guide) |
 | Windows ARM64 | clang-cl 22.1.3, OpenMP off, no BLAS | static library cross-built from x64. Executable verification needs the ARM64 MSVC runtime libraries and an ARM64 Windows host. |

@@ -709,6 +709,22 @@ needs a retest with the same three transform paths.
 
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
+### Effective core potentials against libecpint
+
+BITE and the Ubuntu package of [libecpint 1.0.7](https://github.com/robashaw/libecpint) ran in one GCC
+executable at one thread. Both evaluated the same Cartesian def2-SVP/def2 ECP shell pairs, including
+the supplied normalised primitive coefficients, and contracted first derivatives against a fixed
+density. BITE used `Screening::off()` and libecpint used its default quadrature settings. Timings are
+medians from nine interleaved samples of three calls, with basis construction outside the timings.
+
+| Molecule | Matrix BITE / libecpint (ms) | Gradient BITE / libecpint (ms) | Matrix max absolute difference | Gradient max absolute difference |
+|---|---:|---:|---:|---:|
+| RbH (31 Cartesian functions) | 62.1 / 19.3 | 252.2 / 25.4 | 2.25e-8 | 1.27e-9 |
+| CH3I (58 Cartesian functions) | 662.2 / 212.0 | 2691.6 / 382.5 | 1.79e-7 | 1.61e-7 |
+
+These are timing and cross-library comparisons. Numerical accuracy against independent quadrature
+and stored PySCF values is reported in [verification.md](verification.md).
+
 ### Four-centre gradient Hermite R share
 
 One-thread J+K gradients used a deterministic symmetric density and default screening. An instrumented
