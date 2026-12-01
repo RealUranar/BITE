@@ -54,24 +54,22 @@ int hermite_columns(const ShellPairData& pair) {
   return pair.nprim * pair.nherm;
 }
 
-std::vector<Powers> wave_powers(std::span<const WaveVector> waves, int L, int nthreads) {
-  std::vector<Powers> result(waves.size());
-  drv::parallel_for(waves.size(), nthreads, [&](size_t i, ThreadState&) {
-    Powers& w = result[i];
-    w.k = waves[i];
-    w.scale = 1.0;
-    for (double k : w.k) {
+void validate_waves(std::span<const WaveVector> waves) {
+  for (const WaveVector& wave : waves)
+    for (double k : wave)
       if (!std::isfinite(k)) throw std::invalid_argument("bite: Fourier wave vectors must be finite");
-      w.scale = std::max(w.scale, std::abs(k));
-    }
-    w.log_scale = std::log(w.scale);
-    for (int d = 0; d < 3; ++d) {
-      const double x = w.k[static_cast<size_t>(d)] / w.scale;
-      w.axis[d][0] = 1.0;
-      for (int l = 1; l <= L; ++l) w.axis[d][l] = w.axis[d][l - 1] * x;
-    }
-  });
-  return result;
+}
+
+void wave_powers(Powers& w, const WaveVector& wave, int L) {
+  w.k = wave;
+  w.scale = 1.0;
+  for (double k : wave) w.scale = std::max(w.scale, std::abs(k));
+  w.log_scale = std::log(w.scale);
+  for (int d = 0; d < 3; ++d) {
+    const double x = wave[static_cast<size_t>(d)] / w.scale;
+    w.axis[d][0] = 1.0;
+    for (int l = 1; l <= L; ++l) w.axis[d][l] = w.axis[d][l - 1] * x;
+  }
 }
 
 std::vector<Primitive> primitives(const ShellPairData& pair) {
@@ -137,7 +135,7 @@ void fourier_overlap(const Basis& basis, size_t i, size_t j, std::span<const Wav
   const size_t na = static_cast<size_t>(a.nfunc), nb = static_cast<size_t>(b.nfunc);
   check_matrix(waves.size(), na * nb, out.size());
   if (out.empty()) return;
-  const auto powers = wave_powers(waves, a.l + b.l, nthreads);
+  validate_waves(waves);
 
   kernel::Workspace workspace;
   const auto pair = kernel::make_shell_pair_data(a, b, basis.angular(), workspace, 0.0);
@@ -152,13 +150,16 @@ void fourier_overlap(const Basis& basis, size_t i, size_t j, std::span<const Wav
     const size_t first = task * block_size, count = std::min(block_size, waves.size() - first);
     st.tmp.assign(2 * count * static_cast<size_t>(nk), 0.0);
     st.blk.resize(2 * count * pair.row_dim());
-    for (size_t g = 0; g < count; ++g)
+    for (size_t g = 0; g < count; ++g) {
+      Powers powers;
+      wave_powers(powers, waves[first + g], pair.L);
       for (size_t p = 0; p < ps.size(); ++p)
-        moments(powers[first + g], ps[p], pair.L, [&](int h, double re, double im) {
+        moments(powers, ps[p], pair.L, [&](int h, double re, double im) {
           const size_t col = p * static_cast<size_t>(pair.nherm) + static_cast<size_t>(h);
           st.tmp[(2 * g) * static_cast<size_t>(nk) + col] = re;
           st.tmp[(2 * g + 1) * static_cast<size_t>(nk) + col] = im;
         });
+    }
     la::gemm(false, false, static_cast<int>(2 * count), pair.nrows, nk, 1.0,
              st.tmp.data(), nk, pair.E, pair.nrows_pad, 0.0, st.blk.data(), pair.nrows, 1);
     for (size_t g = 0; g < count; ++g)
@@ -178,7 +179,7 @@ void contract_fourier_overlap(const Basis& basis, std::span<const WaveVector> wa
   check_matrix(n, n, D.size());
   check_matrix(waves.size(), 1, out.size());
   if (out.empty()) return;
-  const auto powers = wave_powers(waves, 2 * basis.max_l(), nthreads);
+  validate_waves(waves);
   const auto pairs = shell_pairs(basis);
   std::vector<HermiteDensity> projected(pairs.size());
   drv::parallel_for(pairs.size(), nthreads, [&](size_t q, ThreadState& st) {
@@ -205,12 +206,15 @@ void contract_fourier_overlap(const Basis& basis, std::span<const WaveVector> wa
     la::gemv(false, nk, pair.nrows, 1.0, pair.E, pair.nrows_pad, st.buf.data(), 0.0, d.density.data(), 1);
   });
 
+  const int L = 2 * basis.max_l();
   drv::parallel_for(waves.size(), nthreads, [&](size_t g, ThreadState&) {
+    Powers powers;
+    wave_powers(powers, waves[g], L);
     double real = 0.0, imag = 0.0;
     for (const HermiteDensity& d : projected)
       for (size_t p = 0; p < d.ps.size(); ++p) {
         const double* coeff = d.density.data() + p * static_cast<size_t>(d.nherm);
-        moments(powers[g], d.ps[p], d.L, [&](int h, double re, double im) {
+        moments(powers, d.ps[p], d.L, [&](int h, double re, double im) {
           real += coeff[h] * re;
           imag += coeff[h] * im;
         });
@@ -229,7 +233,10 @@ void contract_fourier_overlap_adjoint(const Basis& basis, std::span<const WaveVe
     std::fill(out.begin(), out.end(), 0.0);
     return;
   }
-  const auto powers = wave_powers(waves, 2 * basis.max_l(), nthreads);
+  validate_waves(waves);
+  const int L = 2 * basis.max_l();
+  std::vector<Powers> powers(waves.size());
+  drv::parallel_for(waves.size(), nthreads, [&](size_t g, ThreadState&) { wave_powers(powers[g], waves[g], L); });
   const auto pairs = shell_pairs(basis);
   drv::parallel_for(pairs.size(), nthreads, [&](size_t q, ThreadState& st) {
     const auto [i, j] = pairs[q];

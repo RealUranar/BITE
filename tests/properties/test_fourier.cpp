@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <limits>
@@ -140,6 +141,34 @@ TEST_CASE("fourier_overlap: grid quadrature of ao_values at k != 0") {
     CAPTURE(static_cast<int>(angular));
     CHECK(err < 1e-11);
   }
+}
+
+TEST_CASE("Fourier routes handle 100,000 reflections against a Gaussian closed form") {
+  const Basis basis({{0, {0.4, -0.5, 0.2}, {0.75}, {1.0}}}, Angular::Spherical);
+  std::vector<WaveVector> waves(100000);
+  std::vector<Complex> weights(waves.size()), shell(waves.size()), f(waves.size()), f1(waves.size());
+  for (std::size_t g = 0; g < waves.size(); ++g) {
+    waves[g] = {0.0625 * (static_cast<int>(g % 97) - 48), 0.125 * (static_cast<int>(g % 17) - 8), 0.2};
+    weights[g] = {0.5 / (g + 1.0), -0.25 / (g + 1.0)};
+  }
+  const double density[] = {0.75};
+  double adj[] = {0.0};
+  fourier_overlap(basis, 0, 0, waves, shell, 4);
+  contract_fourier_overlap(basis, waves, density, f, 4);
+  contract_fourier_overlap(basis, waves, density, f1, 1);
+  contract_fourier_overlap_adjoint(basis, waves, weights, adj, 4);
+  CHECK(f == f1);
+  double max_shell_error = 0.0, max_f_error = 0.0, expected_adj = 0.0;
+  for (std::size_t g = 0; g < waves.size(); ++g) {
+    const auto [x, y, z] = waves[g];
+    const Complex expected = std::polar(std::exp(-(x * x + y * y + z * z) / 6.0), 0.4 * x - 0.5 * y + 0.2 * z);
+    max_shell_error = std::max(max_shell_error, std::abs(shell[g] - expected));
+    max_f_error = std::max(max_f_error, std::abs(f[g] - density[0] * expected));
+    expected_adj += std::real(std::conj(expected) * weights[g]);
+  }
+  CHECK(max_shell_error < 2e-15);
+  CHECK(max_f_error < 2e-15);
+  CHECK(std::abs(adj[0] - expected_adj) < 1e-12);
 }
 
 TEST_CASE("fourier_overlap: far wave vectors, empty batches and invalid extents") {
