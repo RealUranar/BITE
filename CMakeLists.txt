@@ -202,9 +202,11 @@ if(BITE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install
   # The Fortran example links with the C++ compiler, so it needs a Fortran compiler of the same toolchain.
   # Only GNU and Intel are paired that way here: a gfortran next to clang++ or clang-cl brings another C++ runtime
   # (system gfortran 11 with conda clang++ 22 linked the old libstdc++ and failed on AKL007).
+  set(_bite_fortran "")
   if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|IntelLLVM)$")
     include(CheckLanguage)
     check_language(Fortran)
+    set(_bite_fortran "${CMAKE_Fortran_COMPILER}")
   endif()
   add_test(NAME install.consumer
     COMMAND ${CMAKE_COMMAND}
@@ -212,7 +214,7 @@ if(BITE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install
       -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
       -DINSTALL_DIR=${CMAKE_BINARY_DIR}/install-test
       -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
-      -DFORTRAN_COMPILER=${CMAKE_Fortran_COMPILER}
+      -DFORTRAN_COMPILER=${_bite_fortran}
       -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
       -DGENERATOR=${CMAKE_GENERATOR}
       -DBUILD_TYPE=${CMAKE_BUILD_TYPE}

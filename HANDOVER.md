@@ -15,8 +15,14 @@ for `fourier_overlap` (grid quadrature of `ao_values`), the build-time lapacke p
 stale docs (OpenBLAS/Accelerate now used by `linalg.cpp`, `BITE_ERR_IO`, Fortran example, Hessian trace, no
 intervals in the new benchmark section). With it, Windows `verify3` 80/81/80, 0 warning lines, excerpts clean;
 the new Fourier reference agrees to 3.8e-14 (Cartesian and spherical). Checked and dropped: the claim that Accelerate's `BLASSetThreading` is
-process-wide (Apple's `thread_api.h` on AKL_MAC says per thread). Not done: macOS, Linux and ARM64 runs of the
-updated branch; a direct reference for the mixed-density StoredJK K test; the possible MinGW gfortran pick-up by
+process-wide (Apple's `thread_api.h` on AKL_MAC says per thread). Then (Lukas: "Yes, run both") Linux and Mac: the Linux
+clang tree failed `install.consumer` because the PR's Fortran example picked the system gfortran 11 next to conda
+clang++ 22 (old libstdc++ linked); the Fortran example is now built only when the C++ compiler is GCC or Intel.
+Results at 54dcc2c (+ the cached-compiler fix of the next commit for `install.consumer`): AKL007 head node
+clang 22 + MKL 80/80 and GCC 11.5 80/80 (Fortran example runs in the GCC tree), run directory
+`2026-12-01_pr32-54dcc2c`; Mac Accelerate 80/80 and libomp 80/80, 0 warning lines; Windows 80/81/80. The Mac's old
+`src/` held `test_pnucp_fused.cpp` (deleted in 0265d29) and broke the first Mac build: it is now
+`~/agent-work/bite/src-5be1657-stale` on the Mac (Florian's machine; delete on Lukas's word). Not done: ARM64; a direct reference for the mixed-density StoredJK K test; the possible MinGW gfortran pick-up by
 `install.consumer` on Windows. The PR stays a draft; merging is Lukas's decision.
 
 *Before that, 2026-11-30 late evening: every open item is a GitHub issue* (Lukas: "Please write issues for
