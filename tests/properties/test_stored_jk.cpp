@@ -190,6 +190,8 @@ TEST_CASE("StoredJK: difference densities") {
     const JKResult bx = run(s, dD, true, true, off);
     CHECK(max_diff(b.J, bx.J) <= bound(orb, tau, dD));
     CHECK(max_diff(b.K, bx.K) <= bound(orb, tau, dD));
+    CHECK(max_diff(run(s, dD, true, false, o).J, bx.J) <= bound(orb, tau, dD));
+    CHECK(max_diff(run(s, dD, false, true, o).K, bx.K) <= bound(orb, tau, dD));
     if (tau == 1e-11) CHECK(max_diff(b.J, bx.J) > 0.0);  // something really was skipped
   }
   const Vec Z(n2, 0.0);

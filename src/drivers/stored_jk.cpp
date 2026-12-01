@@ -284,10 +284,12 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     });
   // screening lookups: per bra row Mp[k] = max(Dmax[i][k], Dmax[j][k]) and per pair Dpair[q] = Dmax[k.i][k.j]
   std::vector<double> Dpair;
-  if (scr) {
+  if (scr && wantJ) {
     Dpair.resize(m.pairs.size());
     for (size_t q = 0; q < m.pairs.size(); ++q) Dpair[q] = Dmax[m.pairs[q].i * ns + m.pairs[q].j];
   }
+  const double density_bound = scr ? std::min(1.0, *std::max_element(Dmax.begin(), Dmax.end())) : 1.0;
+  const bool shorten_prefix = scr && (density_bound < 1.0 || tau > m.tau_b);
 
   // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
   // shortcut: a chunk is at least one bra row (coarse balance if a few rows dominate), split rows if needed
@@ -323,17 +325,27 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   bool aborted = false;
   auto chunk_body = [&](size_t c) {
     double* buf = fold.acquire();
-    std::vector<double> Mp(scr ? ns : 0);
+    std::vector<double> Mp(scr && wantK ? ns : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
       double wb = 0.0;
+      size_t end = static_cast<size_t>(m.nq[p]);
       if (scr) {
-        wb = Dmax[I * ns + Jn];
-        for (size_t k = 0; k < ns; ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
+        if (wantJ) wb = Dmax[I * ns + Jn];
+        for (size_t k = 0; k < Mp.size(); ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
       }
-      for (size_t q = 0; q < m.nq[p]; ++q) {
+      if (shorten_prefix && end != 0) {
+        // The ket factors are decreasing. Even with the largest possible density weight for
+        // any quartet, the tail beyond this prefix fails the exact screening test below.
+        auto possible = [&](double qk) { return !(m.q[p] * qk * density_bound < tau); };
+        if (!possible(m.q[end - 1])) {
+          const auto it = std::partition_point(m.q.begin(), m.q.begin() + static_cast<std::ptrdiff_t>(end), possible);
+          end = static_cast<size_t>(it - m.q.begin());
+        }
+      }
+      for (size_t q = 0; q < end; ++q) {
         const PairIJ ket = m.pairs[q];
         if (scr) {
           double w = 0.0;
@@ -529,7 +541,8 @@ std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const 
     return fail(reason, "file truncated (payload)");
   if (stored != h) return fail(reason, "checksum mismatch (corrupted file)");
   for (uint64_t p = 0; p < np; ++p)
-    if (m->pairs[p].i >= ns || m->pairs[p].j > m->pairs[p].i || m->nq[p] > p + 1 || !std::isfinite(m->q[p]))
+    if (m->pairs[p].i >= ns || m->pairs[p].j > m->pairs[p].i || m->nq[p] > p + 1 || !std::isfinite(m->q[p]) ||
+        m->q[p] < 0.0 || (p > 0 && m->q[p] > m->q[p - 1]))
       return fail(reason, "inconsistent payload");
   const Shells O(m->basis);
   m->finish(O);
