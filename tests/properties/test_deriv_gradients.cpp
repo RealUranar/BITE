@@ -179,7 +179,7 @@ TEST_CASE("gradient helpers vs explicit contraction of the derivative tensors (w
       for (int x = 0; x < 3; ++x) ref[3 * static_cast<std::size_t>(k) + static_cast<std::size_t>(x)] += qd[3 * static_cast<std::size_t>(k) + static_cast<std::size_t>(x)];
     check_close("nuclear_gradient", nuclear_gradient(b, q, D, qa), ref);
     // RI-J three-centre term
-    for (double omega : {0.0, -0.3}) {
+    for (double omega : {0.0, 0.3, -0.3}) {
       const Vec c = random_vector(m, 3);
       const Vec T = coulomb_3c_deriv_orb(b, aux, threads(0, omega)), U = coulomb_3c_deriv_aux(b, aux, threads(0, omega));
       const std::vector<int> ao = bf_atoms(b), ax = bf_atoms(aux);

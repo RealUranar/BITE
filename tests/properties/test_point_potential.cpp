@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include "common/portable_random.hpp"
 #include <vector>
@@ -104,6 +105,23 @@ TEST_CASE("point_potential at high angular momentum (l = 7, 10)") {
     check_against_reference(b, pts, 0.0);
     check_against_reference(b, pts, 0.4);
     check_against_reference(b, pts, -0.4, true);
+  }
+}
+
+TEST_CASE("point_potential: attenuated s pair at its centre for extreme omega") {
+  const Basis basis({{0, {}, {1.0}, {1.0}}}, Angular::Cartesian, Normalization::Raw);
+  const Vec points{0.0, 0.0, 0.0};
+  const double coulomb = point_potential(basis, points, with(0.0))[0];
+  for (double omega : {1e-10, 0.4, 1e10, 1e155}) {
+    const double denom = std::hypot(omega, std::sqrt(2.0));
+    const double theta = omega / denom;
+    const double w = (std::sqrt(2.0) / denom) * (std::sqrt(2.0) / denom);
+    const double erf = point_potential(basis, points, with(omega))[0];
+    const double erfc = point_potential(basis, points, with(-omega))[0];
+    const double erf_ref = coulomb * theta, erfc_ref = coulomb * w / (1.0 + theta);
+    CAPTURE(omega);
+    CHECK(std::abs(erf - erf_ref) <= 1e-14 * erf_ref);
+    CHECK(std::abs(erfc - erfc_ref) <= 1e-14 * erfc_ref + 8.0 * std::numeric_limits<double>::denorm_min());
   }
 }
 
