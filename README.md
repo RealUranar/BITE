@@ -25,15 +25,16 @@ results for every thread count**.
 | area | functions (C++; most also in the C ABI) |
 |---|---|
 | one-electron | `overlap`, `kinetic`, `nuclear` (any list of point charges), `multipole` (order 0–4, any origin) |
-| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`; packed and shell-pair-list forms of the three-index tensors |
+| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`, direct AO-to-MO `mo_eri` (C++); packed and shell-pair-list forms of the three-index tensors |
 | range separation | `erf(ωr)/r` and `erfc(ωr)/r` for every Coulomb class (`ExecOptions::omega`) |
 | density-contracted (tensor never stored) | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter` (Coulomb or overlap metric, exact charge conservation), `coulomb_matrix_ri` (RI-J), `b_tensor_packed` / `b_tensor_pairs` (B = X (ab\|P)), integral-direct `build_jk`, stored-integral `StoredJK` |
 | first derivatives | all classes above as tensors (`*_deriv`) and as density-contracted gradients (`overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c/3c/4c_gradient`) |
-| more (C++ only) | semi-local ECPs and their gradient (`ecp`, `ecp_gradient`), basis functions and their derivatives on grid points (`ao_values`, `ao_shell_radii`), point potentials for COSX (`point_potential`, `contract_point_potential`), the X2C-1e integral `pnucp` |
+| grid and other integrals | semi-local ECPs and their gradient (`ecp`, `ecp_gradient`), basis functions and their derivatives on grid points (`ao_values`, `ao_shell_radii`), shell-pair bounds on grid blocks (`AOShellPairBounds`, C++), point potentials for COSX (`point_potential`, `contract_point_potential`), the X2C-1e integral `pnucp` |
+| Fourier overlap (C++) | `fourier_overlap` at a batch of wave vectors, with density contraction and its adjoint for structure factors |
 | your own loops | `Engine` / `DerivEngine`: one shell block at a time, one engine per thread |
 
-Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yukawa kernels, complex
-(periodic or Fourier) integrals.
+Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yukawa kernels, or periodic
+integrals.
 
 ## Platforms
 
@@ -44,12 +45,12 @@ Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yuka
 | Windows 11 x64 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
 | Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 77/77 |
 | Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 77/77 |
-| macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 78/78 |
-| macOS, Apple M2 | the same with Homebrew `libomp` | full suite, 78/78 |
+| Linux x86-64 (Ubuntu WSL) | GCC 13.3, libgomp, OpenBLAS, shared library | full suite including the Fortran install example and Python ctypes |
+| macOS 27, Apple M2 (arm64) | Apple clang 21, OpenMP off (preset `macos-clang-release`) | historical run with built-in linear algebra, 78/78 |
+| macOS, Apple M2 | Apple clang 21, Homebrew `libomp` | historical run with built-in linear algebra, 78/78 |
 
-Not run anywhere so far: `BITE_BLAS=OPENBLAS`, Homebrew GCC on macOS, the shared library on Linux or macOS,
-Windows on ARM. With `ACCELERATE` or `OPENBLAS` the library is linked, but the density fitter's linear algebra
-uses MKL or BITE's built-in routines only, so on macOS it runs the built-in ones.
+The Accelerate linear-algebra path, Homebrew GCC, macOS shared builds and Windows on ARM still need
+verification.
 
 ## Building
 
@@ -111,6 +112,10 @@ cmake --preset linux-clang-release -DBITE_OPENMP=IOMP -DBITE_BLAS=MKL -DBITE_ENV
 That configuration was tested with conda-forge's clang 22; `cmake -P cmake/Bootstrap.cmake` also creates
 `.mambaenv/env` on Linux (then `BITE_ENV_PREFIX` is not needed), but that path has not been tried there.
 GCC 11 vectorises only at `-O3`, which BITE adds itself for GCC release builds.
+
+For OpenBLAS, install an LP64 OpenBLAS development package and LAPACKE headers. Install the separate
+LAPACKE library if your OpenBLAS distribution ships it separately. Configure with
+`cmake --preset linux-gcc-release -DBITE_BLAS=OPENBLAS`. OpenBLAS uses the process's thread settings.
 
 ### macOS (Apple clang, Accelerate)
 

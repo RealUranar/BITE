@@ -524,8 +524,8 @@ machine facts and disk use: notes vault, `Setup/AKL-Mac-Access-and-BITE-Build.md
   - M2: the tests draw from `tests/common/portable_random.hpp` (`bite::testing::uniform_int_distribution`,
     `uniform_real_distribution`, `normal_distribution`), which reproduce libstdc++'s algorithms for
     `std::mt19937_64`: Linux keeps its cases bit for bit, macOS gets the same cases, Windows reals can move in
-    the last digit. `unit.test_random_order` pins the draws on every platform. Not covered: `std::shuffle`
-    (two uses that only need some permutation) and one use with the 32-bit `std::mt19937`.
+    the last digit. `unit.test_random_order` pins the draws on every platform. The two Boys batch tests
+    use the portable Fisher-Yates shuffle and the 64-bit engine for their permutations and real draws.
   - M3: three of the four tests pass with the shared cases (`properties.test_pnucp`, `ref.test_deriv_blocks`,
     `ref.test_one_electron_fast`), so those failures came from the other draws.
   - M7 (the fourth, `ref.test_deriv_fast_misc`, multipole order 2, la = 1, lb = 4, 2.03e-10 of S against 1e-10):
