@@ -642,6 +642,11 @@ maximum tensor magnitude. In a separate comparison between fitters, every multi-
 differed in the last bits from the one-thread root. The choice of inverse-root thread count affects all
 three packed paths.
 
+In the triangular product alone, MKL column tiles of 64, 128, 256 and 512 took
+1.11–1.29, 1.12–1.14, 0.99–1.06 and 0.98–1.03 times plain `dtrmm` across the eight
+row-count and auxiliary-size cases described below. Each used 11 rotating samples.
+There was no consistent winner between plain `dtrmm` and the larger tiles on this host.
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Four-centre gradient Hermite R share
