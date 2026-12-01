@@ -265,16 +265,9 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   const double tau = screen_threshold(opt);
   const bool scr = tau > 0.0;
 
-  // symmetrised densities (+ antisymmetric parts for nonsymmetric_k) and shell-block maxima, as build_jk
-  const bool nsk = wantK && opt.nonsymmetric_k && any_nonsymmetric(D, ndens, n);
-  const size_t ndk = nsk ? 2 * ndens : ndens;
-  std::vector<double> Ds(ndk * n2);
-  for (size_t d = 0; d < ndens; ++d)
-    for (size_t a = 0; a < n; ++a)
-      for (size_t b = 0; b < n; ++b) {
-        Ds[d * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] + D[d * n2 + b * n + a]);
-        if (nsk) Ds[(ndens + d) * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] - D[d * n2 + b * n + a]);
-      }
+  const JKDensityParts densities(D, ndens, n, wantK && opt.nonsymmetric_k);
+  const size_t ndk = densities.count;
+  const auto& Ds = densities.values;
   const size_t ns = O.size();
   std::vector<double> Dmax(scr ? ns * ns : 0, 0.0);
   if (scr)
@@ -438,7 +431,9 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
             Afull[d * n2 + (O.v[m.pairs[p].i].offset + a) * n + O.v[m.pairs[p].j].offset + b] = acc[d * S + m.cum[p] + a * dj + b];
       }
   }
-  for (size_t d = 0; d < ndens; ++d)
+  for (size_t d = 0; d < ndens; ++d) {
+    const size_t plane = densities.antisymmetric_plane(d);
+    const double* anti = plane == JKDensityParts::symmetric_only ? nullptr : acc.data() + lenJ + plane * n2;
     for (size_t a = 0; a < n; ++a)
       for (size_t b = 0; b < n; ++b) {
         if (wantJ) {
@@ -448,12 +443,10 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
         if (wantK) {
           const double* A = acc.data() + lenJ + d * n2;
           K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
-          if (nsk) {
-            const double* B = A + ndens * n2;
-            K[d * n2 + a * n + b] += 0.125 * (B[a * n + b] - B[b * n + a]);
-          }
+          if (anti) K[d * n2 + a * n + b] += 0.125 * (anti[a * n + b] - anti[b * n + a]);
         }
       }
+  }
 }
 
 void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {

@@ -116,8 +116,8 @@ struct ExecOptions {
   /// results do not depend on it (bit-identical). Default 4 GiB.
   std::size_t buffer_bytes = std::size_t{4} << 30;
   /// build_jk: false (default) builds K from (D + D^T)/2. true: K[mu][nu] = sum (mu la|nu si) D[la][si] for D
-  /// exactly as passed (K is non-symmetric if D is; the K contraction work doubles, the integrals are still
-  /// computed once). J never depends on it.
+  /// exactly as passed. Each nonsymmetric density adds one antisymmetric K contraction. The integrals are
+  /// computed once, and J uses only the symmetric parts.
   bool nonsymmetric_k = false;
 };
 
@@ -146,6 +146,23 @@ void coulomb_2c(const Basis& bra, const Basis& ket, double* out, const ExecOptio
 void coulomb_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
 void overlap_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt = {});
 void coulomb_4c(const Basis& orb, double* out, const ExecOptions& opt = {});
+
+/// One AO-to-MO coefficient matrix, row-major [AO][MO].
+struct MOCoefficients {
+  std::size_t nmo;
+  std::span<const double> values;
+};
+
+/// Four-centre integrals in an MO basis, out[p][q][r][s], last index fastest. The four coefficient
+/// matrices may have different numbers of columns. Each must contain exactly orb.nbf() * nmo
+/// values, and out must have the exact product of the four nmo dimensions and not overlap them.
+/// Pass the desired columns of each coefficient matrix to compute a slice of the tensor.
+/// Transforms shell blocks on the fly, with no dense AO tensor. Schwarz screening is applied in
+/// the AO basis as in coulomb_4c. In rigorous mode the resulting error in an MO element is bounded
+/// by threshold times the product of the four corresponding coefficient-column 1-norms, up to rounding.
+/// The result is bit-identical across thread counts for a fixed choice of coefficient matrices.
+void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
+            std::span<double> out, const ExecOptions& opt = {});
 
 // ---- three-centre tensors for larger systems ------------------------------------------------------
 /// Packed (mu nu|P) / <mu nu P> over mu >= nu only: out[packed_pair_index(mu, nu)][P],

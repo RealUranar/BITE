@@ -181,13 +181,47 @@ class OrderedFold {
   std::vector<double*> free_;
 };
 
-/// true if any of the nd matrices (n x n, one after another) differs from its transpose
-inline bool any_nonsymmetric(const double* D, size_t nd, size_t n) {
-  for (size_t d = 0; d < nd; ++d)
-    for (size_t a = 0; a < n; ++a)
-      for (size_t b = 0; b < a; ++b)
-        if (D[(d * n + a) * n + b] != D[(d * n + b) * n + a]) return true;
+inline bool nonsymmetric(const double* D, size_t n) {
+  for (size_t a = 0; a < n; ++a)
+    for (size_t b = 0; b < a; ++b)
+      if (D[a * n + b] != D[b * n + a]) return true;
   return false;
 }
+
+// The first ndens planes hold the symmetric parts. Additional planes hold only the nonzero
+// antisymmetric parts, in density order. J uses the first ndens planes and K uses all of them.
+struct JKDensityParts {
+  static constexpr size_t symmetric_only = SIZE_MAX;
+  size_t count;
+  std::vector<double> values;
+  std::vector<size_t> antisymmetric_planes;
+
+  JKDensityParts(const double* D, size_t ndens, size_t n, bool need_antisymmetric) : count(ndens) {
+    const size_t n2 = n * n;
+    if (need_antisymmetric)
+      for (size_t d = 0; d < ndens; ++d)
+        if (nonsymmetric(D + d * n2, n)) {
+          if (antisymmetric_planes.empty()) antisymmetric_planes.assign(ndens, symmetric_only);
+          antisymmetric_planes[d] = count++;
+        }
+    values.resize(count * n2);
+    for (size_t d = 0; d < ndens; ++d) {
+      const size_t plane = antisymmetric_plane(d);
+      double* const symmetric = values.data() + d * n2;
+      double* const antisymmetric = plane == symmetric_only ? nullptr : values.data() + plane * n2;
+      const double* const original = D + d * n2;
+      for (size_t a = 0; a < n; ++a)
+        for (size_t b = 0; b < n; ++b) {
+          const double ab = original[a * n + b], ba = original[b * n + a];
+          symmetric[a * n + b] = 0.5 * (ab + ba);
+          if (antisymmetric) antisymmetric[a * n + b] = 0.5 * (ab - ba);
+        }
+    }
+  }
+
+  size_t antisymmetric_plane(size_t d) const noexcept {
+    return antisymmetric_planes.empty() ? symmetric_only : antisymmetric_planes[d];
+  }
+};
 
 }  // namespace bite::drv::ctr
