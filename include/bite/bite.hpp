@@ -9,6 +9,7 @@
 #include "bite/derivatives.hpp"
 #include "bite/density_fitting.hpp"
 #include "bite/fock.hpp"
+#include "bite/fourier.hpp"
 #include "bite/ecp.hpp"
 #include "bite/grid.hpp"
 #include "bite/point_potential.hpp"
