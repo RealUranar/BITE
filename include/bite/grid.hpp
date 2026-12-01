@@ -23,6 +23,7 @@
 // batch of 4 points (AVX2): 32 * ao_ncomp(deriv) * nbf bytes, 138 KB at deriv 2 with 432 functions).
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -54,5 +55,30 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
 /// of a and r, so pass the order you evaluate. A shell that is below threshold everywhere gets radius 0.
 /// Throws std::invalid_argument for deriv outside 0..2.
 std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int deriv = 0);
+
+/// Precomputed Gaussian envelopes for screening shell pairs in a grid block.
+/// The object owns its data and can be shared between threads.
+class AOShellPairBounds {
+ public:
+  explicit AOShellPairBounds(const Basis& basis);
+
+  /// Number of packed lower-triangular shell pairs.
+  std::size_t size() const noexcept { return pairs_.size(); }
+
+  /// Bound max |chi_mu(r) chi_nu(r)| over the block and all functions of each shell pair.
+  /// Points are finite x, y, z triples in bohr. Bounds are written in (0,0), (1,0), (1,1), ... order.
+  /// The enclosing box is also bounded, up to floating-point rounding. An empty block writes zeros.
+  /// An infinite bound means the pair must be kept. No allocation is needed during evaluation.
+  /// Throws std::invalid_argument for a partial point, nonfinite point, or wrong output size.
+  void evaluate(std::span<const double> points, std::span<double> bounds) const;
+
+ private:
+  struct Pair {
+    std::array<double, 3> center;
+    double root_exponent;
+    double log_weight;
+  };
+  std::vector<Pair> pairs_;
+};
 
 }  // namespace bite

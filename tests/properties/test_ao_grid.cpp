@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include "common/portable_random.hpp"
 #include <stdexcept>
@@ -33,6 +34,67 @@ Basis smooth_basis(Angular ang) {
 }
 
 }  // namespace
+
+TEST_CASE("AOShellPairBounds: bounds every AO pair over the block") {
+  const std::vector<double> points = {-1.0, -0.5, 0.1, 0.2, 0.7, -0.9, 1.0, 0.5, -0.2, -0.1, 0.3, 0.5};
+  for (Angular ang : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis = smooth_basis(ang);
+    const AOShellPairBounds screen(basis);
+    REQUIRE(screen.size() == 10);
+    std::vector<double> bounds(screen.size()), point_bounds(screen.size());
+    screen.evaluate(points, bounds);
+    std::vector<double> ao(points.size() / 3 * basis.nbf());
+    ao_values(basis, points.size() / 3, points.data(), 0, ao.data());
+    for (std::size_t g = 0; g < points.size() / 3; ++g) {
+      screen.evaluate(std::span<const double>(points).subspan(3 * g, 3), point_bounds);
+      std::size_t q = 0;
+      for (std::size_t i = 0; i < basis.nshell(); ++i)
+        for (std::size_t j = 0; j <= i; ++j, ++q) {
+          const ShellView a = basis.shell(i), b = basis.shell(j);
+          const double* row = ao.data() + g * basis.nbf();
+          CHECK(point_bounds[q] <= bounds[q]);
+          for (int u = 0; u < a.nfunc; ++u)
+            for (int v = 0; v < b.nfunc; ++v)
+              CHECK(std::abs(row[a.offset + static_cast<std::size_t>(u)] *
+                             row[b.offset + static_cast<std::size_t>(v)]) <= point_bounds[q] * (1.0 + 1e-13));
+        }
+    }
+
+    screen.evaluate({}, bounds);
+    CHECK(std::all_of(bounds.begin(), bounds.end(), [](double x) { return x == 0.0; }));
+    CHECK_THROWS_AS(screen.evaluate(std::span<const double>(points).first(2), bounds), std::invalid_argument);
+    CHECK_THROWS_AS(screen.evaluate(points, {}), std::invalid_argument);
+    const double nonfinite[] = {std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0};
+    CHECK_THROWS_AS(screen.evaluate(nonfinite, bounds), std::invalid_argument);
+  }
+}
+
+TEST_CASE("AOShellPairBounds: separated s shells and a box face") {
+  const AOShellPairBounds screen(Basis({{0, {-2.0, 0.0, 0.0}, {1.0}, {2.0}},
+                                       {0, {2.0, 0.0, 0.0}, {1.0}, {3.0}}},
+                                      Angular::Cartesian, Normalization::Raw));
+  const double points[] = {-1.0, 1.0, 0.0, 1.0, 2.0, 0.0};
+  double bounds[3];
+  screen.evaluate(points, bounds);
+  CHECK(bounds[0] == doctest::Approx(4.0 * std::exp(-4.0)));
+  CHECK(bounds[1] == doctest::Approx(6.0 * std::exp(-10.0)));
+  CHECK(bounds[2] == doctest::Approx(9.0 * std::exp(-4.0)));
+}
+
+TEST_CASE("AOShellPairBounds: distant and zero shells can be screened") {
+  const AOShellPairBounds screen(Basis({{0, {-100.0, 0.0, 0.0}, {1.0}, {1.0}},
+                                       {0, {100.0, 0.0, 0.0}, {1.0}, {1.0}},
+                                       {0, {}, {1.0}, {0.0}}},
+                                      Angular::Cartesian, Normalization::Raw));
+  const double pts[] = {-100.0, 0.0, 0.0, 100.0, 0.0, 0.0};
+  double bounds[6];
+  screen.evaluate(pts, bounds);
+  CHECK(bounds[0] == doctest::Approx(1.0));
+  CHECK(bounds[1] > 0.0);
+  CHECK(bounds[1] < 1e-14);
+  CHECK(bounds[2] == doctest::Approx(1.0));
+  for (int q = 3; q < 6; ++q) CHECK(bounds[q] == 0.0);
+}
 
 TEST_CASE("ao_values: grid quadrature reproduces overlap and kinetic") {
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
