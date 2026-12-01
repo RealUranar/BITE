@@ -68,9 +68,6 @@ struct DerivShells {
   }
 };
 
-using KernelFn = void (*)(const ShellView&, const ShellView&, const EcpPotential&, const double*, double*,
-                          ecpk::Scratch&);
-
 // ---- screening ------------------------------------------------------------------------------------------------
 // Rigorous bound of |<a|U_C|b>| over all functions of two shells (envelopes |f(r)| <= M exp(-alpha |r - P|^2),
 // drivers/screening.hpp). On the sphere of radius r about C, |r u - (P - C)| >= |r - d|, d = |P - C|, so
@@ -135,18 +132,19 @@ double cart2sph_rowsum(int l, Angular ang) {
 // d/dX (X = centre of a if side == 0, of b if side == 1) of the cartesian block of one centre:
 // out[x][ka][ca][kb][cb] (cartesian components of the ORIGINAL shells).
 void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCenter& c, double* out, ecpk::Scratch& s,
-                 std::vector<double>& bp, std::vector<double>& bm, KernelFn kern) {
+                 std::vector<double>& bp, std::vector<double>& bm) {
   const ShellView& d = side == 0 ? a : b;
   DerivShells ds(d);
   const ShellView& ap = side == 0 ? ds.plus : a;
   const ShellView& bpv = side == 0 ? b : ds.plus;
   bp.assign(cdim(ap) * cdim(bpv), 0.0);
-  kern(ap, bpv, c.potential, c.position.data(), bp.data(), s);
   if (d.l > 0) {
     const ShellView& am = side == 0 ? ds.minus : a;
     const ShellView& bmv = side == 0 ? b : ds.minus;
     bm.assign(cdim(am) * cdim(bmv), 0.0);
-    kern(am, bmv, c.potential, c.position.data(), bm.data(), s);
+    ecpk::cart_block_shifted(ap, bpv, ds.minus, side, c.potential, c.position.data(), bp.data(), bm.data(), s);
+  } else {
+    ecpk::cart_block(ap, bpv, c.potential, c.position.data(), bp.data(), s);
   }
   const int na = ncart(a.l), nb = ncart(b.l), l = d.l;
   const std::size_t blk = cdim(a) * cdim(b);
@@ -204,7 +202,6 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
   std::fill(out, out + n * n, 0.0);
   if (centers.empty()) return;
   const bool sph = basis.angular() == Angular::Spherical;
-  const KernelFn kern = ecpk::cart_block;
   const double tau = screen_tau(opt);
   std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
   for (std::size_t i = 0; i < env.size(); ++i) env[i] = drv::shell_envelope(basis.shell(i), basis.angular());
@@ -225,7 +222,7 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
             continue;
           }
         }
-        kern(a, b, c.potential, c.position.data(), cart.data(), s);
+        ecpk::cart_block(a, b, c.potential, c.position.data(), cart.data(), s);
       }
       const double* blk = cart.data();
       if (sph) {
@@ -273,7 +270,6 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
   std::fill(out, out + g, 0.0);
   if (centers.empty() || ns == 0) return;
   const bool sph = basis.angular() == Angular::Spherical;
-  const KernelFn kern = ecpk::cart_block;
   const double tau = screen_tau(opt);
   std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
   std::vector<DerivEnv> denv(env.size());
@@ -326,7 +322,7 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
         double gs[2][3];
         for (int side = 0; side < 2; ++side) {
           dc.assign(3 * blk, 0.0);
-          deriv_block(a, b, side, c, dc.data(), s, bp, bm, kern);
+          deriv_block(a, b, side, c, dc.data(), s, bp, bm);
           for (int x = 0; x < 3; ++x) {
             const double* v = dc.data() + static_cast<std::size_t>(x) * blk;
             if (sph) {

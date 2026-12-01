@@ -50,4 +50,9 @@ struct Scratch {
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s);
 
+/// Also accumulate the block obtained by replacing a (side = 0) or b (side = 1) with lower.
+/// The two views of that shell share primitive exponents and centres, and their degrees differ by two.
+void cart_block_shifted(const ShellView& a, const ShellView& b, const ShellView& lower, int side, const EcpPotential& pot,
+                        const double* C, double* out, double* out_lower, Scratch& s);
+
 }  // namespace bite::ecpk

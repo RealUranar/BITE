@@ -588,6 +588,12 @@ For two off-centre Cartesian shells and the def2-SVP iodine ECP, the vectorized 
 1.06, 1.02, 0.92 and 0.70 times the old median for angular momenta 0, 1, 2 and 4, respectively
 (nine alternating samples per case). The resulting shell blocks were bit-identical.
 
+The fused ECP gradient integrates the two shifted shells for each differentiated centre on a
+shared radial interval and checks convergence for each degree. On def2-SVP/def2 ECP, fused over
+separate-quadrature median ratios were 0.91 / 0.89 for RbH and 0.92 / 0.96 for CH3I at 1 / 4 threads
+(nine alternating samples). The maximum difference relative to the largest gradient component
+was 8.5e-15 across those cases.
+
 ### StoredJK density screening
 
 For benzene/def2-SVP K-only builds at one thread, the density-bounded ket prefix took 1.01, 0.98 and

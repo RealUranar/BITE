@@ -421,6 +421,37 @@ TEST_CASE("ecp: hermiticity, rotation and translation invariance, threads") {
   }
 }
 
+TEST_CASE("ecp: fused derivative shell blocks agree with separate quadratures") {
+  const Basis basis({shell(3, {0.0, 0.0, 0.0}, {0.2, 12.0}, {0.75, -0.5, 0.1, 0.25}, 2),
+                     shell(2, {0.7, -0.15, 0.25}, {0.35, 18.0}, {0.8, 0.2})}, Angular::Cartesian);
+  const auto entries = [](const ShellView& a, const ShellView& b) {
+    return static_cast<std::size_t>(ncart(a.l) * a.ncontr) * static_cast<std::size_t>(ncart(b.l) * b.ncontr);
+  };
+  ecpk::Scratch fused, separate;
+  for (Vec3 position : {Vec3{0.0, 0.0, 0.0}, Vec3{0.7, -0.15, 0.25}, Vec3{1.25, 0.45, -0.35}}) {
+    const EcpCenter c = mixed_center(position, -1, 4);
+    for (int side : {0, 1}) {
+      auto a = basis.shell(0), b = basis.shell(1);
+      auto& raised = side == 0 ? a : b;
+      auto lowered = raised;
+      ++raised.l;
+      --lowered.l;
+      DVec coeff(raised.coefs, raised.coefs + raised.nprim * raised.ncontr);
+      for (std::size_t p = 0; p < coeff.size(); ++p) coeff[p] *= 2.0 * raised.exps[p % raised.nprim];
+      raised.coefs = coeff.data();
+      const auto& al = side == 0 ? lowered : a;
+      const auto& bl = side == 1 ? lowered : b;
+      DVec high(entries(a, b)), low(entries(al, bl)), ref_high(high.size()), ref_low(low.size());
+      ecpk::cart_block(a, b, c.potential, c.position.data(), ref_high.data(), separate);
+      ecpk::cart_block(al, bl, c.potential, c.position.data(), ref_low.data(), separate);
+      ecpk::cart_block_shifted(a, b, lowered, side, c.potential, c.position.data(), high.data(), low.data(), fused);
+      CAPTURE(side);
+      CHECK(maxdiff(high, ref_high) <= 1e-14 + 2e-12 * maxabs(ref_high));
+      CHECK(maxdiff(low, ref_low) <= 1e-14 + 2e-12 * maxabs(ref_low));
+    }
+  }
+}
+
 TEST_CASE("ecp: gradient against finite differences, translational invariance, threads") {
   std::mt19937_64 rng(99);
   bite::testing::uniform_real_distribution<double> ud(-1.0, 1.0);
