@@ -713,6 +713,22 @@ The largest absolute difference in the half-transformed tensor was 3.2e-13. This
 individual batches at six threads. The 23-thread cluster result in the end-to-end DUSK HF run still
 needs a retest with the same three transform paths.
 
+### Four-centre gradient output on Windows
+
+The four-centre kernel can now contract the derivative against the quartet weights while reading its
+final block. This removes the driver's intermediate derivative block copies, up to nine doubles per
+AO quartet element, and keeps the existing primitive screening and matrix products.
+In a Windows clang-cl 22.1.3 comparison of the two output paths in one binary, each case used a core
+density, default screening and nine alternating samples. Times below are medians of paired ratios.
+All eight pairs of gradients were bit-identical.
+
+| Basis | Operator | New / previous, 1 thread | New / previous, 4 threads |
+|---|---|---:|---:|
+| Water/cc-pVTZ | Coulomb | 0.978 | 0.911 |
+| Water/cc-pVTZ | erfc, omega = −0.5 | 0.983 | 0.922 |
+| Benzene/def2-SVP | Coulomb | 0.995 | 0.955 |
+| Benzene/def2-SVP | erfc, omega = −0.5 | 0.982 | 1.010 |
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Effective core potentials against libecpint
@@ -744,22 +760,6 @@ are ratios of medians over five warm runs, using GCC 13.3.0.
 | Water/cc-pVTZ | erfc, omega = −0.5 | 89% | 43% |
 | Benzene/def2-SVP | Coulomb | 91% | 19% |
 | Benzene/def2-SVP | erfc, omega = −0.5 | 93% | 41% |
-
-### Four-centre gradient output on Windows
-
-The four-centre kernel can now contract the derivative against the quartet weights while reading its
-final block. This removes the driver's intermediate derivative block copies, up to nine doubles per
-AO quartet element, and keeps the existing primitive screening and matrix products.
-In a Windows clang-cl 22.1.3 comparison of the two output paths in one binary, each case used a core
-density, default screening and nine alternating samples. Times below are medians of paired ratios.
-All eight pairs of gradients were bit-identical.
-
-| Basis | Operator | New / previous, 1 thread | New / previous, 4 threads |
-|---|---|---:|---:|
-| Water/cc-pVTZ | Coulomb | 0.978 | 0.911 |
-| Water/cc-pVTZ | erfc, omega = −0.5 | 0.983 | 0.922 |
-| Benzene/def2-SVP | Coulomb | 0.995 | 0.955 |
-| Benzene/def2-SVP | erfc, omega = −0.5 | 0.982 | 1.010 |
 
 ### Triangular B-tensor transform with OpenBLAS
 

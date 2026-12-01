@@ -294,11 +294,11 @@ Source: `src/math/boys_erfc.cpp` lines 84–100
 
 `psi` is $\psi_m(\sqrt u)$, `phi` is $\psi_m(1)$, `sp` is $(\sqrt u)^{2m+1}$. The candidate value and its fraction `fr` are stored per order. The quadrature (C) (`quadrature_vector`) evaluates the node values $e^{-T d (t+\sqrt u)}$ once and multiplies by $t^2$ for each higher order.
 
-Source: `src/math/boys_erfc.cpp` lines 177–190
+Source: `src/math/boys_erfc.cpp` lines 181–194
 ```cpp
       for (int i = 0; i < na; ++i) {  // (A), per lane: the smaller accepted fraction wins (ties: B)
         const int l = idx[i];
-        const double ul = ua[l];
+        const double ul = Fixed ? u0 : ua[l];
         double p = std::sqrt(ul);
         for (int m = 0; m <= mmax; ++m) {
           const double f1 = F[static_cast<std::size_t>(m) * ldf + static_cast<std::size_t>(i)];
@@ -555,7 +555,7 @@ $$W_k[h][r_Y] = (-1)^{|h|}\sum_{l}\sum_{h'}\tilde R_{kl}[h + h']\,E_Y[l][h'][r_Y
 
 with $\tilde R_{kl}$ the $R$ table of quartet $(k,l)$ scaled by $2\pi^{5/2}/(p_kq_l\sqrt{p_k+q_l})$. $R$ is evaluated at $\mathbf P_Y - \mathbf P_X$; then $R_{h+h'}(\mathbf P_Y - \mathbf P_X) = (-1)^{|h|+|h'|}R_{h+h'}(\mathbf P_X - \mathbf P_Y)$, so the ket sign reduces to $(-1)^{|h|}$ on the outer index for either orientation. The inner pair is contracted over $l$ inside $W_k$ before the outer $E$ product. That product therefore runs once per outer primitive pair, not once per quartet. Both $E$ matrices are already contracted and spherical.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 571–576
+Source: `src/integrals/coulomb_4c.cpp` lines 595–600
 ```cpp
   auto cost = [](const ShellPairData& X, const ShellPairData& Y) {
     const double nX = X.nprim, nY = Y.nprim, hX = X.nherm, hY = Y.nherm;
@@ -567,7 +567,7 @@ Source: `src/integrals/coulomb_4c.cpp` lines 571–576
 
 The orientation is the one with the smaller flop model: inner product $n_Xn_Yh_Xh_Y(n_{rY}+2)$ plus outer product $n_Xh_Xn_{rX}n_{rY}$.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 733–854
+Source: `src/integrals/coulomb_4c.cpp` lines 757–878
 ```cpp
         if (ys1) {
           for (int h = 0; h < nhX; ++h) {
@@ -1669,12 +1669,12 @@ $$ M^{+} = V\,\mathrm{diag}\big(1/\lambda_k \ \text{if}\ \lambda_k > \lambda_{\m
 
 **Code.** The constructor first copies $M$ to `L` and calls `la::cholesky`; on success it computes `la::cholesky_condition` and accepts the factor if the solver is `Cholesky` or the estimate is within `max_condition` (lines 124–147). Otherwise:
 
-Source: `src/drivers/density_fit.cpp` lines 174–191
+Source: `src/drivers/density_fit.cpp` lines 182–199
 ```cpp
     if (!done) {
       V = M;
       std::vector<double> w(n);
-      if (la::eigh(ni, V.data(), w.data(), nt) != 0)
+      if (la::eigh(ni, V.data(), w.data(), metric_threads) != 0)
         throw std::runtime_error("bite::DensityFitter: eigen-decomposition of the metric did not converge");
       info.method = FitInfo::Method::EigenPseudoInverse;
       info.lambda_min = w.front();
