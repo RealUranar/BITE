@@ -376,8 +376,8 @@ coefficient maximum is below the threshold; each skipped block changes an elemen
 - **What goes wrong.** A zero-initialised `bite_exec_options` (C `= {0}`, `memset`, a fresh ctypes `Structure`) means
   `screening = 0 = BITE_SCREEN_OFF`, `threshold = 0`, `buffer_bytes = 0`: no error, screening silently off (test:
   `coulomb_3c` bit-identical to the unscreened tensor), `build_jk` limited to one accumulation buffer at a time
-  (`drivers.hpp:114-117`). An uninitialised C struct can hold any threshold; any positive value is accepted
-  without a check (`src/capi/capi_common.hpp:128-136`, **From source**).
+  (`drivers.hpp:114-117`). In rigorous or estimated mode the C API rejects non-finite thresholds.
+  A finite positive cutoff is in the natural units of the integral.
 - **What the library does.**
 
 Source: `include/bite/bite.h` lines 26–31

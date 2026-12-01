@@ -22,6 +22,9 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- The C API rejects a NaN or infinite threshold in rigorous or estimated screening mode. Use
+  `BITE_SCREEN_OFF` to disable screening, or pass a finite cutoff. A zero-initialised options struct
+  selects `BITE_SCREEN_OFF`.
 - On large MKL Cholesky problems the Q-range `b_tensor_pairs` overload uses tiled multiplication.
   The result may differ from earlier builds in the last bits. Slices still match an explicit
   `[0, naux)` call bit for bit. Callers need no source changes.

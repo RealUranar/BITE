@@ -4,6 +4,7 @@
 // guard and the argument-checking helpers. Internal header, not installed.
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -155,7 +156,10 @@ inline bite::ExecOptions exec_of(const bite_exec_options* o) {
     case BITE_SCREEN_ESTIMATE: r.screening.mode = bite::Screening::Mode::Estimate; break;
     default: fail(BITE_ERR_INVALID_ARGUMENT, "invalid screening mode");
   }
-  if (o->screening != BITE_SCREEN_OFF) r.screening.threshold = o->threshold;
+  if (o->screening != BITE_SCREEN_OFF) {
+    if (!std::isfinite(o->threshold)) fail(BITE_ERR_INVALID_ARGUMENT, "screening threshold must be finite");
+    r.screening.threshold = o->threshold;
+  }
   if (o->buffer_bytes < 0) fail(BITE_ERR_INVALID_ARGUMENT, "buffer_bytes must be >= 0");
   r.buffer_bytes = static_cast<std::size_t>(o->buffer_bytes);
   return r;

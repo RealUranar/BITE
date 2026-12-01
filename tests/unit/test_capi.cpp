@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -664,7 +665,27 @@ TEST_CASE("capi: NULL options equal default options; options take effect") {
   CHECK(bite_coulomb_3c(co.h, cx.h, b.data(), sz(b), &off) == 0);
   ExecOptions eoff;
   eoff.screening = Screening::off();
-  CHECK(same(b, coulomb_3c(o, x, eoff)));
+  const Vec unscreened = coulomb_3c(o, x, eoff);
+  CHECK(same(b, unscreened));
+  const bite_exec_options zero{};
+  REQUIRE(bite_coulomb_3c(co.h, cx.h, b.data(), sz(b), &zero) == BITE_OK);
+  CHECK(same(b, unscreened));
+  for (int mode : {BITE_SCREEN_RIGOROUS, BITE_SCREEN_ESTIMATE}) {
+    bite_exec_options checked = def;
+    checked.screening = mode;
+    for (double value : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                         -std::numeric_limits<double>::infinity()}) {
+      checked.threshold = value;
+      CHECK(bite_coulomb_3c(co.h, cx.h, b.data(), sz(b), &checked) == BITE_ERR_INVALID_ARGUMENT);
+      CHECK(std::string(bite_last_error()).find("screening threshold") != std::string::npos);
+    }
+    checked.threshold = -1.0;
+    REQUIRE(bite_coulomb_3c(co.h, cx.h, b.data(), sz(b), &checked) == BITE_OK);
+    CHECK(same(b, unscreened));
+  }
+  off.threshold = std::numeric_limits<double>::quiet_NaN();
+  REQUIRE(bite_coulomb_3c(co.h, cx.h, b.data(), sz(b), &off) == BITE_OK);
+  CHECK(same(b, unscreened));
 }
 
 TEST_CASE("capi: too-small buffers and wrong-length inputs give a status and a message") {

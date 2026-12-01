@@ -129,7 +129,7 @@ typedef struct bite_exec_options {
   int nthreads;     /* <= 0: OpenMP default */
   double omega;     /* range separation of the Coulomb classes (0, > 0 erf, < 0 erfc) */
   int screening;    /* bite_screening_mode */
-  double threshold; /* absolute screening threshold (<= 0: off) */
+  double threshold; /* finite absolute threshold (<= 0: off), ignored in BITE_SCREEN_OFF */
   int64_t buffer_bytes; /* bite_build_jk: cap (bytes, >= 0) on the per-chunk accumulation buffers alive at a
                            time; at least one is always allowed; results do not depend on it */
 } bite_exec_options;
