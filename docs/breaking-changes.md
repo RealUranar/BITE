@@ -22,6 +22,9 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- On large MKL Cholesky problems the Q-range `b_tensor_pairs` overload uses tiled multiplication.
+  The result may differ from earlier builds in the last bits. Slices still match an explicit
+  `[0, naux)` call bit for bit. Callers need no source changes.
 - No existing function changed its interface or its results beyond rounding (wave of 2026-11-29: B tensor,
   `pnucp`, `point_potential`, `coulomb_4c_gradient`, `StoredJK::contract`, `ao_values`; largest difference
   from the previous code 1.1e-13 at max|B| 1.87 in the B tensor, 1e-14 or less elsewhere).
@@ -33,6 +36,17 @@ How to find the commit you built against: the commit hash of the BITE checkout y
   half transform yourself with one `dgemm` per batch (what DUSK does).
 
 Additions:
+- `AOShellPairBounds` supplies grid-block bounds for Cartesian or spherical shell pairs.
+- `mo_eri` computes four-centre integrals in an MO basis directly from four sets of AO coefficients.
+- `fourier_overlap`, `contract_fourier_overlap` and `contract_fourier_overlap_adjoint` expose the
+  Fourier overlap and its density contractions through `bite/fourier.hpp`.
+- `point_potential_hessian` and `contract_point_potential_hessian` return six field-gradient components
+  in the C++ and C APIs.
+- The C ABI also exposes AO grid values and radii, `pnucp`, point potentials, ECPs and their gradients,
+  four-centre gradients, fitting B tensors and StoredJK.
+- `DensityFitter(aux, opts, metric_threads)` and `bite_fitter_create_with_metric_threads` control metric
+  threads separately from integral threads. The existing constructor and C creation function remain available.
+- CMake accepts `BITE_BLAS=OPENBLAS` and `BITE_BLAS=ACCELERATE` for density fitting.
 - `ao_shell_radii(basis, threshold, deriv = 0)`: with `deriv` 1 or 2 the radius bounds the value and every
   derivative up to that order below the threshold (rigorous, conservative). The default is the old result,
   bit for bit. On your side (DUSK XC): pass the derivative order you evaluate (1 for GGA, 2 for meta-GGA or a

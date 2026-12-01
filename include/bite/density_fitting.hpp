@@ -127,17 +127,22 @@ struct FitResult {
 
 /// Factorised metric of an auxiliary basis, reusable for any number of densities and orbital bases.
 /// Construction computes M (coulomb_2c or overlap of the auxiliary basis with fit options' exec) and
-/// factorises it once (LAPACK/MKL with exec.nthreads when available, else the built-in routines).
+/// factorises it once using LAPACK or the built-in routines.
 /// Thread-safe for concurrent const use.
 ///
 /// Reproducibility: gamma is bit-identical for every thread count and the solves are done per vector
-/// (independent of how many densities are fitted together); the factorisation itself comes from MKL,
-/// whose results may differ in the last bits between thread counts, so c agrees to ~1e-16 * condition.
+/// (independent of how many densities are fitted together). MKL factorisation and triangular inversion
+/// may differ in the last bits between thread counts. Setting metric_threads to 1 fixes these operations
+/// to one thread while leaving the integrals and tensor transforms free to use exec.nthreads.
 /// Robustness: Cholesky failure or a condition estimate above max_condition switches (Solver::Auto) to
 /// the eigen-decomposition pseudo-inverse; info() reports method, condition, dropped eigenvectors, reason.
 class DensityFitter {
  public:
   explicit DensityFitter(const Basis& aux, const FitOptions& opt = {});
+  /// Thread count for metric factorisation, inverse-root construction, and fit diagnostics.
+  /// Zero follows opt.exec.nthreads. Negative values are invalid. BLAS backends without per-call
+  /// thread control use their configured thread count.
+  DensityFitter(const Basis& aux, const FitOptions& opt, int metric_threads);
   ~DensityFitter();
   DensityFitter(DensityFitter&&) noexcept;
   DensityFitter& operator=(DensityFitter&&) noexcept;

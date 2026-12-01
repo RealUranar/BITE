@@ -386,11 +386,12 @@ Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
   kernel call that does not depend on scheduling, so **results are bit-identical for every thread count**. For
   the density-contracted drivers (`contract_3c_*`, `build_jk`, derivative gradients) the chunk boundaries and
   the order in which partial sums are folded do not depend on the thread count, so these are bit-identical
-  too. The one exception is the factorisation of the fitting metric in `DensityFitter`: `gamma` is bit-identical,
-  but with MKL the Cholesky / solve results may differ in the last bits between thread counts
-  (`c` agrees to about `1e-16 x condition`); the solve is done vector by vector, so it does not depend on how
-  many densities are fitted together. Identical results between *different builds* (compiler, `BITE_ARCH`,
-  OpenMP on/off) are not claimed.
+  too. MKL metric factorisation and triangular inversion may vary in the last bits when the MKL thread
+  count changes. Use `DensityFitter(aux, opts, 1)` or
+  `bite_fitter_create_with_metric_threads(&fitter, aux, &opts, 1)` to run the metric operations on one
+  MKL thread while the integrals and B-tensor transforms use `opts.exec.nthreads`. This trades some
+  factorisation and inverse-root setup time for repeatability across integral thread counts. Solves
+  run one vector at a time, so batching densities gives the same coefficients.
 * **Your OpenMP.** The drivers open their own `omp parallel num_threads(nt)` region. Called from inside
   one of your parallel regions they follow the ordinary OpenMP nesting rules (by default a nested region is
   executed by a single thread), so call them from serial code or pass `nthreads = 1` when you parallelise

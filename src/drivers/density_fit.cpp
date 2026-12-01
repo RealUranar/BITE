@@ -107,6 +107,7 @@ struct DensityFitter::Impl {
   Basis aux;
   FitOptions opt;
   FitInfo info;
+  int metric_threads;
   size_t n = 0;
   std::vector<double> M;     // metric
   std::vector<double> L;     // Cholesky factor (method Cholesky)
@@ -126,7 +127,7 @@ struct DensityFitter::Impl {
       if (info.method == FitInfo::Method::Cholesky) {
         // Y = L^-1 (LAPACK dtrtri with MKL, else forward substitution), X = Y^T
         std::vector<double> Y = L;
-        if (la::invert_lower(static_cast<int>(n), Y.data(), opt.exec.nthreads) != 0)
+        if (la::invert_lower(static_cast<int>(n), Y.data(), metric_threads) != 0)
           throw std::runtime_error("bite::DensityFitter: singular Cholesky factor");
         for (size_t P = 0; P < n; ++P)
           for (size_t Q = P; Q < n; ++Q) X[P * n + Q] = Y[Q * n + P];
@@ -141,10 +142,11 @@ struct DensityFitter::Impl {
     return X;
   }
 
-  Impl(const Basis& a, const FitOptions& o) : aux(a), opt(o), n(a.nbf()) {
+  Impl(const Basis& a, const FitOptions& o, int threads)
+      : aux(a), opt(o), metric_threads(threads == 0 ? o.exec.nthreads : threads), n(a.nbf()) {
+    if (threads < 0) throw std::invalid_argument("bite::DensityFitter: metric_threads must be nonnegative");
     if (!(opt.max_condition > 1.0)) throw std::invalid_argument("bite::DensityFitter: max_condition must be > 1");
     const int ni = to_int(n, "auxiliary basis");
-    const int nt = opt.exec.nthreads;
     M.resize(n * n);
     nP = function_integrals(aux);
     if (n == 0) return;
@@ -155,10 +157,10 @@ struct DensityFitter::Impl {
     bool done = false;
     if (opt.solver != FitOptions::Solver::Eigen) {
       L = M;
-      const int fail = la::cholesky(ni, L.data(), nt);
+      const int fail = la::cholesky(ni, L.data(), metric_threads);
       if (fail == 0) {
         info.method = FitInfo::Method::Cholesky;
-        info.condition = la::cholesky_condition(ni, L.data(), la::norm1(ni, M.data()), nt);
+        info.condition = la::cholesky_condition(ni, L.data(), la::norm1(ni, M.data()), metric_threads);
         if (opt.solver == FitOptions::Solver::Cholesky || info.condition <= opt.max_condition) {
           done = true;
         } else {
@@ -180,7 +182,7 @@ struct DensityFitter::Impl {
     if (!done) {
       V = M;
       std::vector<double> w(n);
-      if (la::eigh(ni, V.data(), w.data(), nt) != 0)
+      if (la::eigh(ni, V.data(), w.data(), metric_threads) != 0)
         throw std::runtime_error("bite::DensityFitter: eigen-decomposition of the metric did not converge");
       info.method = FitInfo::Method::EigenPseudoInverse;
       info.lambda_min = w.front();
@@ -252,7 +254,7 @@ struct DensityFitter::Impl {
       r = FitResult{};
       const double* cv = c + v * n;
       const double* gv = gamma + v * n;
-      if (n) la::gemv(false, ni, ni, 1.0, M.data(), ni, cv, 0.0, Mc.data(), opt.exec.nthreads);
+      if (n) la::gemv(false, ni, ni, 1.0, M.data(), ni, cv, 0.0, Mc.data(), metric_threads);
       double gmax = 0.0, rmax = 0.0;
       for (size_t P = 0; P < n; ++P) {
         r.projection += cv[P] * gv[P];
@@ -268,7 +270,9 @@ struct DensityFitter::Impl {
   }
 };
 
-DensityFitter::DensityFitter(const Basis& aux, const FitOptions& opt) : impl_(std::make_unique<Impl>(aux, opt)) {}
+DensityFitter::DensityFitter(const Basis& aux, const FitOptions& opt) : DensityFitter(aux, opt, 0) {}
+DensityFitter::DensityFitter(const Basis& aux, const FitOptions& opt, int metric_threads)
+    : impl_(std::make_unique<Impl>(aux, opt, metric_threads)) {}
 DensityFitter::~DensityFitter() = default;
 DensityFitter::DensityFitter(DensityFitter&&) noexcept = default;
 DensityFitter& DensityFitter::operator=(DensityFitter&&) noexcept = default;

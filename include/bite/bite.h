@@ -485,6 +485,10 @@ BITE_API int bite_contract_3c_coefficients(const bite_basis* orb, const bite_bas
 BITE_API int bite_function_integrals(const bite_basis* basis, double* out, int64_t nout);
 
 BITE_API int bite_fitter_create(bite_fitter** out, const bite_basis* aux, const bite_fit_options* opts);
+/* Set metric factorisation, inverse-root and diagnostics threads independently where the backend permits.
+ * Zero follows opts->exec.nthreads. One fixes the MKL metric operations to one thread. */
+BITE_API int bite_fitter_create_with_metric_threads(bite_fitter** out, const bite_basis* aux,
+                                                   const bite_fit_options* opts, int metric_threads);
 BITE_API int bite_fitter_destroy(bite_fitter* fitter);
 BITE_API int bite_fitter_naux(const bite_fitter* fitter, int64_t* naux);
 BITE_API int bite_fitter_info(const bite_fitter* fitter, bite_fit_info* info);

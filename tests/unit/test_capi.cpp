@@ -791,8 +791,9 @@ TEST_CASE("capi: fit info carries the note; a single error channel") {
   bite_fitter* f = nullptr;
   bite_fit_options fo;
   REQUIRE(bite_fit_options_init(&fo) == BITE_OK);
+  fo.exec.nthreads = 4;
   fo.solver = BITE_FIT_SOLVER_EIGEN;
-  REQUIRE(bite_fitter_create(&f, cx.h, &fo) == BITE_OK);
+  REQUIRE(bite_fitter_create_with_metric_threads(&f, cx.h, &fo, 1) == BITE_OK);
   bite_fit_info info;
   std::memset(&info, 0x7f, sizeof info);
   REQUIRE(bite_fitter_info(f, &info) == BITE_OK);
@@ -801,11 +802,21 @@ TEST_CASE("capi: fit info carries the note; a single error channel") {
   const Basis aux = make_basis(water(), jkset, Angular::Spherical);
   FitOptions cfo;
   cfo.solver = FitOptions::Solver::Eigen;
+  cfo.exec.nthreads = 1;
   const DensityFitter cf(aux, cfo);
   const std::size_t len = std::strlen(info.note);
   CHECK(len < sizeof info.note);  // NUL-terminated
   CHECK(std::string(info.note) == cf.info().note.substr(0, sizeof info.note - 1));
+  const auto n = static_cast<int64_t>(aux.nbf());
+  const Vec gamma(aux.nbf(), 0.125);
+  Vec actual(gamma.size()), expected(gamma.size());
+  REQUIRE(bite_fitter_solve(f, 1, gamma.data(), n, nullptr, 0, actual.data(), n, nullptr, 0) == BITE_OK);
+  cf.solve(1, gamma.data(), expected.data());
+  CHECK(actual == expected);
   bite_fitter_destroy(f);
+  CHECK(bite_fitter_create_with_metric_threads(&f, cx.h, &fo, -1) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(f == nullptr);
+  CHECK(std::string(bite_last_error()).find("metric_threads") != std::string::npos);
 
   // every failing call reports through bite_last_error()
   CHECK(bite_fitter_create(&f, nullptr, nullptr) == BITE_ERR_INVALID_ARGUMENT);

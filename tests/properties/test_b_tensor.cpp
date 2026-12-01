@@ -199,6 +199,22 @@ TEST_CASE("b_tensor: identical bits at 1 and 4 threads") {
   check(p1, p4);
 }
 
+TEST_CASE("fixed metric threading reproduces the inverse root, B tensor and fit coefficients") {
+  const Sys s;
+  const Vec D = core_density(s.orb, s.at);
+  for (const auto solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
+    const DensityFitter f1(s.aux, fit_opts(1, solver));
+    const DensityFitter f4(s.aux, fit_opts(4, solver), 1);
+    CHECK(f4.options().exec.nthreads == 4);
+    const auto x1 = f1.inverse_root(), x4 = f4.inverse_root();
+    REQUIRE(x1.size() == x4.size());
+    CHECK(std::memcmp(x1.data(), x4.data(), x1.size_bytes()) == 0);
+    CHECK(same_bits(f1.b_tensor_packed(s.orb), f4.b_tensor_packed(s.orb)));
+    CHECK(same_bits(f1.fit(s.orb, D), f4.fit(s.orb, D)));
+  }
+  CHECK_THROWS_AS(DensityFitter(s.aux, {}, -1), std::invalid_argument);
+}
+
 TEST_CASE("b_tensor: packed transform agrees with the 64-row dtrmm version (v1)") {
   const Sys s;
   for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {

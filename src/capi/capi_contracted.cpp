@@ -117,11 +117,16 @@ int bite_function_integrals(const bite_basis* basis, double* out, int64_t nout) 
 }
 
 int bite_fitter_create(bite_fitter** out, const bite_basis* aux, const bite_fit_options* opts) {
+  return bite_fitter_create_with_metric_threads(out, aux, opts, 0);
+}
+
+int bite_fitter_create_with_metric_threads(bite_fitter** out, const bite_basis* aux, const bite_fit_options* opts,
+                                           int metric_threads) {
   if (out) *out = nullptr;
   return guard([&] {
     require(out != nullptr, "output handle pointer is NULL");
     const bite::Basis& x = B(aux, "aux");
-    *out = new bite_fitter{bite::DensityFitter(x, fit_of(opts))};
+    *out = new bite_fitter{bite::DensityFitter(x, fit_of(opts), metric_threads)};
   });
 }
 

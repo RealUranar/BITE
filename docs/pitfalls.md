@@ -472,9 +472,9 @@ silently to an eigen-decomposition pseudo-inverse (`density_fitting.hpp:93-101`)
 atoms displaced by 1e-7 bohr: `method = EigenPseudoInverse`, condition inf, 113 eigenvectors dropped, note "metric not
 positive definite: Cholesky failed at column 116 of 226". Normal water/jkfit: Cholesky, condition 5.5e7.
 **Quick check:** read `info()` / `bite_fitter_info` once per auxiliary basis and log `method`, `condition`, `ndropped`.
-With MKL the factorisation is not bit-identical across thread counts; $c$ agrees to ~1e-16 × condition
-(`density_fitting.hpp:133-137`, **From source**). RI-J (`coulomb_matrix`) uses Coulomb three-index integrals whatever
-the fit metric (`density_fitting.hpp:167-169`).
+MKL factorisation may vary in the last bits across MKL thread counts. Pass `1` as the metric thread
+count to `DensityFitter` to hold the factorisation and inverse-root operations fixed. RI-J
+(`coulomb_matrix`) uses Coulomb three-index integrals for either fit metric.
 
 ## 8. Numerical limits
 
@@ -498,13 +498,9 @@ shells l ≤ 9 (an exception, not silent).
 ## 9. Reproducibility, threads, memory
 
 ### R1. Reproducibility
-**Confirmed by run** (thread counts) and **From source** (builds). Driver results are bit-identical for every thread
-count (test: `coulomb_3c` and `build_jk` with 1 and 7 threads). One exception: with MKL, everything behind the
-`DensityFitter` factorisation (fit coefficients, `inverse_root`, `b_tensor_packed`, `b_tensor_pairs`)
-agrees between thread counts to rounding only (`properties.test_b_tensor` allows 1e-9
-relative); compare `B B^T` or J/K, not `B` element by element. Identical results between different builds (compiler,
-`BITE_ARCH`, SIMD width, OpenMP on/off, BLAS back-end) are not claimed (`docs/guide.md:370-378`). Regression tests
-across machines or builds need a tolerance, not bit equality.
+Driver results are bit-identical across integral thread counts when the metric factorisation is held fixed.
+For MKL, `properties.test_b_tensor` checks this by fixing the metric thread count at one. Use a numerical
+tolerance when comparing different metric thread counts, builds, or BLAS backends.
 
 ### R2. Threads and engines
 **From source.**
