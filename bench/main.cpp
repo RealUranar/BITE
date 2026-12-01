@@ -59,7 +59,53 @@
 #include <io.h>
 #include <windows.h>
 #include <intrin.h>
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <sched.h>
+#include <time.h>
+#include <unistd.h>
+#include <fstream>
 #endif
+
+#ifdef __linux__
+inline cpu_set_t g_start_mask;  // affinity of the main thread before --pin, restored by release_pin()
+inline bool g_have_start_mask = false;
+#endif
+
+/// Pins the calling thread to one CPU (single-thread suites); raises the priority on Windows.
+bool pin_thread(int cpu) {
+#ifdef _WIN32
+  const bool ok = SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(1) << cpu) != 0;
+  SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+  return ok;
+#elif defined(__linux__)
+  g_have_start_mask = sched_getaffinity(0, sizeof g_start_mask, &g_start_mask) == 0;
+  cpu_set_t s;
+  CPU_ZERO(&s);
+  CPU_SET(cpu, &s);
+  return sched_setaffinity(0, sizeof s, &s) == 0;
+#else
+  (void)cpu;
+  return false;
+#endif
+}
+
+/// Undoes pin_thread before a multi-threaded part.
+void release_pin() {
+#ifdef _WIN32
+  DWORD_PTR pmask = 0, smask = 0;
+  if (GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask)) SetThreadAffinityMask(GetCurrentThread(), pmask);
+  SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+#elif defined(__linux__)
+  if (!g_have_start_mask) return;
+  sched_setaffinity(0, sizeof g_start_mask, &g_start_mask);
+#if BITE_HAVE_OPENMP
+  // OpenMP workers created while the main thread was pinned inherited its one-CPU mask
+#pragma omp parallel
+  sched_setaffinity(0, sizeof g_start_mask, &g_start_mask);
+#endif
+#endif
+}
 
 #ifndef BITE_BENCH_ARCH
 #define BITE_BENCH_ARCH "unknown"
@@ -1227,9 +1273,9 @@ void suite_deriv_blocks(Ctx& c, std::vector<DerivPairing>& pairing) {
           for (const Tup& t : tuples) {
             pairs.push_back(kernel::make_deriv_pair(V(t.s[0]), V(t.s[1]), kSph, kernel::kPairNeedAll, pair_ws));
             energies.emplace_back(kSph);
-            energies.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
+            (void)energies.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
             engines.emplace_back(kSph);
-            engines.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
+            (void)engines.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
           }
           LcCtx lc_energy(env);
           lc_energy.make_opt(int3c2e_optimizer);
@@ -1667,11 +1713,7 @@ void suite_deriv_drivers(Ctx& c, std::vector<DerivPairing>& pairing) {
 void suite_deriv(Ctx& c) {
   std::vector<DerivPairing> pairing;
   suite_deriv_blocks(c, pairing);
-#ifdef _WIN32
-  DWORD_PTR pmask = 0, smask = 0;
-  if (GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask)) SetThreadAffinityMask(GetCurrentThread(), pmask);
-  SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
-#endif
+  release_pin();
   std::printf("[deriv] driver part: thread pinning released, 8 threads\n");
   suite_deriv_drivers(c, pairing);
   deriv_cases_jkgrad(c);
@@ -1715,6 +1757,9 @@ std::string cpu_brand() {
   while (!s.empty() && s.front() == ' ') s.erase(s.begin());
   return s;
 #else
+  std::ifstream f("/proc/cpuinfo");
+  for (std::string line; std::getline(f, line);)
+    if (line.rfind("model name", 0) == 0) return line.substr(line.find(':') + 2);
   return "unknown";
 #endif
 }
@@ -1798,6 +1843,24 @@ struct StderrMute {
       _close(saved);
     }
   }
+#elif defined(__linux__)
+  int saved = -1;
+  StderrMute() {
+    std::fflush(stderr);
+    saved = dup(2);
+    const int nul = open("/dev/null", O_WRONLY);
+    if (nul >= 0) {
+      dup2(nul, 2);
+      close(nul);
+    }
+  }
+  ~StderrMute() {
+    if (saved >= 0) {
+      std::fflush(stderr);
+      dup2(saved, 2);
+      close(saved);
+    }
+  }
 #endif
 };
 
@@ -1831,13 +1894,10 @@ int main(int argc, char** argv) {
     }
   }
   bool pin_ok = false;
-#ifdef _WIN32
   if (pin >= 0) {
-    pin_ok = SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(1) << pin) != 0;
-    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    pin_ok = pin_thread(pin);
     if (!pin_ok) std::fprintf(stderr, "warning: could not pin to CPU %d\n", pin);
   }
-#endif
   auto want_explicit = [&](const char* s) {
     return ("," + suites + ",").find(std::string(",") + s + ",") != std::string::npos;
   };
@@ -1856,20 +1916,12 @@ int main(int argc, char** argv) {
     if (want_explicit("scf")) suite_scf(c);  // releases the pin for its threaded part
     if (want_explicit("deriv")) suite_deriv(c);  // releases the pin for its driver part
     if (want_explicit("mt")) {  // multi-threaded: never pinned, normal priority
-#ifdef _WIN32
-      DWORD_PTR pmask = 0, smask = 0;
-      if (GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask)) SetThreadAffinityMask(GetCurrentThread(), pmask);
-      SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
-#endif
+      release_pin();
       std::printf("[mt   ] multi-threaded suite: thread pinning released (pin applies to single-thread suites only)\n");
       suite_mt(c);
     }
     if (want_explicit("contracted")) {  // multi-threaded: never pinned, normal priority
-#ifdef _WIN32
-      DWORD_PTR pmask = 0, smask = 0;
-      if (GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask)) SetThreadAffinityMask(GetCurrentThread(), pmask);
-      SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
-#endif
+      release_pin();
       std::printf("[ctr  ] contracted suite: thread pinning released\n");
       suite_contracted(c);
     }

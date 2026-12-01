@@ -583,11 +583,7 @@ void suite_scf_jk_scaling(Ctx& c) {
 void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 1: ao_values, single thread (pinned if --pin), new vs scalar reference in this binary\n");
   suite_scf_ao(c);
-#ifdef _WIN32
-  DWORD_PTR pmask = 0, smask = 0;
-  if (GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask)) SetThreadAffinityMask(GetCurrentThread(), pmask);
-  SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
-#endif
+  release_pin();
   std::printf("[scf  ] part 2: threaded drivers, thread pinning released\n");
   suite_scf_threaded(c);
   suite_scf_jk_scaling(c);
