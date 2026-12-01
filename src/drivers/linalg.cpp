@@ -16,12 +16,29 @@
 #include <mkl_cblas.h>
 #include <mkl_lapacke.h>
 #include <mkl_service.h>
+#elif BITE_HAVE_OPENBLAS
+#include <cblas.h>
+#include <lapacke.h>
+static_assert(sizeof(blasint) == sizeof(int) && sizeof(lapack_int) == sizeof(int),
+              "BITE needs LP64 OpenBLAS and LAPACKE");
+#elif BITE_HAVE_ACCELERATE
+#include <Accelerate/Accelerate.h>
+#include <Availability.h>
 #endif
 
 namespace bite::la {
 namespace {
 
 using std::size_t;
+
+#if BITE_HAVE_ACCELERATE
+#if defined(ACCELERATE_NEW_LAPACK) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 130300
+using AccelerateInt = __LAPACK_int;
+#else
+using AccelerateInt = __CLPK_integer;
+#endif
+static_assert(sizeof(AccelerateInt) == sizeof(int), "BITE needs LP64 Accelerate");
+#endif
 
 void require_size(int n) {
   if (n < 0) throw std::invalid_argument("bite::la: negative matrix dimension");
@@ -45,16 +62,44 @@ inline double dot(const double* x, const double* y, int n) {
 
 #if BITE_HAVE_MKL
 /// MKL threads for the current thread during one call (thread-local setting, restored afterwards).
-struct MklThreads {
+struct BlasThreads {
   int old = -1;
-  explicit MklThreads(int nt) {
+  explicit BlasThreads(int nt) {
     if (nt > 0) old = mkl_set_num_threads_local(nt);
   }
-  ~MklThreads() {
+  ~BlasThreads() {
     if (old >= 0) mkl_set_num_threads_local(old);
   }
-  MklThreads(const MklThreads&) = delete;
-  MklThreads& operator=(const MklThreads&) = delete;
+  BlasThreads(const BlasThreads&) = delete;
+  BlasThreads& operator=(const BlasThreads&) = delete;
+};
+#elif BITE_HAVE_ACCELERATE && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+class BlasThreads {
+ public:
+  explicit BlasThreads(int nt) noexcept {
+    if (nt == 1) {
+      if (__builtin_available(macOS 15.0, *)) {
+        old_ = BLASGetThreading();
+        changed_ = old_ != BLAS_THREADING_SINGLE_THREADED && BLASSetThreading(BLAS_THREADING_SINGLE_THREADED) == 0;
+      }
+    }
+  }
+  ~BlasThreads() {
+    if (__builtin_available(macOS 15.0, *)) {
+      if (changed_) BLASSetThreading(old_);
+    }
+  }
+  BlasThreads(const BlasThreads&) = delete;
+  BlasThreads& operator=(const BlasThreads&) = delete;
+
+ private:
+  BLAS_THREADING old_{};
+  bool changed_ = false;
+};
+#elif BITE_HAVE_ACCELERATE || BITE_HAVE_OPENBLAS
+// Use the caller's BLAS configuration where no per-thread setting is available.
+struct BlasThreads {
+  explicit BlasThreads(int) noexcept {}
 };
 #endif
 
@@ -396,7 +441,7 @@ double norm1(int n, const double* A) {
   return m;
 }
 
-#if BITE_HAVE_MKL
+#if BITE_HAVE_MKL || BITE_HAVE_OPENBLAS || BITE_HAVE_ACCELERATE
 
 int cholesky(int n, double* A, int nthreads) {
   require_size(n);
@@ -404,8 +449,14 @@ int cholesky(int n, double* A, int nthreads) {
   // a NaN / Inf input must not reach LAPACK as "positive definite"
   for (int i = 0; i < n; ++i)
     if (!std::isfinite(A[at(i, i, n)])) return i + 1;
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
+#if BITE_HAVE_ACCELERATE
+  char upper = 'U';
+  AccelerateInt dim = n, info = 0;
+  dpotrf_(&upper, &dim, A, &dim, &info);
+#else
   const lapack_int info = LAPACKE_dpotrf(LAPACK_ROW_MAJOR, 'L', n, A, n);
+#endif
   if (info < 0) throw std::invalid_argument("bite::la::cholesky: invalid argument to dpotrf");
   if (info > 0) return static_cast<int>(info);
   for (int i = 0; i < n; ++i) {
@@ -419,9 +470,16 @@ void cholesky_solve(int n, int nrhs, const double* L, double* B, int nthreads) {
   require_size(n);
   require_size(nrhs);
   if (n == 0 || nrhs == 0) return;
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
   // row-major lower L == column-major upper U = L^T; B = column-major n x nrhs
+#if BITE_HAVE_ACCELERATE
+  char upper = 'U';
+  AccelerateInt dim = n, rhs = nrhs, info = 0;
+  // The legacy Accelerate interface takes a mutable pointer for the read-only factor.
+  dpotrs_(&upper, &dim, &rhs, const_cast<double*>(L), &dim, B, &dim, &info);
+#else
   const lapack_int info = LAPACKE_dpotrs(LAPACK_COL_MAJOR, 'U', n, nrhs, L, n, B, n);
+#endif
   if (info != 0) throw std::invalid_argument("bite::la::cholesky_solve: dpotrs failed");
 }
 
@@ -431,7 +489,11 @@ void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const dou
   require_size(n);
   require_size(k);
   if (m == 0 || n == 0) return;
-  MklThreads g(nthreads);
+  if (k == 0 || alpha == 0.0) {
+    fallback::gemm(transA, transB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+    return;
+  }
+  BlasThreads g(nthreads);
   cblas_dgemm(CblasRowMajor, transA ? CblasTrans : CblasNoTrans, transB ? CblasTrans : CblasNoTrans, m, n, k, alpha, A,
               lda, B, ldb, beta, C, ldc);
 }
@@ -439,15 +501,22 @@ void gemm(bool transA, bool transB, int m, int n, int k, double alpha, const dou
 int invert_lower(int n, double* A, int nthreads) {
   require_size(n);
   if (n == 0) return 0;
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
+#if BITE_HAVE_ACCELERATE
+  char upper = 'U', nonunit = 'N';
+  AccelerateInt dim = n, info = 0;
+  dtrtri_(&upper, &nonunit, &dim, A, &dim, &info);
+  return static_cast<int>(info);
+#else
   return static_cast<int>(LAPACKE_dtrtri(LAPACK_ROW_MAJOR, 'L', 'N', n, A, n));
+#endif
 }
 
 void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads) {
   require_size(m);
   require_size(n);
   if (m == 0 || n == 0) return;
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
   cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, m, n, 1.0, U, n, B, n);
 }
 
@@ -459,7 +528,7 @@ void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int tile, 
     trmm_right_upper(m, n, U, B, nthreads);
     return;
   }
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
   // column tiles right to left: B[:,J] <- B[:,J] U[J,J] (dtrmm) + B[:,0:j0] U[0:j0,J] (one dgemm). The tiles to the
   // left are still the input when tile J is written, so the product is in place without a buffer.
   const int nt = (n + tile - 1) / tile;
@@ -480,15 +549,35 @@ void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, cons
     fallback::gemv(trans, m, n, alpha, A, lda, x, beta, y);  // empty product: only the beta scaling
     return;
   }
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
   cblas_dgemv(CblasRowMajor, trans ? CblasTrans : CblasNoTrans, m, n, alpha, A, lda, x, 1, beta, y, 1);
 }
 
 int eigh(int n, double* A, double* w, int nthreads) {
   require_size(n);
   if (n == 0) return 0;
-  MklThreads g(nthreads);
+  BlasThreads g(nthreads);
+#if BITE_HAVE_ACCELERATE
+  char vectors = 'V', upper = 'U';
+  AccelerateInt dim = n, info = 0, lwork = -1, liwork = -1, iquery = 0;
+  double query = 0.0;
+  dsyevd_(&vectors, &upper, &dim, A, &dim, w, &query, &lwork, &iquery, &liwork, &info);
+  if (info != 0) throw std::invalid_argument("bite::la::eigh: dsyevd workspace query failed");
+  if (!(query >= 1.0 && query <= std::numeric_limits<AccelerateInt>::max()) || iquery < 1)
+    throw std::length_error("bite::la::eigh: dsyevd workspace exceeds LAPACK limits");
+  lwork = static_cast<AccelerateInt>(query);
+  liwork = iquery;
+  std::vector<double> work(static_cast<size_t>(lwork));
+  std::vector<AccelerateInt> iwork(static_cast<size_t>(liwork));
+  dsyevd_(&vectors, &upper, &dim, A, &dim, w, work.data(), &lwork, iwork.data(), &liwork, &info);
+  if (info == 0) {
+    // LAPACK returns column-major eigenvectors. Expose them as columns in a row-major matrix.
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < i; ++j) std::swap(A[at(i, j, n)], A[at(j, i, n)]);
+  }
+#else
   const lapack_int info = LAPACKE_dsyevd(LAPACK_ROW_MAJOR, 'V', 'L', n, A, n, w);
+#endif
   if (info < 0) throw std::invalid_argument("bite::la::eigh: invalid argument to dsyevd");
   return static_cast<int>(info);
 }
@@ -498,7 +587,7 @@ double cholesky_condition(int n, const double* L, double anorm1, int nthreads) {
   return anorm1 * inverse_norm1_estimate(n, [&](double* x) { cholesky_solve(n, 1, L, x, nthreads); });
 }
 
-#else  // no MKL: the fallback is the implementation
+#else  // Built-in implementation
 
 int cholesky(int n, double* A, int) { return fallback::cholesky(n, A); }
 void cholesky_solve(int n, int nrhs, const double* L, double* B, int) { fallback::cholesky_solve(n, nrhs, L, B); }

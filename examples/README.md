@@ -11,7 +11,7 @@ Each folder is a small stand-alone CMake project that uses an **installed** BITE
 | [`gradient`](gradient/main.cpp) | C++ | nuclear-attraction and overlap gradients checked against finite differences |
 | [`c_api`](c_api/main.c) | C | the C ABI: basis from a file, overlap and kinetic matrices, status codes and `bite_last_error()` |
 | [`c_df`](c_df/main.c) | C | density fitting, RI-J and `bite_build_jk` through the C ABI |
-| [`fortran_overlap`](fortran_overlap/main.f90) | Fortran | `iso_c_binding` interface to the C ABI (not compiled by the tests: no Fortran compiler on the test machines) |
+| [`fortran_overlap`](fortran_overlap/) | Fortran | `iso_c_binding` access to the C ABI. Runs in `install.consumer` when CMake finds a Fortran compiler. |
 | [`python_ctypes`](python_ctypes/README.md) | Python | `ctypes` against the shared library, no numpy |
 
 ## Building one
@@ -40,7 +40,8 @@ build\ex\cpp_overlap\cpp_overlap.exe data\basis\def2-svp.gbs
 ```
 
 The build copies `libiomp5md.dll` next to the executable. For the other examples replace `cpp_overlap` by the
-folder name; `cpp_overlap` and `c_api` take the path of `def2-svp.gbs`, the others the folder `data/basis`
+folder name. `cpp_overlap`, `c_api` and `fortran_overlap` take the path of `def2-svp.gbs`. The C/C++ density
+fitting and gradient examples take the folder `data/basis`
 (both default to paths relative to the BITE source directory).
 
 ## What they print
@@ -51,7 +52,8 @@ Printed on Windows (clang-cl, Intel OpenMP, MKL). The build line depends on your
 compilers or `BITE_ARCH` settings can change the last printed digits, above all of small differences such as
 `max |analytic - finite difference|`.
 
-`cpp_overlap` (and `c_api`, the same numbers through the C ABI):
+`cpp_overlap`, `c_api` and `fortran_overlap` print the same traces. The C++ and C examples also print the
+library configuration.
 
     bite 0.1.0 (openmp=IOMP blas=MKL arch=x86-64-v3)
     nbf = 24

@@ -1,7 +1,7 @@
 // Thin dense linear-algebra layer for the density-contracted drivers (internal header).
 //
 // Every routine exists twice:
-//   bite::la::xxx            MKL (cblas / LAPACKE) when the library is built with BITE_BLAS=MKL,
+//   bite::la::xxx            CBLAS and LAPACK when built with MKL, Accelerate or OpenBLAS,
 //                              otherwise the plain C++ implementation below;
 //   bite::la::fallback::xxx  always the plain C++ implementation (correct, cache-blocked where it
 //                              matters, single-threaded). Tests call it directly, also in MKL builds.
@@ -11,7 +11,8 @@
 //
 // Threads: the MKL routines take an explicit `nthreads` (<= 0: MKL's own default) applied with
 // mkl_set_num_threads_local for the duration of the call only (restored afterwards; global MKL / OpenMP
-// state is never changed). Callers inside their own parallel regions pass 1. The fallback ignores it.
+// state is never changed). Callers inside their own parallel regions pass 1. Accelerate uses its temporary
+// single-threaded setting on macOS 15 and later. OpenBLAS uses the caller's existing thread settings.
 //
 // Sizes are int (LP64 BLAS); the wrappers throw std::invalid_argument for negative sizes.
 #pragma once

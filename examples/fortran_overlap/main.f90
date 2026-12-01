@@ -1,16 +1,10 @@
 ! bite from Fortran 2003 through the C ABI (iso_c_binding): water / def2-SVP, traces of S and T.
 !
-! NOT COMPILED HERE: no Fortran compiler was available when this file was written. It follows the
-! declarations of include/bite/bite.h; treat it as a template and report problems.
-!
 ! Layout reminder: bite matrices are ROW-MAJOR. A Fortran array S(n,n) filled by bite_overlap holds
 ! S(j,i) = S_ij (the transpose); for symmetric matrices (overlap, kinetic, Coulomb metrics) this is
 ! the same matrix. For a tensor T[i][j][k] declare T(nk,nj,ni) (reversed extents) and read T(k,j,i).
 !
-! Build (gfortran, bite built static with the same C++ runtime available at link time; adapt the
-! libraries to your installation - the CMake package bite exports the exact set in
-! bite::bite INTERFACE_LINK_LIBRARIES):
-!   gfortran main.f90 -L<prefix>/lib -lbite <openmp runtime> <mkl libs> -lstdc++ -o fortran_overlap
+! Build with CMake and an installed BITE package. See examples/README.md.
 module bite_c
   use iso_c_binding
   implicit none
@@ -59,6 +53,11 @@ module bite_c
       import :: c_ptr
       type(c_ptr) :: msg
     end function
+    function c_strlen(str) bind(c, name='strlen') result(length)
+      import :: c_ptr, c_size_t
+      type(c_ptr), value :: str
+      integer(c_size_t) :: length
+    end function
   end interface
 end module bite_c
 
@@ -73,15 +72,22 @@ program fortran_overlap
   integer(c_int64_t) :: nbf
   real(c_double), allocatable :: s(:, :), t(:, :)
   real(c_double) :: trs, trt
-  integer :: i, rc
-  character(len=256) :: path
+  integer(c_int64_t) :: i
+  integer(c_int) :: rc
+  integer :: path_len
+  character(len=:), allocatable :: path
 
   z = [8, 1, 1]
   xyz(:, 1) = [0.0_c_double, 0.0_c_double, 0.1173_c_double * ang2bohr]
   xyz(:, 2) = [0.0_c_double, 0.7572_c_double * ang2bohr, -0.4692_c_double * ang2bohr]
   xyz(:, 3) = [0.0_c_double, -0.7572_c_double * ang2bohr, -0.4692_c_double * ang2bohr]
-  path = 'data/basis/def2-svp.gbs'
-  if (command_argument_count() > 0) call get_command_argument(1, path)
+  if (command_argument_count() > 0) then
+    call get_command_argument(1, length=path_len)
+    allocate (character(len=path_len) :: path)
+    call get_command_argument(1, path)
+  else
+    path = 'data/basis/def2-svp.gbs'
+  end if
 
   rc = bite_basis_from_gaussian94(basis, trim(path)//c_null_char, 3_c_int64_t, z, xyz, 1_c_int, BITE_NORM_UNIT)
   if (rc /= 0) call fail('basis')
@@ -94,13 +100,13 @@ program fortran_overlap
   if (rc /= 0) call fail('kinetic')
   trs = 0.0_c_double
   trt = 0.0_c_double
-  do i = 1, int(nbf)
+  do i = 1, nbf
     trs = trs + s(i, i)
     trt = trt + t(i, i)
   end do
   print '(a,i0)', 'nbf = ', nbf
-  print '(a,f16.10)', 'trace(S) = ', trs
-  print '(a,f16.10)', 'trace(T) = ', trt
+  print '(a,f0.10)', 'trace(S) = ', trs
+  print '(a,f0.10)', 'trace(T) = ', trt
   rc = bite_basis_destroy(basis)
 
 contains
@@ -108,12 +114,12 @@ contains
   subroutine fail(what)
     character(len=*), intent(in) :: what
     character(kind=c_char), pointer :: msg(:)
-    integer :: k
-    ! bite_last_error() returns a NUL-terminated C string: print it character by character
-    call c_f_pointer(bite_last_error(), msg, [512])
+    type(c_ptr) :: error_ptr
+    integer(c_size_t) :: k
+    error_ptr = bite_last_error()
+    call c_f_pointer(error_ptr, msg, [c_strlen(error_ptr)])
     write (*, '(a,a,a)', advance='no') 'bite error in ', what, ': '
-    do k = 1, 512
-      if (msg(k) == c_null_char) exit
+    do k = 1, size(msg, kind=c_size_t)
       write (*, '(a)', advance='no') msg(k)
     end do
     write (*, *)
