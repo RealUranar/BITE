@@ -729,6 +729,19 @@ All eight pairs of gradients were bit-identical.
 | Benzene/def2-SVP | Coulomb | 0.995 | 0.955 |
 | Benzene/def2-SVP | erfc, omega = −0.5 | 0.982 | 1.010 |
 
+### Analytic local Gaussian ECP terms
+
+Local ECPs made entirely of power-2 terms now use the three-centre overlap kernel for the Gaussian
+local part. The following Windows clang-cl measurements use the same molecules with spherical
+orbitals and default screening. Ratios are medians of seven paired runs in the same executable.
+
+| Molecule | Matrix at 1 / 4 threads | Gradient at 1 / 4 threads |
+|---|---:|---:|
+| RbH | 0.665 / 0.809 | 0.626 / 0.776 |
+| CH3I | 0.706 / 0.828 | 0.670 / 0.697 |
+
+The maximum absolute changes from the previous kernel were 2.1e-14 in matrices and 1.5e-14 in gradients.
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Effective core potentials against libecpint
@@ -746,6 +759,14 @@ medians from nine interleaved samples of three calls, with basis construction ou
 
 These are timing and cross-library comparisons. Numerical accuracy against independent quadrature
 and stored PySCF values is reported in [verification.md](verification.md).
+
+### Nested ECP radial trial
+
+A nested [Fejér second-rule](https://dlmf.nist.gov/3.5) trial reused angular evaluations across
+31, 63 and 127 nodes with a cache capped at about 2 MiB per thread. The Gauss-Legendre loop was
+the fallback. In five alternating GCC runs, the one-thread gradients took 1.07 and 1.08 times
+the existing medians on RbH and CH3I, respectively. Their maximum absolute differences were
+1.0e-15 and 3.2e-15. The existing radial rule was kept.
 
 ### Four-centre gradient Hermite R share
 

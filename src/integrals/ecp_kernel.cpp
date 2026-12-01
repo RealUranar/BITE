@@ -24,8 +24,10 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 
+#include "integrals/kernels.hpp"
 #include "math/simd.hpp"
 
 namespace bite::ecpk {
@@ -536,6 +538,18 @@ void real_ylm(int L, double x, double y, double z, double* out) {
 // ---------------------------------------------------------------------------------------------------------------
 // The semi-local projections use the cached angular tables (project_cached).
 namespace {
+// A local term with radial power 2 is an unnormalised s Gaussian. Its matrix elements
+// are three-centre overlaps, including the raised and lowered shells of a gradient.
+void local_gaussian(const ShellView& a, const ShellView& b, const ShellView& potential, double* out,
+                    kernel::Workspace& ws) {
+  const std::size_t na = static_cast<std::size_t>(a.ncontr) * ncart(a.l);
+  const std::size_t nb = static_cast<std::size_t>(b.ncontr) * ncart(b.l);
+  kernel::Workspace::Scope scope(ws);
+  double* block = ws.alloc(na * nb);
+  kernel::overlap_3c(a, b, potential, Angular::Cartesian, ws, block);
+  for (std::size_t i = 0; i < na * nb; ++i) out[i] += block[i];
+}
+
 // A gradient can integrate degrees l+1 and l-1 of one shell with the same primitive exponents and centres.
 template <int side = -1>
 void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
@@ -547,6 +561,30 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
   const std::size_t nab = static_cast<std::size_t>(na) * static_cast<std::size_t>(nb);
   const std::size_t nval = fused ? nab + static_cast<std::size_t>(nla) * nlb : nab;
   const std::size_t split = fused ? nab : 0;
+  const std::size_t pair_count = static_cast<std::size_t>(a.nprim) * b.nprim;
+  const std::size_t pair_stride = (pair_count + 7) & ~std::size_t{7};
+  const std::size_t max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  const bool gaussian_local = !pot.local.empty() && la <= max_angular_momentum && lb <= max_angular_momentum &&
+                              pair_stride > 0 && pot.local.size() <= max_int / pair_stride &&
+                              static_cast<std::size_t>(a.ncontr) <= max_int / static_cast<std::size_t>(b.ncontr) &&
+                              std::all_of(pot.local.begin(), pot.local.end(),
+                                          [](const EcpTerm& t) { return t.power == 2; });
+  if (gaussian_local) {
+    kernel::Workspace::Scope scope(s.local);
+    const std::size_t n = pot.local.size();
+    double* exponents = s.local.alloc(n);
+    double* coefficients = s.local.alloc(n);
+    for (std::size_t k = 0; k < n; ++k) {
+      exponents[k] = pot.local[k].exponent;
+      coefficients[k] = pot.local[k].coefficient;
+    }
+    const ShellView potential{0, static_cast<int>(n), 1, -1, C, exponents, coefficients, 0, 1, 1};
+    local_gaussian(a, b, potential, out, s.local);
+    if constexpr (fused)
+      local_gaussian(side == 0 ? *lower : a, side == 1 ? *lower : b, potential, out_lower, s.local);
+    if (std::all_of(pot.semilocal.begin(), pot.semilocal.end(), [](const auto& terms) { return terms.empty(); }))
+      return;
+  }
   double Ap[3], Bp[3], AB[3];
   for (int d = 0; d < 3; ++d) {
     Ap[d] = a.center[d] - C[d];
@@ -608,7 +646,7 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
       std::fill(G.begin(), G.end(), 0.0);
 
       // ---- local part: product Gaussian exp(-q |r - Q|^2) exp(-mu |A - B|^2)
-      if (!pot.local.empty()) {
+      if (!gaussian_local && !pot.local.empty()) {
         const double q = al + be, mu = al * be / q;
         double Qp[3], QA[3], QB[3];
         for (int d = 0; d < 3; ++d) {

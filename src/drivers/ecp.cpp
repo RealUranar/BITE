@@ -181,7 +181,8 @@ struct EcpWork final : drv::Retained {
   ecpk::Scratch s;
   std::vector<double> bp, bm, dc, tmp, ds;
   std::size_t doubles() const noexcept override {
-    std::size_t n = s.ang_doubles + bp.capacity() + bm.capacity() + dc.capacity() + tmp.capacity() + ds.capacity();
+    std::size_t n = s.ang_doubles + s.local.capacity() + bp.capacity() + bm.capacity() +
+                    dc.capacity() + tmp.capacity() + ds.capacity();
     for (const std::vector<double>& v : s.v) n += v.capacity();
     return n;
   }

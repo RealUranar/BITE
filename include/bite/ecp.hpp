@@ -29,6 +29,8 @@
 // exponents finite and > 0, coefficients and positions finite.
 //
 // METHOD. Spherical coordinates about C, per shell pair, ECP centre and primitive pair:
+//  * a local potential made entirely of power-2 terms is a contracted s Gaussian and is integrated
+//    with the three-centre overlap kernel when the orbital shells are within its supported range.
 //  * radial integrals (per primitive pair and radial function, all its terms on one grid, one grid per term if
 //    that does not converge): Gauss-Legendre rules on the interval in which the Gaussian envelopes
 //    exp(-p (r - r0)^2) r^M exceed exp(-60) of their maximum, doubled from 32 points until two successive rules
