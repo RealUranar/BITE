@@ -1,5 +1,5 @@
 # cmake -P cmake/Bootstrap.cmake
-# Creates the project-local micromamba toolchain (Windows x64 for now):
+# Creates the project-local micromamba environment:
 #   .mambaenv/llvm : clang/clang-cl, lld, llvm-tools, compiler-rt   (environment-llvm-win.yaml)
 #   .mambaenv/env  : mkl-devel, mkl-static, intel-openmp, ninja      (environment.yaml)
 cmake_minimum_required(VERSION 3.25)

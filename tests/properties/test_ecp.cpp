@@ -280,7 +280,9 @@ TEST_CASE("ecp: purely local power-2 potential equals c times the three-centre o
     const Basis b(sh, ang);
     // one-, two- and three-centre: ECP at A, at C (one function centre each) and elsewhere; tight and diffuse zeta
     const std::vector<std::pair<Vec3, double>> cases = {{kA, 0.7}, {kC, 4000.0}, {{0.5, 0.1, 2.0}, 0.05}, {kB, 33.0}};
-    for (const auto& [pos, zeta] : cases) {
+    for (const auto& entry : cases) {
+      const auto& pos = entry.first;
+      const double zeta = entry.second;
       const double coef = -1.7;
       const EcpCenter c = center(pos, -1, 2, {{2, zeta, coef}}, {{}, {}});
       const DVec u = ecp(b, std::span<const EcpCenter>(&c, 1));
@@ -640,7 +642,8 @@ TEST_CASE("ecp: real def2 ECPs at formerly failing and extreme distances") {
 TEST_CASE("ecp: real def2 ECPs, long scan" * doctest::skip()) {
   const Def2& d = def2();
   double worst_cont = 0.0;
-  for (const auto& [z1, z2] : kPairs) {
+  for (const auto& entry : kPairs) {
+    const int z1 = entry.first, z2 = entry.second;
     const std::size_t n = make_basis(diatomic(z1, z2, 1.0), d.basis, Angular::Spherical).nbf();
     const BondScan s{z1, z2, d.basis, d.ecps, random_density(n, 11)};
     double sumD = 0.0;

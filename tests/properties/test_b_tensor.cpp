@@ -139,7 +139,9 @@ TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range ba
     fit.b_tensor_pairs(s.orb, pairs, two.data());
     CHECK(max_diff(full, two) <= 1e-12 * max_abs_of(two));
     REQUIRE(m > 256);
-    for (auto [q0, q1] : {std::pair<std::size_t, std::size_t>{0, m}, {0, 1}, {5, 200}, {128, 256}, {127, 129}, {m - 1, m}, {m - 70, m}, {7, 7}}) {
+    for (const auto& range : {std::pair<std::size_t, std::size_t>{0, m}, {0, 1}, {5, 200}, {128, 256},
+                              {127, 129}, {m - 1, m}, {m - 70, m}, {7, 7}}) {
+      const auto q0 = range.first, q1 = range.second;
       Vec sl(rows * (q1 - q0), -1.0);
       fit.b_tensor_pairs(s.orb, pairs, q0, q1, sl.data());
       bool ok = true;
