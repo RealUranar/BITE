@@ -159,3 +159,44 @@ TEST_CASE("build_jk and StoredJK vs libcint: water cc-pVTZ (d, f), 1/r, erf, erf
 TEST_CASE("build_jk and StoredJK vs libcint: ethane def2-SVP (two heavy atoms), 1/r, erfc") {
   run("ethane", alkane(2), "def2-svp", {0.0, -0.3});
 }
+
+TEST_CASE("mixed-density direct and StoredJK match independent libcint contractions") {
+  const Basis orb = load_basis(water(), "def2-svp");
+  const std::size_t n = orb.nbf(), n2 = n * n, nd = 5;
+  const Vec full = ref::coulomb_4c(orb, 0.0);
+  const Vec erf = ref::coulomb_4c(orb, 0.3);
+  // The compact antisymmetric workspace holds density slots 1 and 3. Slot 3 is purely antisymmetric.
+  Vec D;
+  for (std::size_t d = 0; d < nd; ++d) {
+    Vec density = random_density(orb, 74 + d, d % 2 == 0);
+    if (d == 3)
+      for (std::size_t i = 0; i < n; ++i) {
+        density[i * n + i] = 0.0;
+        for (std::size_t j = 0; j < i; ++j) {
+          const double a = 0.5 * (density[i * n + j] - density[j * n + i]);
+          density[i * n + j] = a;
+          density[j * n + i] = -a;
+        }
+      }
+    D.insert(D.end(), density.begin(), density.end());
+  }
+  for (double omega : {0.0, 0.3, -0.3}) {
+    CAPTURE(omega);
+    Vec T = omega == 0.0 ? full : erf;
+    if (omega < 0.0)
+      for (std::size_t i = 0; i < T.size(); ++i) T[i] = full[i] - T[i];
+    Vec Jref, Kref;
+    contract_ref(T, n, nd, D, false, Jref, Kref);
+    const ExecOptions opt = eo(omega, 4, 0.0, true);
+    const auto stored = StoredJK::create(orb, opt, std::size_t{1} << 26);
+    REQUIRE(stored.has_value());
+    const JKResult direct = build_jk(orb, D, true, true, opt);
+    Vec J(nd * n2), K(nd * n2);
+    stored->contract(nd, D.data(), J.data(), K.data(), opt);
+    Worst w;
+    check("direct J", direct.J.data(), Jref, 0.0, w);
+    check("direct K", direct.K.data(), Kref, 0.0, w);
+    check("stored J", J.data(), Jref, 0.0, w);
+    check("stored K", K.data(), Kref, 0.0, w);
+  }
+}

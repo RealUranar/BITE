@@ -7,8 +7,9 @@
  *     (the ONE error channel of the whole API) returns a human-readable message of the CALLING THREAD,
  *     valid until the next bite call on that thread; a successful call does not touch it.
  *   - Objects are opaque handles. *_create stores the handle in *out (set to NULL on failure);
- *     *_destroy accepts NULL and always returns 0. A bite_basis and a bite_fitter are immutable after
- *     creation and may be used concurrently by many threads. An engine is NOT thread-safe: one per thread.
+ *     *_destroy accepts NULL and always returns 0. Basis, fitter, ECP set, ECP centres, and stored J/K
+ *     handles support concurrent use with independent outputs. Destroy a handle after its calls finish.
+ *     Use one engine or derivative engine per thread.
  *   - Units: lengths in bohr, exponents in bohr^-2. Matrices/tensors are dense double arrays in
  *     ROW-MAJOR (C) order, last index fastest, operator components first. Fortran callers see them
  *     transposed (reverse the index order, or treat them as flat arrays).
