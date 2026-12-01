@@ -690,6 +690,11 @@ Requesting all columns took 27.3 ms before and 27.5 ms after. Each slice matched
 columns of the full-range batched result exactly, and all calls still computed the full three-centre
 integral rows.
 
+The eigen transform multiplies only the retained metric columns. For 4,096 synthetic input rows
+with four MKL threads, the median of nine paired ratios was 1.002 on benzene/jkfit with 558 modes
+retained, and 0.457 on the duplicated fitting basis with 558 of 1,116 modes dropped. The largest
+absolute difference from the full-width product was 1.6e-17.
+
 ### Matrix multiplication after the B-tensor transform
 
 The local sucrose probe used the DUSK `bench/geom/sucrose.xyz` geometry, def2-SVP/def2-universal-jkfit,
@@ -746,7 +751,7 @@ The maximum absolute changes from the previous kernel were 2.1e-14 in matrices a
 
 ### Effective core potentials against libecpint
 
-BITE and the Ubuntu package of [libecpint 1.0.7](https://github.com/robashaw/libecpint) ran in one GCC
+BITE at `f49f70d` and the Ubuntu package of [libecpint 1.0.7](https://github.com/robashaw/libecpint) ran in one GCC
 executable at one thread. Both evaluated the same Cartesian def2-SVP/def2 ECP shell pairs, including
 the supplied normalised primitive coefficients, and contracted first derivatives against a fixed
 density. BITE used `Screening::off()` and libecpint used its default quadrature settings. Timings are
@@ -767,6 +772,13 @@ A nested [Fejér second-rule](https://dlmf.nist.gov/3.5) trial reused angular ev
 the fallback. In five alternating GCC runs, the one-thread gradients took 1.07 and 1.08 times
 the existing medians on RbH and CH3I, respectively. Their maximum absolute differences were
 1.0e-15 and 3.2e-15. The existing radial rule was kept.
+
+A second trial tightened the power-2 screening bounds. It integrated the product of both shell
+envelopes with the Gaussian local term and used weighted Cauchy–Schwarz for the semi-local terms.
+On RbH and CH3I all four one-thread matrix and gradient medians were within 0.4% of the existing
+bound. On four CH3I molecules spaced 6 Å apart, the matrix and gradient took 0.974 and 0.982 times
+the previous time in five paired runs. The largest absolute change was 1.6e-15. The existing bound
+was kept.
 
 ### Four-centre gradient Hermite R share
 

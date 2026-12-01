@@ -45,6 +45,15 @@ int to_int(size_t n, const char* what) {
   return static_cast<int>(n);
 }
 
+// Eigenvectors are sorted by eigenvalue, so the discarded inverse-root modes are a zero prefix.
+void multiply_retained_modes(int nrow, int n, int ndropped, const double* T, const double* X, double* B) {
+  if (ndropped != 0)
+    for (int r = 0; r < nrow; ++r)
+      std::fill_n(B + static_cast<size_t>(r) * static_cast<size_t>(n), ndropped, 0.0);
+  if (ndropped < n)
+    la::gemm(false, false, nrow, n - ndropped, n, 1.0, T, n, X + ndropped, n, 0.0, B + ndropped, n, 1);
+}
+
 /// int x^i exp(-a x^2) dx over the real line
 double gauss_moment_1d(int i, double a) {
   if (i % 2) return 0.0;
@@ -341,6 +350,7 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
   // fixed blocks of rows, one single-threaded product each: the result does not depend on the thread count.
   // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
   const bool tri = im.info.method == FitInfo::Method::Cholesky;
+  const int ndropped = static_cast<int>(im.info.ndropped);
   constexpr size_t bs = 64;
   // Keep the larger MKL transforms tiled. Plain dtrmm avoids call overhead for smaller
   // MKL matrices and was consistently faster with OpenBLAS in the tile sweep.
@@ -374,11 +384,11 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
       return;
     }
     if (run) {
-      la::gemm(false, false, nri, ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, T + rows[k0] * n, ni, 1);
+      multiply_retained_modes(nri, ni, ndropped, st.tmp.data(), X.data(), T + rows[k0] * n);
       return;
     }
     std::vector<double> R(nr * n);
-    la::gemm(false, false, nri, ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, R.data(), ni, 1);
+    multiply_retained_modes(nri, ni, ndropped, st.tmp.data(), X.data(), R.data());
     for (size_t k = 0; k < nr; ++k) std::copy(R.data() + k * n, R.data() + (k + 1) * n, T + rows[k0 + k] * n);
   });
 }
@@ -483,8 +493,8 @@ const double* batch_transform(const DensityFitter& df, const Basis& orb, std::sp
     return bufs.T.data();
   }
   bufs.R.resize(nr * n);
-  la::gemm(false, false, static_cast<int>(nr), static_cast<int>(n), static_cast<int>(n), 1.0, bufs.T.data(),
-           static_cast<int>(n), X, static_cast<int>(n), 0.0, bufs.R.data(), static_cast<int>(n), 1);
+  multiply_retained_modes(static_cast<int>(nr), static_cast<int>(n), static_cast<int>(df.info().ndropped),
+                          bufs.T.data(), X, bufs.R.data());
   return bufs.R.data();
 }
 }  // namespace

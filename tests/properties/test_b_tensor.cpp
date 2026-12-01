@@ -199,6 +199,41 @@ TEST_CASE("b_tensor: identical bits at 1 and 4 threads") {
   check(p1, p4);
 }
 
+TEST_CASE("eigen B transforms skip the dropped modes and preserve their zero columns") {
+  const Basis orb = load_basis(h2(), "sto-3g");
+  std::vector<Shell> basis_shells{
+      {0, {0.0, 0.0, 0.0}, {1.0}, {1.0}}, {0, {0.0, 0.0, 0.0}, {1.0}, {1.0}},
+      {0, {0.0, 0.0, 1.4}, {0.5}, {1.0}}};
+  const Basis aux(basis_shells, Angular::Spherical);
+  const DensityFitter fit(aux, fit_opts(2, FitOptions::Solver::Eigen));
+  const std::size_t naux = fit.naux(), n0 = fit.info().ndropped;
+  REQUIRE(n0 == 1);
+  const Vec T = coulomb_3c_packed(orb, aux);
+  const Vec expected = times_root(T, fit.inverse_root(), T.size() / naux, naux);
+  const Vec packed = fit.b_tensor_packed(orb);
+  CHECK(max_diff(packed, expected) <= 1e-13 * max_abs_of(expected));
+  const std::vector<ShellPair> pairs{{0, 0}, {1, 0}, {1, 1}};
+  Vec full(packed.size()), slice(packed.size() / naux);
+  fit.b_tensor_pairs(orb, pairs, 0, naux, full.data());
+  fit.b_tensor_pairs(orb, pairs, 0, n0, slice.data());
+  CHECK(max_diff(full, expected) <= 1e-13 * max_abs_of(expected));
+  for (double v : slice) CHECK(v == 0.0);
+
+  // Force the gather/scatter path with nonzero rows separated by exactly zero input rows.
+  Vec mixed{2.0, 1.0, 3.0, 0.0, 0.0, 0.0, 0.4, 0.1, 0.9};
+  const Vec mixed_expected = times_root(mixed, fit.inverse_root(), mixed.size() / naux, naux);
+  fit.apply_inverse_root(mixed.size() / naux, mixed.data());
+  CHECK(max_diff(mixed, mixed_expected) <= 1e-13 * max_abs_of(mixed_expected));
+
+  basis_shells.front().coefficients = {0.0};
+  const Basis zero_aux({basis_shells.front()}, Angular::Spherical, Normalization::Raw);
+  const DensityFitter zero_fit(zero_aux, fit_opts(1, FitOptions::Solver::Eigen));
+  CHECK(zero_fit.info().ndropped == zero_fit.naux());
+  double value = 2.0;
+  zero_fit.apply_inverse_root(1, &value);
+  CHECK(value == 0.0);
+}
+
 TEST_CASE("fixed metric threading reproduces the inverse root, B tensor and fit coefficients") {
   const Sys s;
   const Vec D = core_density(s.orb, s.at);
