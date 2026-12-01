@@ -299,5 +299,6 @@ Development records (state of the work, measurements, open items): `docs/STATUS.
 
 ## Licence
 
-Not yet decided. Until a licence is added, ask the owner before using or redistributing the code. Bundled basis
-sets come from the Basis Set Exchange: cite the original basis-set papers (`data/basis/README.md`).
+BITE is licensed under the [BSD 2-Clause License](LICENSE). The vendored
+[doctest header](third_party/doctest/LICENSE.txt) uses the MIT License. See the [basis data notes](data/basis/README.md)
+for provenance and citation guidance.

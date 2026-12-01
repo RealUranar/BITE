@@ -179,6 +179,7 @@ install(DIRECTORY include/bite DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/bite/config.hpp"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/bite)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/bite)
 install(EXPORT biteTargets NAMESPACE bite:: FILE biteTargets.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bite)
 # BITE_OPENMP_RUNTIME_DLL (cmake/Options.cmake): in the package as bite_OPENMP_RUNTIME, for a parent project here
