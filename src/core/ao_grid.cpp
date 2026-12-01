@@ -284,6 +284,9 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
 // beyond sqrt(m / 2a) <= sqrt((l + deriv) / 2 amin), and are at most c a^j (m/2a)^(m/2) e^(-m/2) everywhere.
 std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int deriv) {
   if (deriv < 0 || deriv > 2) throw std::invalid_argument("bite::ao_shell_radii: deriv must be 0, 1 or 2");
+  // the outward search below only ends once the bound drops under threshold
+  if (!(threshold > 0.0) || !std::isfinite(threshold))
+    throw std::invalid_argument("bite::ao_shell_radii: threshold must be finite and > 0");
   constexpr double four_pi = 12.566370614359172954;
   struct Term {
     double coef;

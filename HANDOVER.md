@@ -5,7 +5,21 @@
 **START HERE (written 2026-11-30 11:25 by the sixth coordinating session). This block is the newest text in
 the file; the block of 08:25 below it is DONE (its steps 1–7) and kept as the log.**
 
-*Newest, 2026-11-30 late evening: every open item is a GitHub issue* (Lukas: "Please write issues for
+*Newest, 2026-12-01: PR 32 (branch `codex/open-issues`, 22 commits by another agent, works on issues #2–#31)
+reviewed and updated* (Lukas: "verify the changes, see that they fit into our framework, update the branch and
+comment under the open PR"). The branch as received passed `tools\verify3.ps1` (80/81/80, 0 warning lines) except
+the excerpt check (`implementation.md` section 13 line numbers). The review commit on top adds: a check for
+`ao_shell_radii` threshold <= 0 or NaN (searched outward forever, now reachable through the C ABI), the shell-index
+check in `fourier_overlap`, the memory guard for `mo_eri`'s per-thread scratch, an independent k != 0 reference
+for `fourier_overlap` (grid quadrature of `ao_values`), the build-time lapacke path in the installed config, and
+stale docs (OpenBLAS/Accelerate now used by `linalg.cpp`, `BITE_ERR_IO`, Fortran example, Hessian trace, no
+intervals in the new benchmark section). With it, Windows `verify3` 80/81/80, 0 warning lines, excerpts clean;
+the new Fourier reference agrees to 3.8e-14 (Cartesian and spherical). Checked and dropped: the claim that Accelerate's `BLASSetThreading` is
+process-wide (Apple's `thread_api.h` on AKL_MAC says per thread). Not done: macOS, Linux and ARM64 runs of the
+updated branch; a direct reference for the mixed-density StoredJK K test; the possible MinGW gfortran pick-up by
+`install.consumer` on Windows. The PR stays a draft; merging is Lukas's decision.
+
+*Before that, 2026-11-30 late evening: every open item is a GitHub issue* (Lukas: "Please write issues for
 remaining Open items"): https://github.com/RealUranar/BITE/issues #1-#31, from `docs/STATUS.md`, section 8 below,
 the backlog's Open and K tables, and the DUSK / NoSpherA2 requests. Labels `performance`, `platform` and
 `consumer-request` were created for them. Left out: backlog rows marked "nothing further unless a profile shows

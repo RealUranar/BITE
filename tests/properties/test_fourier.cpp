@@ -9,6 +9,7 @@
 
 #include "bite/drivers.hpp"
 #include "bite/fourier.hpp"
+#include "bite/grid.hpp"
 
 using namespace bite;
 using Complex = std::complex<double>;
@@ -88,6 +89,59 @@ TEST_CASE("fourier_overlap: overlap limit, conjugacy, contractions and adjoint")
   }
 }
 
+// Independent reference at k != 0 for every shell pair: the trapezoid sum of exp(ik.r) chi_mu chi_nu over
+// ao_values on a uniform grid (exact to rounding for Gaussians at this spacing, as in test_ao_grid.cpp).
+// Covers off-centre d and p shells, a general contraction and both angular types.
+TEST_CASE("fourier_overlap: grid quadrature of ao_values at k != 0") {
+  for (Angular angular : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis({{0, {0.0, 0.1, 0.0}, {0.7, 0.3}, {0.5, 0.4, -0.5, 0.1}, 2, 0},
+                       {2, {0.3, -0.2, 0.5}, {1.3}, {1.0}, 1, 1},
+                       {1, {-0.4, 0.2, -0.3}, {0.9}, {1.0}, 1, 2}}, angular);
+    const std::size_t n = basis.nbf();
+    const WaveVector waves[] = {{0.7, -0.4, 0.9}, {-1.1, 0.2, 0.3}};
+    constexpr std::size_t nw = 2;
+    const double h = 0.2;
+    const int m = 91;  // points per axis, -9 .. 9
+    const std::size_t np = static_cast<std::size_t>(m) * m;
+    std::vector<double> pts(3 * np), ao(np * n);
+    std::vector<Complex> quad(nw * n * n);
+    for (int iz = 0; iz < m; ++iz) {
+      for (int iy = 0; iy < m; ++iy)
+        for (int ix = 0; ix < m; ++ix) {
+          double* p = &pts[3 * (static_cast<std::size_t>(iy) * m + ix)];
+          p[0] = -9.0 + h * ix;
+          p[1] = -9.0 + h * iy;
+          p[2] = -9.0 + h * iz;
+        }
+      ao_values(basis, np, pts.data(), 0, ao.data());
+      for (std::size_t g = 0; g < nw; ++g)
+        for (std::size_t q = 0; q < np; ++q) {
+          const double* r = &pts[3 * q];
+          const Complex e = std::polar(h * h * h, waves[g][0] * r[0] + waves[g][1] * r[1] + waves[g][2] * r[2]);
+          for (std::size_t i = 0; i < n; ++i) {
+            const Complex ei = e * ao[q * n + i];
+            for (std::size_t j = 0; j < n; ++j) quad[(g * n + i) * n + j] += ei * ao[q * n + j];
+          }
+        }
+    }
+    double err = 0.0;
+    for (std::size_t i = 0; i < basis.nshell(); ++i)
+      for (std::size_t j = 0; j < basis.nshell(); ++j) {
+        const ShellView a = basis.shell(i), b = basis.shell(j);
+        const auto na = static_cast<std::size_t>(a.nfunc), nb = static_cast<std::size_t>(b.nfunc);
+        std::vector<Complex> block(nw * na * nb);
+        fourier_overlap(basis, i, j, waves, block, 1);
+        for (std::size_t g = 0; g < nw; ++g)
+          for (std::size_t u = 0; u < na; ++u)
+            for (std::size_t v = 0; v < nb; ++v)
+              err = std::max(err, std::abs(block[(g * na + u) * nb + v] -
+                                           quad[(g * n + a.offset + u) * n + b.offset + v]));
+      }
+    CAPTURE(static_cast<int>(angular));
+    CHECK(err < 1e-11);
+  }
+}
+
 TEST_CASE("fourier_overlap: far wave vectors, empty batches and invalid extents") {
   const Basis basis({{0, {}, {1.0}, {1.0}}}, Angular::Spherical);
   const WaveVector wave[] = {{1e100, 1e90, 0.0}};
@@ -97,6 +151,7 @@ TEST_CASE("fourier_overlap: far wave vectors, empty batches and invalid extents"
   fourier_overlap(basis, 0, 0, wave, f);
   CHECK(f[0] == Complex{});
   CHECK_THROWS_AS(fourier_overlap(basis, 0, 0, bad, f), std::invalid_argument);
+  CHECK_THROWS_AS(fourier_overlap(basis, 1, 0, wave, f), std::invalid_argument);
   CHECK_THROWS_AS(contract_fourier_overlap(basis, wave, {}, f), std::invalid_argument);
   CHECK_THROWS_AS(contract_fourier_overlap_adjoint(basis, wave, {}, d), std::invalid_argument);
   contract_fourier_overlap_adjoint(basis, {}, {}, d);

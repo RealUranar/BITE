@@ -131,6 +131,8 @@ struct HermiteDensity {
 
 void fourier_overlap(const Basis& basis, size_t i, size_t j, std::span<const WaveVector> waves,
                      std::span<Complex> out, int nthreads) {
+  if (i >= basis.nshell() || j >= basis.nshell())
+    throw std::invalid_argument("bite::fourier_overlap: shell index out of range");
   const ShellView a = basis.shell(std::max(i, j)), b = basis.shell(std::min(i, j));
   const size_t na = static_cast<size_t>(a.nfunc), nb = static_cast<size_t>(b.nfunc);
   check_matrix(waves.size(), na * nb, out.size());

@@ -58,6 +58,7 @@ std::vector<double> point_potential(const Basis& basis, std::span<const double> 
 /// Second derivatives of the positive point potential with respect to the point coordinates.
 /// out[g][component][mu][nu], with components xx, xy, xz, yy, yz, zz; 6 * npts * nbf^2 doubles, overwritten.
 /// For an electronic density D, sum D[mu][nu] times these blocks for the electronic electric-field gradient.
+/// For Coulomb the trace is the contact term -4 pi chi_mu(C) chi_nu(C), not zero; remove it for a traceless tensor.
 /// Supports all omega values and uses opt.nthreads. The value-based screening bound is not used for derivatives.
 void point_potential_hessian(const Basis& basis, std::size_t npts, const double* points, double* out,
                              const ExecOptions& opt = {});

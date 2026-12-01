@@ -99,7 +99,12 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
   const PairTable table(shells, pairs, opt.nthreads, threshold > 0.0, opt.omega);
   auto transformed_ket = detail::result_buffer({shells.maxdim, n, n34});
   auto transformed_second = detail::result_buffer({shells.maxdim, n234});
+  // per-thread fourth-index scratch of transform_fourth, maxdim^2 * nbf * nmo4 doubles per thread
+  detail::guard_double_allocation(product(product(product(shells.maxdim, shells.maxdim), product(n, c4.nmo)),
+                                         static_cast<size_t>(drv::resolve_threads(opt.nthreads))));
   std::fill(out.begin(), out.end(), 0.0);
+  // shortcut: every ordered bra pair (a,b) runs against every canonical ket pair, so each canonical quartet is
+  // computed about 4 times; use the bra and bra-ket symmetry if mo_eri shows up in a profile.
   for (size_t a = 0; a < shells.size(); ++a) {
     const size_t na = shells.dim[a];
     drv::parallel_tasks(shells.size(), opt.nthreads, [&](size_t b, ThreadState& st) {

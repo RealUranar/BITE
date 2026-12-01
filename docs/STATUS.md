@@ -569,7 +569,8 @@ the libcint reference were on, and an MKL found by BITE was not visible where th
   `docs/pitfalls.md` (usage mistakes; numeric claims confirmed by runs against a shared build).
 - Found while writing them, not fixed (design decisions): a zero-initialised `bite_exec_options` is accepted and
   means screening off (`BITE_SCREEN_OFF = 0`), any positive threshold is accepted unchecked;
-  `BITE_BLAS=OPENBLAS|ACCELERATE` link the library but `src/drivers/linalg.cpp` uses only MKL or the built-in code.
+  `BITE_BLAS=OPENBLAS|ACCELERATE` linked the library but `src/drivers/linalg.cpp` used only MKL or the built-in
+  code (fixed in PR 32: `linalg.cpp` now has OpenBLAS and Accelerate paths).
 - Stale comments fixed (derivative screening in `bite.h`/`guide.md`, J-engine in `density_fitting.hpp`, others).
 
 ## Technical follow-ups (for the fix round)

@@ -575,6 +575,10 @@ Where the time went, from DUSK's timing sections (means in s, no interval comput
 
 ## Issue follow-up on Ryzen 5 3600, Windows, clang-cl 22.1.3
 
+No confidence intervals were computed for the ratios in this section and the Linux follow-up below; only
+the sample counts are given. Ratios within a few percent of 1 (for example 1.01, 0.98, 0.99–1.00) are
+treated as no difference. One desktop host, one sitting per comparison.
+
 ### Three-centre overlap and ECP
 
 For one primitive p,p bra pair and 64 p-shell kets, the strided overlap batch took 0.33 times the

@@ -35,7 +35,7 @@ builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [v
 | `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` on Windows, `ACCELERATE` on macOS, else `NONE` | Selects the backend for Cholesky, eigen-decomposition and matrix products. `MKL` links statically, and its CMake package must be available to consumers. `OPENBLAS` needs LP64 CBLAS and LAPACKE. `NONE` uses BITE's built-in routines. |
 | `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
-| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
+| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples (and the Fortran one, when CMake finds a Fortran compiler) against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
 | `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, `OFF` elsewhere and as a subproject; `LIBCINT_SOURCE_DIR`: a libcint checkout | builds libcint **for the tests and benchmarks only** (`cint_ref`, the `ref.*` tests); the library never links or calls libcint. Without a checkout the configure step downloads the libcint version the tests were written against (github.com/RealUranar/libcint at a fixed commit: libcint 6.1.3 with a header that compiles with clang-cl; needs git and network). Set `OFF` to skip the reference tests. |
 | `BITE_ENV_PREFIX` | `<source>/.mambaenv/env`; empty as a subproject | prefix of MKL / Intel OpenMP. Empty: both are taken from the parent project (section 2). |
@@ -89,7 +89,7 @@ inherits is C++20, the include directories and the OpenMP compile flag.
 * **C++:** `#include <bite/bite.hpp>` (namespace `bite`).
 * **C:** `#include <bite/bite.h>`; see section 2.1.
 * **Fortran:** `iso_c_binding` interfaces to the C ABI, see `examples/fortran_overlap/main.f90`
-  (not compiled here: no Fortran compiler was available). Arrays are row-major: a Fortran array
+  (built and run by `install.consumer` when CMake finds a Fortran compiler). Arrays are row-major: a Fortran array
   `T(nk,nj,ni)` receives the C tensor `[i][j][k]`.
 * **Python:** `ctypes` against a shared build (section 1.1), `examples/python_ctypes/bite_water.py`
   (run by ctest in the shared configuration).
@@ -487,7 +487,7 @@ have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for
 
 **C ABI.** No exception crosses it. Every function returns an `int`: `BITE_OK` (0),
 `BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `BITE_ERR_BUFFER_TOO_SMALL` (2),
-`BITE_ERR_IO` (3: basis file unreadable/malformed, element missing), `BITE_ERR_OUT_OF_MEMORY` (4),
+`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4),
 `BITE_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `bite_last_error()` returns the message
 of the **calling thread** (valid until the next bite call on that thread; never NULL). It is the only
 error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
@@ -515,7 +515,7 @@ Use `build_jk` instead of `coulomb_4c` beyond very small systems, and `contract_
 `coulomb_matrix_ri` instead of dense `coulomb_3c`. The driver's own workspace (per thread) is small
 compared to these outputs. Size limits: C ABI counts, sizes and indices are `int64_t` (`nbf`, `nout`, shell counts,
 `ndens`, `nvec`); `Basis` itself uses `std::size_t`; max `l` 10 (derivatives 9). `(10,10|10,10)` four-centre blocks
-(L = 40, a 150 MB block) are not tested.
+(L = 40, a 150 MB block) are tested only at eight sampled elements against 50-digit references (docs/verification.md).
 
 ### 11.1 Memory held between calls
 
@@ -586,7 +586,7 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 |---|---|---|
 | `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_ncomp`, `ao_nbf`, `AOShellPairBounds` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; a cutoff radius per shell; shell-pair product bounds on each grid block. Serial and re-entrant: call it from your own threads, one grid block per call |
 | `point_potential.hpp` | `point_potential`, `contract_point_potential` | `(mu nu \| 1/\|r - r_g\|)` for grid points `r_g`, as tensor or contracted with `F[g][nu]` (semi-numerical exchange, COSX); `omega` as for every Coulomb class |
-| `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. The derivative evaluates every shell pair and supports the same `omega` values. |
+| `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. For Coulomb the trace is the contact term, -4π times the density at the point, not zero; subtract a third of it from the diagonal for the traceless tensor. The derivative evaluates every shell pair and supports the same `omega` values. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds |

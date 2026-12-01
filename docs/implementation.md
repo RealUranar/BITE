@@ -1710,7 +1710,7 @@ Source: `src/drivers/density_fit.cpp` lines 232–240
 
 $M^{+}n$ and $n^T M^{+} n$ are computed once in the constructor; a zero $n^T M^{+} n$ (no $s$ functions) throws. In `fit`, $N$ is $\sum_{\mu\nu} D_{\mu\nu}S_{\mu\nu}$ with $S$ from the `overlap` driver.
 
-**BLAS/LAPACK use** (`src/drivers/linalg.hpp/.cpp`). With `BITE_BLAS=MKL`: Cholesky `LAPACKE_dpotrf`, the condition estimator's solves `LAPACKE_dpotrs`, eigen-decomposition `LAPACKE_dsyevd`, and `cblas_dgemv` for the residual diagnostics in `FitResult`. The thread count is set with `mkl_set_num_threads_local` for the call only. Without MKL the built-in routines are used: Cholesky, Householder tridiagonalisation plus implicit QL (EISPACK tred2/tql2 lineage), cache-blocked gemm. The integral contractions themselves use no BLAS. `linalg.cpp` tests only `BITE_HAVE_MKL`; with `BITE_BLAS=ACCELERATE` or `OPENBLAS` CMake links that library, but the linear-algebra layer uses the built-in routines.
+**BLAS/LAPACK use** (`src/drivers/linalg.hpp/.cpp`). With `BITE_BLAS=MKL`: Cholesky `LAPACKE_dpotrf`, the condition estimator's solves `LAPACKE_dpotrs`, eigen-decomposition `LAPACKE_dsyevd`, and `cblas_dgemv` for the residual diagnostics in `FitResult`. The thread count is set with `mkl_set_num_threads_local` for the call only. Without MKL the built-in routines are used: Cholesky, Householder tridiagonalisation plus implicit QL (EISPACK tred2/tql2 lineage), cache-blocked gemm. The integral contractions themselves use no BLAS. With `BITE_BLAS=OPENBLAS` the same CBLAS/LAPACKE calls go to OpenBLAS (and a separate `lapacke` library where OpenBLAS has none) and use the caller's OpenBLAS thread settings; with `BITE_BLAS=ACCELERATE` they go to Accelerate's LAPACK, translated to column-major, and a one-thread request sets Accelerate's per-thread `BLASSetThreading` (macOS 15 and later) for the call only.
 
 `coulomb_matrix_ri(orb, aux, D, J, opt)` builds a `DensityFitter` with the Coulomb metric and the Auto solver, fits $c$ for every density, and computes $J = \sum_P c_P (\mu\nu|P)$ with `contract_3c_coefficients` (Coulomb, same `omega`). `DensityFitter::coulomb_matrix` always uses the Coulomb three-index integrals, whatever the metric.
 
@@ -1866,7 +1866,7 @@ The same holds for `coulomb_3c`, `coulomb_4c`, `build_jk`, the contracted Coulom
 
 **Code.**
 
-Source: `cmake/Options.cmake` lines 157–170
+Source: `cmake/Options.cmake` lines 184–197
 ```cpp
 # Warnings, arch and fp-contract on every target; runtime + BLAS on the library
 # (PUBLIC, so test executables inherit them). Never -ffast-math.

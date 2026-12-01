@@ -308,4 +308,7 @@ TEST_CASE("ao_shell_radii: deriv = 0 unchanged, deriv bounds values and derivati
     }
   }
   CHECK_THROWS_AS(ao_shell_radii(random_basis(rng, {{0, 1, 1}}, Angular::Spherical), 1e-6, 3), std::invalid_argument);
+  // a threshold the bound never drops under would search outward forever
+  for (double bad : {0.0, -1e-6, std::numeric_limits<double>::quiet_NaN()})
+    CHECK_THROWS_AS(ao_shell_radii(random_basis(rng, {{0, 1, 1}}, Angular::Spherical), bad), std::invalid_argument);
 }
