@@ -599,6 +599,11 @@ derivative mask gave ratios of 0.57 and 0.54. The warmed public `DerivEngine` ga
 The benchmark now labels the cached results separately. Different consecutive bra pairs still
 miss the engine's one-entry cache.
 
+The corresponding warmed energy `Engine` took 0.67 and 0.46 times libcint for (dd|f) and (ff|g).
+In a same-binary comparison with the previous engine, comparing the cached shell fields directly
+took 0.88, 0.95 and 0.99 times the previous median for (pp|d), (dd|f) and (ff|g), with bit-identical
+energies. Alternating between two bra pairs took 0.99–1.00 times the previous median.
+
 ### Two-centre Coulomb driver setup
 
 Decane/def2-universal-jkfit with one thread and default screening took 19.04 ms per full matrix

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/portability.hpp"
+#include "drivers/shell_pair_key.hpp"
 #include "integrals/kernels.hpp"
 
 namespace bite {
@@ -22,46 +23,27 @@ struct Engine::Impl {
   // on, compared by value, so a caller may reuse or modify its buffers freely between calls.
   kernel::Workspace pair_ws;
   kernel::ShellPairData pair{};
-  bool pair_valid = false;
-  std::vector<double> pair_key;
-  std::vector<double> key_tmp;
+  drv::ShellPairKey pair_key;
 
-  static void append_key(std::vector<double>& k, const ShellView& s) {
-    k.push_back(static_cast<double>(s.l));
-    k.push_back(static_cast<double>(s.nprim));
-    k.push_back(static_cast<double>(s.ncontr));
-    k.insert(k.end(), s.center, s.center + 3);
-    k.insert(k.end(), s.exps, s.exps + s.nprim);
-    k.insert(k.end(), s.coefs, s.coefs + static_cast<std::size_t>(s.nprim) * static_cast<std::size_t>(s.ncontr));
-  }
   const kernel::ShellPairData& pair_data(const ShellView& a, const ShellView& b) {
-    key_tmp.clear();
-    append_key(key_tmp, a);
-    append_key(key_tmp, b);
-    if (pair_valid && key_tmp == pair_key) return pair;
-    pair_valid = false;
+    if (pair_key.matches(a, b)) return pair;
+    pair_key.clear();
     pair_ws.release(kernel::Workspace::Mark{});
     pair = kernel::make_shell_pair_data(a, b, ang, pair_ws);
-    pair_key.swap(key_tmp);
-    pair_valid = true;
+    pair_key.save(a, b);
     return pair;
   }
 
   // ---- int a b c: overlap pair data of the last (a, b), same caching rule as pair_data ----------
   kernel::Workspace ov_ws;
   kernel::OverlapPairData ov_pair{};
-  bool ov_valid = false;
-  std::vector<double> ov_key;
+  drv::ShellPairKey ov_key;
   const kernel::OverlapPairData& overlap_pair_data(const ShellView& a, const ShellView& b) {
-    key_tmp.clear();
-    append_key(key_tmp, a);
-    append_key(key_tmp, b);
-    if (ov_valid && key_tmp == ov_key) return ov_pair;
-    ov_valid = false;
+    if (ov_key.matches(a, b)) return ov_pair;
+    ov_key.clear();
     ov_ws.release(kernel::Workspace::Mark{});
     ov_pair = kernel::make_overlap_pair_data(a, b, ang, ov_ws);
-    ov_key.swap(key_tmp);
-    ov_valid = true;
+    ov_key.save(a, b);
     return ov_pair;
   }
 
@@ -76,7 +58,7 @@ struct Engine::Impl {
   }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   std::span<double> prepare(std::size_t n) {
-    detail::guard_double_allocation(n);
+    if (n > buf.size()) detail::guard_double_allocation(n);
     buf.resize(n);
     return {buf.data(), n};
   }

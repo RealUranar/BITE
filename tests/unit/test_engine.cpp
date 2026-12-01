@@ -116,6 +116,33 @@ TEST_CASE("Engine span lifetime and move semantics") {
   static_assert(std::is_nothrow_move_constructible_v<Engine>);
 }
 
+TEST_CASE("Engine caches detect edits to shell buffers in place") {
+  const Angular ang = Angular::Cartesian;
+  const Basis basis({{1, {0.0, 0.1, 0.2}, {0.8}, {1.0}},
+                     {2, {0.9, 0.2, 0.3}, {1.0}, {1.0}},
+                     {1, {0.3, 0.4, 0.5}, {0.9}, {1.0}}}, ang);
+  ShellView a = basis.shell(0);
+  double center[] = {a.center[0], a.center[1], a.center[2]};
+  double exponent = a.exps[0], coefficient = a.coefs[0];
+  a.center = center;
+  a.exps = &exponent;
+  a.coefs = &coefficient;
+  const auto b = basis.shell(1), c = basis.shell(2);
+  Engine engine(ang);
+  DerivEngine deriv(ang);
+  for (int step = 0; step < 4; ++step) {
+    Engine fresh(ang);
+    DerivEngine fresh_deriv(ang);
+    CHECK(to_vec(engine.coulomb(a, b, c)) == to_vec(fresh.coulomb(a, b, c)));
+    CHECK(to_vec(engine.overlap(a, b, c)) == to_vec(fresh.overlap(a, b, c)));
+    CHECK(to_vec(deriv.coulomb(a, b, c)) == to_vec(fresh_deriv.coulomb(a, b, c)));
+    CHECK(to_vec(deriv.overlap(a, b, c)) == to_vec(fresh_deriv.overlap(a, b, c)));
+    if (step == 0) center[1] += 0.5;
+    if (step == 1) exponent *= 1.5;
+    if (step == 2) coefficient *= 0.5;
+  }
+}
+
 TEST_CASE("Engine rejects malformed arguments") {
   const Basis b = make_basis(water(), load("def2-svp"), Angular::Spherical);
   Engine eng(Angular::Spherical);

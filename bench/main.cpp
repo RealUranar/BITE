@@ -1219,15 +1219,27 @@ void suite_deriv_blocks(Ctx& c, std::vector<DerivPairing>& pairing) {
           add("micro " + cls + " ip" + std::to_string(which), cls + " int3c2e", dn);
         }
         if (K == 1 && ls[0] == ls[1]) {
-          // Give each probe its own warmed Engine so the next call shares its bra.
+          // Give each probe its own warmed engines so the next call shares its bra.
           kernel::Workspace pair_ws;
           std::vector<kernel::DerivPair> pairs;
+          std::vector<Engine> energies;
           std::vector<DerivEngine> engines;
           for (const Tup& t : tuples) {
             pairs.push_back(kernel::make_deriv_pair(V(t.s[0]), V(t.s[1]), kSph, kernel::kPairNeedAll, pair_ws));
+            energies.emplace_back(kSph);
+            energies.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
             engines.emplace_back(kSph);
             engines.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
           }
+          LcCtx lc_energy(env);
+          lc_energy.make_opt(int3c2e_optimizer);
+          c.run(S, cls + " int3c2e warm Engine", tuples,
+                [&](const Tup& t, double* o) {
+                  const auto result =
+                      energies[static_cast<std::size_t>(t.s[0])].coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
+                  std::copy(result.begin(), result.end(), o);
+                },
+                [&](const Tup& t, double* o, double* ca) { return lc_energy.call(int3c2e_sph, t, o, ca); }, true);
           LcCtx lc(env);
           lc.make_opt(int3c2e_ip1_optimizer);
           const auto reference = [&](const Tup& t, double* o, double* ca) {
