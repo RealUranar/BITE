@@ -78,8 +78,8 @@ TEST_CASE("pnucp vs libcint: random shells, l = 0..6, general contractions, inte
         const std::vector<PointCharge> q = {{1.0, shells[0].center}, {3.0, {ux(rng), ux(rng), ux(rng)}}};
         // la + lb > 8: libcint-limited as in test_one_electron.cpp (its nuclear integrals for la = lb = 7, which
         // pnucp of two l = 6 shells needs, are 1.8e-9 off the 70-digit values; ours 6e-15). Measured here:
-        // 5.7e-10 at la = lb = 6. shortcut: no arbiter for pnucp (the prototype kernels have none), so this
-        // bound rests on that measurement, not on a second opinion per case; add one if it ever fails again.
-        check("random la=" + std::to_string(la) + " lb=" + std::to_string(lb), b, q, la + lb > 8 ? 1e-8 : 1e-10);
+        // 5.7e-10 at la = lb = 6. The high-l property test separately checks pnucp against 50-digit
+        // nuclear-attraction differences for selected elements.
+        check("random la=" + std::to_string(la) + " lb=" + std::to_string(lb), b, q, la + lb > 8 ? 2e-9 : 1e-10);
       }
 }

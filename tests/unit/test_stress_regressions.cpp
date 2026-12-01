@@ -218,6 +218,34 @@ TEST_CASE("maximum angular momentum: (10,10|10,10), (10,10|10,0) and clean failu
   }
 }
 
+TEST_CASE("maximum angular momentum: Cartesian (10,10|10,10) against 50-digit samples") {
+  const Basis basis({make_shell(10, {0.0, 0.125, -0.125}, {1.25}),
+                     make_shell(10, {0.375, -0.25, 0.25}, {0.8125})},
+                    Angular::Cartesian, Normalization::Raw);
+  Engine engine(Angular::Cartesian);
+  const auto block = engine.coulomb(basis.shell(0), basis.shell(1), basis.shell(0), basis.shell(1));
+  constexpr std::size_t n = 66;
+  REQUIRE(block.size() == n * n * n * n);
+  struct Sample {
+    std::size_t i, j, k, l;
+    double value;
+  };
+  // tests/stress/hp_ref.py with pair_terms restricted to each sampled Cartesian component pair.
+  constexpr Sample samples[] = {
+      {0, 0, 0, 0, 3.90115363464873862e+5}, {0, 0, 65, 65, 1.51153950750826102e+5},
+      {0, 11, 22, 33, -3.32169638394083084e-5}, {10, 26, 10, 26, 1.05830842325529280e-3},
+      {14, 50, 59, 2, 1.78715237254019947e-4}, {36, 36, 36, 36, 2.18760919237523064e+1},
+      {55, 65, 31, 20, 6.98269943715507460e-2}, {65, 65, 65, 65, 3.90115363464873862e+5}};
+  for (const Sample& s : samples) {
+    CAPTURE(s.i);
+    CAPTURE(s.j);
+    CAPTURE(s.k);
+    CAPTURE(s.l);
+    const double value = block[((s.i * n + s.j) * n + s.k) * n + s.l];
+    CHECK(std::abs(value - s.value) <= 2e-11 * std::abs(s.value));
+  }
+}
+
 TEST_CASE("size computations do not overflow") {
   // nbf = 1000 * 66 = 66000: nbf^4 does not fit in 64 bits -> clean std::length_error, not a wrapped size
   std::vector<double> co(1000, 1.0);

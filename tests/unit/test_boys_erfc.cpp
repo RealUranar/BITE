@@ -92,8 +92,8 @@ TEST_CASE("boys_erfc: batch lanes are bit-identical to the scalar call (mixed re
   const auto ref = load_ref();
   std::vector<std::size_t> idx(ref.size());
   std::iota(idx.begin(), idx.end(), std::size_t{0});
-  std::mt19937 rng(7);
-  std::shuffle(idx.begin(), idx.end(), rng);
+  std::mt19937_64 rng(7);
+  bite::testing::shuffle(idx.begin(), idx.end(), rng);
   for (int mmax : {0, 5, 13, 40}) {
     for (std::size_t n : {std::size_t{1}, std::size_t{3}, std::size_t{16}, std::size_t{37}, ref.size()}) {
       std::vector<double> T(n), u(n), w(n);
@@ -136,8 +136,8 @@ TEST_CASE("boys_erfc: limits u -> 0 (plain Boys) and T = 0 (closed form)") {
 
 TEST_CASE("erfc Hermite seeds: direct values, scalar == batch, erf + erfc = 1/r") {
   using namespace bite::md;
-  std::mt19937 rng(11);
-  std::uniform_real_distribution<double> U(0.0, 1.0);  // 32-bit engine: std's, any data will do here
+  std::mt19937_64 rng(11);
+  bite::testing::uniform_real_distribution<double> U(0.0, 1.0);
   const int L = 8;
   const std::size_t n = 29;
   for (double omega : {-0.3, -5.0, -1000.0}) {

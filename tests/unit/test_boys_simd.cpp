@@ -83,7 +83,7 @@ TEST_CASE("boys_simd: accuracy against 30-digit reference, every mmax, mixed bat
   REQUIRE(rows.size() > 1000);
   // shuffle so that small, switch-region and large T share vectors
   std::mt19937_64 rng(31337);
-  std::shuffle(rows.begin(), rows.end(), rng);
+  bite::testing::shuffle(rows.begin(), rows.end(), rng);
   const std::size_t n = rows.size();
   std::vector<double> T(n);
   for (std::size_t i = 0; i < n; ++i) T[i] = rows[i].T;

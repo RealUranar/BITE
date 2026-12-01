@@ -5,11 +5,13 @@
 // does not: there the "random" test cases were other cases (found 2026-11-30, unit.test_random_order). The
 // classes below reproduce libstdc++'s algorithms for std::mt19937_64, so the cases on Linux are bit for bit what
 // they were. Reals can still differ in the last digit between platforms where std::log is involved (normal).
-// Not covered: std::shuffle (its two uses only need some permutation).
+// The shuffle below fixes the permutation as well as the draw order.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 
@@ -72,6 +74,14 @@ class uniform_int_distribution {
  private:
   T a_, b_;
 };
+
+/// Fisher-Yates shuffle using the portable integer draws, from the end of the range to the front.
+template <class It, class G>
+void shuffle(It first, It last, G& g) {
+  using Diff = std::iter_difference_t<It>;
+  for (Diff n = last - first; n > 1; --n)
+    std::iter_swap(first + (n - 1), first + uniform_int_distribution<Diff>(0, n - 1)(g));
+}
 
 /// doubles uniform in [a, b)
 template <class T = double>
