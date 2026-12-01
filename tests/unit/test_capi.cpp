@@ -458,7 +458,7 @@ TEST_CASE("capi: engine blocks equal the C++ Engine; capacity handling") {
     ref = span_vec(eng.coulomb(a, b, c, 0.4));
     CHECK(same(got(ref.size()), ref));
     REQUIRE(bite_engine_overlap_3c(ce, co.h, ia, co.h, ib, cx.h, ic, buf.data(), cap, &nw) == 0);
-    ref = span_vec(eng.overlap(a, b, c));
+    ref = span_vec(eng.overlap_3c(a, b, c));
     CHECK(same(got(ref.size()), ref));
     REQUIRE(bite_engine_coulomb_4c(ce, co.h, ia, co.h, ib, co.h, ic % 12, co.h, id, 0.0, buf.data(), cap, &nw) == 0);
     ref = span_vec(eng.coulomb(a, b, o.shell(static_cast<std::size_t>(ic % 12)), d));

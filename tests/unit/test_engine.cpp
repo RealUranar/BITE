@@ -72,7 +72,7 @@ TEST_CASE("Engine blocks equal direct kernel calls") {
         kernel::coulomb_3c(a, b, c, -0.3, ang, ws, r3.data());
         CHECK(to_vec(eng.coulomb(a, b, c, -0.3)) == r3);
         kernel::overlap_3c(a, b, c, ang, ws, r3.data());
-        CHECK(to_vec(eng.overlap(a, b, c)) == r3);
+        CHECK(to_vec(eng.overlap_3c(a, b, c)) == r3);
         Vec r4(n4);
         kernel::coulomb_4c(a, b, c, d, 0.0, ang, ws, r4.data());
         CHECK(to_vec(eng.coulomb(a, b, c, d)) == r4);
@@ -134,9 +134,9 @@ TEST_CASE("Engine caches detect edits to shell buffers in place") {
     Engine fresh(ang);
     DerivEngine fresh_deriv(ang);
     CHECK(to_vec(engine.coulomb(a, b, c)) == to_vec(fresh.coulomb(a, b, c)));
-    CHECK(to_vec(engine.overlap(a, b, c)) == to_vec(fresh.overlap(a, b, c)));
+    CHECK(to_vec(engine.overlap_3c(a, b, c)) == to_vec(fresh.overlap_3c(a, b, c)));
     CHECK(to_vec(deriv.coulomb(a, b, c)) == to_vec(fresh_deriv.coulomb(a, b, c)));
-    CHECK(to_vec(deriv.overlap(a, b, c)) == to_vec(fresh_deriv.overlap(a, b, c)));
+    CHECK(to_vec(deriv.overlap_3c(a, b, c)) == to_vec(fresh_deriv.overlap_3c(a, b, c)));
     if (step == 0) center[1] += 0.5;
     if (step == 1) exponent *= 1.5;
     if (step == 2) coefficient *= 0.5;
@@ -149,15 +149,15 @@ TEST_CASE("Engine rejects malformed arguments") {
   const ShellView good = b.shell(0);
   ShellView bad = good;
   bad.l = 11;
-  CHECK_THROWS_AS(eng.overlap(good, bad), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.overlap(good, bad), std::invalid_argument);
   bad = good;
   bad.exps = nullptr;
-  CHECK_THROWS_AS(eng.coulomb(good, good, bad), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.coulomb(good, good, bad), std::invalid_argument);
   bad = good;
   bad.nprim = 0;
-  CHECK_THROWS_AS(eng.kinetic(bad, good), std::invalid_argument);
-  CHECK_THROWS_AS(eng.multipole(good, good, {0, 0, 0}, 5), std::invalid_argument);
-  CHECK_THROWS_AS(eng.multipole(good, good, {0, 0, 0}, -1), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.kinetic(bad, good), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.multipole(good, good, {0, 0, 0}, 5), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.multipole(good, good, {0, 0, 0}, -1), std::invalid_argument);
   // the engine stays usable after an exception
   CHECK(eng.overlap(good, good).size() == bd(good, Angular::Spherical) * bd(good, Angular::Spherical));
 }

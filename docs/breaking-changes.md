@@ -22,13 +22,17 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- The C++ shell-block methods `Engine::overlap(a, b, c)` and `DerivEngine::overlap(a, b, c)` are now
+  named `overlap_3c(a, b, c)`, matching the tensor driver and C API. Rename three-argument engine calls.
+  The two-argument methods keep their names. Both engines mark their returned integral spans
+  `[[nodiscard]]`. Use the span or cast the call to `void` if warming a cache intentionally.
 - The C API rejects a NaN or infinite threshold in rigorous or estimated screening mode. Use
   `BITE_SCREEN_OFF` to disable screening, or pass a finite cutoff. A zero-initialised options struct
   selects `BITE_SCREEN_OFF`.
 - On large MKL Cholesky problems the Q-range `b_tensor_pairs` overload uses tiled multiplication.
   The result may differ from earlier builds in the last bits. Slices still match an explicit
   `[0, naux)` call bit for bit. Callers need no source changes.
-- No existing function changed its interface or its results beyond rounding (wave of 2026-11-29: B tensor,
+- The tuning work of 2026-11-29 did not change results beyond rounding (B tensor,
   `pnucp`, `point_potential`, `coulomb_4c_gradient`, `StoredJK::contract`, `ao_values`; largest difference
   from the previous code 1.1e-13 at max|B| 1.87 in the B tensor, 1e-14 or less elsewhere).
   What to change on your side: nothing.
@@ -73,10 +77,9 @@ Additions:
 - `DensityFitter::half_transform_pairs(orb, pairs, nvec, C, Z)`: `Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q]`
   for both triangles of the listed pairs, without storing B. `Z` is accumulated into: zero it first.
 
-Planned or likely, not done: nothing decided. Candidates that would break source compatibility when they
-come (see `HANDOVER.md` section 8, item 6): `int natom` and atom indices to `std::size_t`; one name for the
-three-centre overlap (`Engine::overlap(a,b,c)` versus driver `overlap_3c`); argument order of `fit_density`;
-`ShellPair` members as `std::size_t`; a size or version field in the C options struct.
+Atom labels use a signed type for the absent-atom sentinel. `ShellPair` uses compact, bounded indexes
+for pair lists. `fit_density(orb, aux, D, opt)` follows the basis order used by the other fitting drivers
+and by the C API.
 
 ---
 

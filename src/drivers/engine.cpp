@@ -154,7 +154,7 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   return out;
 }
 
-std::span<const double> Engine::overlap(const ShellView& a, const ShellView& b, const ShellView& c) {
+std::span<const double> Engine::overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c) {
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");

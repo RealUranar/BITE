@@ -183,7 +183,7 @@ function indices `offset(i)+p`, `offset(j)+q`) is at `base_b + (p*dim(j) + q)*na
 |---|---|---|
 | `overlap(a,b)`, `kinetic(a,b)`, `nuclear(a,b,q)`, `coulomb(a,b)` | `[a][b]` | `dim a * dim b` |
 | `multipole(a,b,O,order)` | `[comp][a][b]` | `ncomp dim a dim b` |
-| `coulomb(a,b,c)`, `overlap(a,b,c)` | `[a][b][c]` | `dim a dim b dim c` |
+| `coulomb(a,b,c)`, `overlap_3c(a,b,c)` | `[a][b][c]` | `dim a dim b dim c` |
 | `coulomb(a,b,c,d)` | `[a][b][c][d]` | product of the four dims |
 
 with `dim(s) = Engine::dim(s) = s.nfunc`. The block elements correspond to the global indices
@@ -198,7 +198,7 @@ Derivative components come first: `[centre][xyz]` for blocks, `[xyz]` for the wh
 | `DerivEngine::overlap/kinetic/nuclear/coulomb(a,b)` | `[2][3][a][b]` (centres A, B) | `((c*3 + x)*da + p)*db + q` |
 | `DerivEngine::nuclear_all(a,b,q)` | `[2+nq][3][a][b]` (A, B, charge 0..nq-1) | same with `c < 2+nq` |
 | `DerivEngine::multipole(a,b,O,order)` | `[2][3][ncomp][a][b]` | `(((c*3 + x)*ncomp + k)*da + p)*db + q` |
-| `DerivEngine::coulomb(a,b,c)`, `overlap(a,b,c)` | `[3][3][a][b][c]` (A, B, C) | |
+| `DerivEngine::coulomb(a,b,c)`, `overlap_3c(a,b,c)` | `[3][3][a][b][c]` (A, B, C) | |
 | `DerivEngine::coulomb(a,b,c,d)` | `[4][3][a][b][c][d]` | |
 | `overlap_deriv`, `kinetic_deriv`, `nuclear_deriv` | `[3][mu][nu]` | `(x*n + mu)*n + nu` |
 | `multipole_deriv` | `[3][comp][mu][nu]` | `((x*ncomp + k)*n + mu)*n + nu` |

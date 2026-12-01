@@ -428,7 +428,7 @@ inline std::span<const double> eval_block(Engine& e, const Dataset& d, std::span
   if (d.op == "kinetic") return e.kinetic(s[0], s[1]);
   if (d.op == "nuclear") return e.nuclear(s[0], s[1], q);
   if (d.op == "coulomb_3c") return e.coulomb(s[0], s[1], s[2], d.omega);
-  if (d.op == "overlap_3c") return e.overlap(s[0], s[1], s[2]);
+  if (d.op == "overlap_3c") return e.overlap_3c(s[0], s[1], s[2]);
   if (d.op == "coulomb_4c") return e.coulomb(s[0], s[1], s[2], s[3], d.omega);
   throw std::runtime_error("operator not supported for sampled data: " + d.op);
 }

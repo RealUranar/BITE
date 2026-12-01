@@ -453,7 +453,7 @@ int bite_engine_overlap_3c(bite_engine* e, const bite_basis* ba, int64_t ia, con
   return guard([&] {
     const bite::ShellView a = shell_of(e, ba, ia), b = shell_of(e, bb, ib), c = shell_of(e, bc, ic);
     engine_block(mul(dim_of(e, a), dim_of(e, b), dim_of(e, c)), out, nout, nwritten,
-                 [&] { return e->engine.overlap(a, b, c); });
+                 [&] { return e->engine.overlap_3c(a, b, c); });
   });
 }
 int bite_engine_coulomb_4c(bite_engine* e, const bite_basis* ba, int64_t ia, const bite_basis* bb, int64_t ib,

@@ -151,7 +151,7 @@ std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView
   return impl_->result();
 }
 
-std::span<const double> DerivEngine::overlap(const ShellView& a, const ShellView& b, const ShellView& c) {
+std::span<const double> DerivEngine::overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c) {
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");

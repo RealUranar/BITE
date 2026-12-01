@@ -77,9 +77,9 @@ TEST_CASE("first use of all static tables from 32 threads gives identical result
     add(e.coulomb(b.shell(2), b.shell(0), 0.0));
     add(e.coulomb(b.shell(0), b.shell(1), b.shell(2), -0.3));
     add(e.coulomb(b.shell(0), b.shell(1), b.shell(2), b.shell(3), 0.4));
-    add(e.overlap(b.shell(0), b.shell(1), b.shell(2)));
+    add(e.overlap_3c(b.shell(0), b.shell(1), b.shell(2)));
     add(ec.coulomb(bc.shell(0), bc.shell(1), bc.shell(1), bc.shell(0)));
-    add(ec.overlap(bc.shell(0), bc.shell(1), bc.shell(0)));
+    add(ec.overlap_3c(bc.shell(0), bc.shell(1), bc.shell(0)));
     add(de.coulomb(b.shell(0), b.shell(1), b.shell(2)));
     add(de.overlap(b.shell(2), b.shell(1)));
     add(de.nuclear_all(b.shell(1), b.shell(3), q));
@@ -214,7 +214,7 @@ TEST_CASE("maximum angular momentum: (10,10|10,10), (10,10|10,0) and clean failu
   if (!BITE_TEST_ASAN) {
     std::vector<double> co(12, 1.0);
     const Basis big({make_shell(10, {0, 0, 0}, {1.0}, co, 12)}, Angular::Cartesian);
-    CHECK_THROWS(ec.coulomb(big.shell(0), big.shell(0), big.shell(0), big.shell(0)));
+    CHECK_THROWS((void)ec.coulomb(big.shell(0), big.shell(0), big.shell(0), big.shell(0)));
   }
 }
 

@@ -160,7 +160,7 @@ int bite_deriv_engine_overlap_3c(bite_deriv_engine* e, const bite_basis* ba, int
   return guard([&] {
     const bite::ShellView a = dshell(e, ba, ia), b = dshell(e, bb, ib), c = dshell(e, bc, ic);
     dengine_block(mul(9, mul(ddim(e, a), ddim(e, b), ddim(e, c))), out, nout, nwritten,
-                  [&] { return e->engine.overlap(a, b, c); });
+                  [&] { return e->engine.overlap_3c(a, b, c); });
   });
 }
 int bite_deriv_engine_coulomb_4c(bite_deriv_engine* e, const bite_basis* ba, int64_t ia, const bite_basis* bb,

@@ -21,7 +21,7 @@
 //   overlap(a,b), kinetic(a,b), nuclear(a,b,q), coulomb(a,b)   [2][3][a][b]         centres A, B
 //   nuclear_all(a,b,q)                                          [2+nq][3][a][b]      A, B, charge 0..nq-1
 //   multipole(a,b,O,order)                                      [2][3][ncomp][a][b]  A, B
-//   coulomb(a,b,c), overlap(a,b,c)                              [3][3][a][b][c]      A, B, C
+//   coulomb(a,b,c), overlap_3c(a,b,c)                           [3][3][a][b][c]      A, B, C
 //   coulomb(a,b,c,d)                                            [4][3][a][b][c][d]   A, B, C, D
 // All centres are returned; translational invariance (sum over centres = 0 for overlap, kinetic, Coulomb,
 // three-centre overlap; A + B + sum of charges = 0 for nuclear_all) is used internally to save one centre
@@ -117,23 +117,26 @@ class DerivEngine {
   Angular angular() const noexcept;
   int dim(const ShellView& s) const noexcept;
 
-  std::span<const double> overlap(const ShellView& a, const ShellView& b);            ///< [2][3][a][b]
-  std::span<const double> kinetic(const ShellView& a, const ShellView& b);            ///< [2][3][a][b]
+  [[nodiscard]] std::span<const double> overlap(const ShellView& a, const ShellView& b);  ///< [2][3][a][b]
+  [[nodiscard]] std::span<const double> kinetic(const ShellView& a, const ShellView& b);  ///< [2][3][a][b]
   /// function-centre part, [2][3][a][b]
-  std::span<const double> nuclear(const ShellView& a, const ShellView& b, std::span<const PointCharge> charges);
+  [[nodiscard]] std::span<const double> nuclear(const ShellView& a, const ShellView& b,
+                                                 std::span<const PointCharge> charges);
   /// function centres and every charge position, [2 + ncharge][3][a][b]
-  std::span<const double> nuclear_all(const ShellView& a, const ShellView& b, std::span<const PointCharge> charges);
+  [[nodiscard]] std::span<const double> nuclear_all(const ShellView& a, const ShellView& b,
+                                                     std::span<const PointCharge> charges);
   /// [2][3][ncomp][a][b], order 0..4
-  std::span<const double> multipole(const ShellView& a, const ShellView& b, const std::array<double, 3>& origin,
-                                    int order);
-  std::span<const double> coulomb(const ShellView& a, const ShellView& b, double omega = 0.0);  ///< [2][3][a][b]
+  [[nodiscard]] std::span<const double> multipole(const ShellView& a, const ShellView& b,
+                                                   const std::array<double, 3>& origin, int order);
+  [[nodiscard]] std::span<const double> coulomb(const ShellView& a, const ShellView& b, double omega = 0.0);  ///< [2][3][a][b]
   /// (ab|c): [3][3][a][b][c]
-  std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c, double omega = 0.0);
+  [[nodiscard]] std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
+                                                 double omega = 0.0);
   /// (ab|cd): [4][3][a][b][c][d]
-  std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c, const ShellView& d,
-                                  double omega = 0.0);
+  [[nodiscard]] std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
+                                                 const ShellView& d, double omega = 0.0);
   /// int a b c: [3][3][a][b][c]
-  std::span<const double> overlap(const ShellView& a, const ShellView& b, const ShellView& c);
+  [[nodiscard]] std::span<const double> overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c);
 
  private:
   struct Impl;
