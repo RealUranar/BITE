@@ -76,11 +76,7 @@ struct Engine::Impl {
   }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   std::span<double> prepare(std::size_t n) {
-    // A block larger than the machine's memory fails here on every system: Windows refuses the allocation,
-    // Linux with overcommit would grant it and kill the process while resize() fills it.
-    // shortcut: only the Engine's block buffer is guarded; the drivers' vector overloads still rely on the
-    // allocator (a job memory limit below the physical memory is not seen either). Guard them when needed.
-    if (n > detail::physical_memory_bytes() / sizeof(double)) throw std::bad_alloc();
+    detail::guard_double_allocation(n);
     buf.resize(n);
     return {buf.data(), n};
   }

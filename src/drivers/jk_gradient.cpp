@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
@@ -374,9 +375,11 @@ std::vector<double> coulomb_4c_gradient(const Basis& orb, std::span<const double
     if (a < 0) throw std::invalid_argument("bite: gradient helpers need Shell::atom >= 0 on every shell");
     m = std::max(m, a);
   }
-  std::vector<double> r(3 * static_cast<size_t>(m + 1));
+  if (m == std::numeric_limits<int>::max()) throw std::invalid_argument("bite: too many atoms");
+  const int natom = m + 1;
+  auto r = detail::result_buffer({3, static_cast<size_t>(natom)});
   coulomb_4c_gradient(orb, nterm, Da.data(), Db.data(), cj.empty() ? nullptr : cj.data(),
-                      ck.empty() ? nullptr : ck.data(), m + 1, r.data(), opt);
+                      ck.empty() ? nullptr : ck.data(), natom, r.data(), opt);
   return r;
 }
 

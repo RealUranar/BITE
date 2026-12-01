@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "bite/derivatives.hpp"
+#include "core/portability.hpp"
 #include "integrals/deriv_kernels.hpp"
 
 namespace bite {
@@ -77,6 +78,7 @@ struct DerivEngine::Impl {
   }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   double* prepare(std::size_t n) {
+    detail::guard_double_allocation(n);
     buf.resize(n);
     return buf.data();
   }

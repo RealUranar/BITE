@@ -2,6 +2,13 @@
 
 #include <cstdint>
 
+#if defined(__linux__)
+#include <algorithm>
+#include <fstream>
+
+#include "core/cgroup_memory.hpp"
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -31,6 +38,23 @@ std::size_t query_physical_memory() noexcept {
 std::size_t physical_memory_bytes() noexcept {
   static const std::size_t bytes = query_physical_memory();   // asked once: the Engine checks it per block
   return bytes;
+}
+
+std::size_t allocation_limit_bytes() noexcept {
+#if defined(__linux__)
+  static const std::size_t limit = []() noexcept {
+    const auto physical = physical_memory_bytes();
+    try {
+      std::ifstream membership("/proc/self/cgroup"), mounts("/proc/self/mountinfo");
+      return std::min(physical, cgroup_memory_limit(membership, mounts));
+    } catch (...) {
+      return physical;
+    }
+  }();
+  return limit;
+#else
+  return physical_memory_bytes();
+#endif
 }
 
 }  // namespace bite::detail

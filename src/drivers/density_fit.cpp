@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
 #include "bite/density_fitting.hpp"
@@ -91,7 +92,7 @@ void function_integrals(const Basis& basis, double* out) {
 }
 
 std::vector<double> function_integrals(const Basis& basis) {
-  std::vector<double> r(basis.nbf());
+  auto r = detail::result_buffer({basis.nbf()});
   function_integrals(basis, r.data());
   return r;
 }
@@ -308,7 +309,7 @@ std::vector<double> DensityFitter::fit(const Basis& orb, std::span<const double>
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
     throw std::invalid_argument("bite::DensityFitter::fit: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
-  std::vector<double> c(nd * impl_->n);
+  auto c = detail::result_buffer({nd, impl_->n});
   if (results) results->assign(nd, FitResult{});
   fit(orb, nd, D.data(), c.data(), results ? results->data() : nullptr);
   return c;
@@ -317,7 +318,7 @@ std::vector<double> DensityFitter::fit(const Basis& orb, std::span<const double>
 void DensityFitter::coulomb_matrix(const Basis& orb, std::size_t ndens, const double* D, double* J) const {
   const size_t nb = orb.nbf();
   drv::ctr::require_ptr(J, ndens * nb * nb, "J");
-  std::vector<double> c(ndens * impl_->n);
+  auto c = detail::result_buffer({ndens, impl_->n});
   fit(orb, ndens, D, c.data());
   contract_3c_coefficients(orb, impl_->aux, FitMetric::Coulomb, ndens, c.data(), J, impl_->opt.exec);
 }
@@ -487,7 +488,7 @@ void DensityFitter::b_tensor_packed(const Basis& orb, double* out) const {
 }
 
 std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
-  std::vector<double> B(orb.nbf() * (orb.nbf() + 1) / 2 * impl_->n);
+  auto B = detail::result_buffer({detail::triangle_size(orb.nbf()), impl_->n});
   b_tensor_packed(orb, B.data());
   return B;
 }
@@ -629,7 +630,7 @@ std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::s
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
     throw std::invalid_argument("bite::coulomb_matrix_ri: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
-  std::vector<double> J(nd * n2);
+  auto J = detail::result_buffer({nd, n2});
   coulomb_matrix_ri(orb, aux, nd, D.data(), J.data(), opt);
   return J;
 }

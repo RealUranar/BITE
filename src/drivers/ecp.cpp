@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
 #include "integrals/ecp_kernel.hpp"
@@ -358,7 +359,7 @@ void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, co
 }
 
 std::vector<double> ecp(const Basis& basis, std::span<const EcpCenter> centers, const ExecOptions& opt) {
-  std::vector<double> r(basis.nbf() * basis.nbf());
+  auto r = detail::result_buffer({basis.nbf(), basis.nbf()});
   ecp(basis, centers, r.data(), opt);
   return r;
 }
@@ -374,7 +375,7 @@ std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> 
   int na = 0;
   for (std::size_t i = 0; i < basis.nshell(); ++i) na = std::max(na, basis.shell(i).atom + 1);
   for (const EcpCenter& c : centers) na = std::max(na, c.atom + 1);
-  std::vector<double> r(3 * static_cast<std::size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<std::size_t>(na)});
   ecp_gradient(basis, centers, D.data(), na, r.data(), opt);
   return r;
 }

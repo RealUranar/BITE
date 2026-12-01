@@ -58,4 +58,11 @@ inline void aligned_free(void* p) noexcept {
 /// while the block is filled, so callers that size a block from user input compare against this first.
 std::size_t physical_memory_bytes() noexcept;
 
+/// Smaller of installed memory and the process's Linux cgroup memory limit, sampled on first use.
+std::size_t allocation_limit_bytes() noexcept;
+
+inline void guard_double_allocation(std::size_t count) {
+  if (count > allocation_limit_bytes() / sizeof(double)) throw std::bad_alloc();
+}
+
 }  // namespace bite::detail

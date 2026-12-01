@@ -10,6 +10,7 @@
 
 #include "bite/engine.hpp"
 #include "bite/relativistic.hpp"
+#include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/pnucp_kernel.hpp"
 #include "math/cart2sph.hpp"
@@ -54,7 +55,7 @@ void pnucp(const Basis& basis, std::span<const PointCharge> charges, double* out
 }
 
 std::vector<double> pnucp(const Basis& basis, std::span<const PointCharge> charges, const ExecOptions& opt) {
-  std::vector<double> w(basis.nbf() * basis.nbf());
+  auto w = detail::result_buffer({basis.nbf(), basis.nbf()});
   pnucp(basis, charges, w.data(), opt);
   return w;
 }

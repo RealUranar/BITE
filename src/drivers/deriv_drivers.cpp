@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
 #include "bite/config.hpp"
@@ -674,63 +675,63 @@ void coulomb_4c_deriv(const Basis& orb, double* out, const ExecOptions& opt) {
 // ---- vector overloads -------------------------------------------------------------------------------------
 
 std::vector<double> overlap_deriv(const Basis& basis, const ExecOptions& opt) {
-  std::vector<double> r(3 * basis.nbf() * basis.nbf());
+  auto r = detail::result_buffer({3, basis.nbf(), basis.nbf()});
   overlap_deriv(basis, r.data(), opt);
   return r;
 }
 std::vector<double> kinetic_deriv(const Basis& basis, const ExecOptions& opt) {
-  std::vector<double> r(3 * basis.nbf() * basis.nbf());
+  auto r = detail::result_buffer({3, basis.nbf(), basis.nbf()});
   kinetic_deriv(basis, r.data(), opt);
   return r;
 }
 std::vector<double> nuclear_deriv(const Basis& basis, std::span<const PointCharge> charges, const ExecOptions& opt) {
-  std::vector<double> r(3 * basis.nbf() * basis.nbf());
+  auto r = detail::result_buffer({3, basis.nbf(), basis.nbf()});
   nuclear_deriv(basis, charges, r.data(), opt);
   return r;
 }
 std::vector<double> multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, int order,
                                     const ExecOptions& opt) {
   if (order < 0 || order > 4) throw std::invalid_argument("bite::multipole_deriv: order must be in [0, 4]");
-  std::vector<double> r(3 * static_cast<size_t>(kernel::multipole_ncomp(order)) * basis.nbf() * basis.nbf());
+  auto r = detail::result_buffer({3, static_cast<size_t>(kernel::multipole_ncomp(order)), basis.nbf(), basis.nbf()});
   multipole_deriv(basis, origin, order, r.data(), opt);
   return r;
 }
 std::vector<double> nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charges,
                                          std::span<const double> D, const ExecOptions& opt) {
   if (D.size() != basis.nbf() * basis.nbf()) throw std::invalid_argument("bite::nuclear_charge_deriv: D must be nbf x nbf");
-  std::vector<double> r(3 * charges.size());
+  auto r = detail::result_buffer({3, charges.size()});
   nuclear_charge_deriv(basis, charges, D.data(), r.data(), opt);
   return r;
 }
 std::vector<double> coulomb_2c_deriv(const Basis& aux, const ExecOptions& opt) {
-  std::vector<double> r(3 * aux.nbf() * aux.nbf());
+  auto r = detail::result_buffer({3, aux.nbf(), aux.nbf()});
   coulomb_2c_deriv(aux, r.data(), opt);
   return r;
 }
 std::vector<double> coulomb_3c_deriv_orb(const Basis& orb, const Basis& aux, const ExecOptions& opt) {
-  std::vector<double> r(3 * orb.nbf() * orb.nbf() * aux.nbf());
+  auto r = detail::result_buffer({3, orb.nbf(), orb.nbf(), aux.nbf()});
   coulomb_3c_deriv_orb(orb, aux, r.data(), opt);
   return r;
 }
 std::vector<double> coulomb_3c_deriv_aux(const Basis& orb, const Basis& aux, const ExecOptions& opt) {
-  std::vector<double> r(3 * orb.nbf() * orb.nbf() * aux.nbf());
+  auto r = detail::result_buffer({3, orb.nbf(), orb.nbf(), aux.nbf()});
   coulomb_3c_deriv_aux(orb, aux, r.data(), opt);
   return r;
 }
 std::vector<double> overlap_3c_deriv_orb(const Basis& orb, const Basis& aux, const ExecOptions& opt) {
-  std::vector<double> r(3 * orb.nbf() * orb.nbf() * aux.nbf());
+  auto r = detail::result_buffer({3, orb.nbf(), orb.nbf(), aux.nbf()});
   overlap_3c_deriv_orb(orb, aux, r.data(), opt);
   return r;
 }
 std::vector<double> overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, const ExecOptions& opt) {
-  std::vector<double> r(3 * orb.nbf() * orb.nbf() * aux.nbf());
+  auto r = detail::result_buffer({3, orb.nbf(), orb.nbf(), aux.nbf()});
   overlap_3c_deriv_aux(orb, aux, r.data(), opt);
   return r;
 }
 std::vector<double> coulomb_4c_deriv(const Basis& orb, const ExecOptions& opt) {
   const size_t n = orb.nbf();
   if (n > 40000) throw std::length_error("bite::coulomb_4c_deriv: 3 nbf^4 elements exceed the addressable size");
-  std::vector<double> r(3 * n * n * n * n);
+  auto r = detail::result_buffer({3, n, n, n, n});
   coulomb_4c_deriv(orb, r.data(), opt);
   return r;
 }
@@ -928,14 +929,14 @@ void require_size(std::span<const double> v, size_t n, const char* what) {
 std::vector<double> overlap_gradient(const Basis& basis, std::span<const double> W, const ExecOptions& opt) {
   require_size(W, basis.nbf() * basis.nbf(), "overlap_gradient: W");
   const int na = natom_of(Shells(basis));
-  std::vector<double> r(3 * static_cast<size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<size_t>(na)});
   overlap_gradient(basis, W.data(), na, r.data(), opt);
   return r;
 }
 std::vector<double> kinetic_gradient(const Basis& basis, std::span<const double> D, const ExecOptions& opt) {
   require_size(D, basis.nbf() * basis.nbf(), "kinetic_gradient: D");
   const int na = natom_of(Shells(basis));
-  std::vector<double> r(3 * static_cast<size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<size_t>(na)});
   kinetic_gradient(basis, D.data(), na, r.data(), opt);
   return r;
 }
@@ -948,7 +949,7 @@ std::vector<double> nuclear_gradient(const Basis& basis, std::span<const PointCh
     na = std::max(na, static_cast<int>(charges.size()));
   else
     for (int a : charge_atom) na = std::max(na, a + 1);
-  std::vector<double> r(3 * static_cast<size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<size_t>(na)});
   nuclear_gradient(basis, charges, D.data(), charge_atom, na, r.data(), opt);
   return r;
 }
@@ -957,7 +958,7 @@ std::vector<double> coulomb_3c_gradient(const Basis& orb, const Basis& aux, std:
   require_size(D, orb.nbf() * orb.nbf(), "coulomb_3c_gradient: D");
   require_size(c, aux.nbf(), "coulomb_3c_gradient: c");
   const int na = std::max(natom_of(Shells(orb)), natom_of(Shells(aux)));
-  std::vector<double> r(3 * static_cast<size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<size_t>(na)});
   coulomb_3c_gradient(orb, aux, D.data(), c.data(), na, r.data(), opt);
   return r;
 }
@@ -966,7 +967,7 @@ std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double
   require_size(c, aux.nbf(), "coulomb_2c_gradient: c");
   require_size(c2, aux.nbf(), "coulomb_2c_gradient: c2");
   const int na = natom_of(Shells(aux));
-  std::vector<double> r(3 * static_cast<size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<size_t>(na)});
   coulomb_2c_gradient(aux, c.data(), c2.data(), na, r.data(), opt);
   return r;
 }
