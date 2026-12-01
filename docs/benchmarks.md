@@ -684,6 +684,29 @@ Requesting all columns took 27.3 ms before and 27.5 ms after. Each slice matched
 columns of the full-range batched result exactly, and all calls still computed the full three-centre
 integral rows.
 
+### Matrix multiplication after the B-tensor transform
+
+The local sucrose probe used the DUSK `bench/geom/sucrose.xyz` geometry, def2-SVP/def2-universal-jkfit,
+432 orbitals, 2,143 fitting functions, 53 occupied columns and six threads. It timed two representative
+direct RI-K batches of about 11,468 rows in one executable. The downstream step used DUSK's
+per-orbital row gather, 512-column tiles and single-threaded MKL products inside an OpenMP team.
+The occupied coefficients were deterministic synthetic values. The entries are medians of nine
+interleaved runs. The caller's MKL maximum thread count was checked before and after each step.
+
+| Batch | B-tensor transform | Build B (ms) | Downstream gather and matrix multiplication (ms) |
+|---|---|---:|---:|
+| 0 | All rows, plain triangular product | 459.6 | 40.14 |
+| 0 | Skip zero rows, plain product | 448.0 | 39.89 |
+| 0 | Skip zero rows, tiled product | 476.6 | 41.21 |
+| 3 | All rows, plain product | 487.5 | 51.26 |
+| 3 | Skip zero rows, plain product | 470.7 | 50.13 |
+| 3 | Skip zero rows, tiled product | 481.0 | 52.33 |
+
+With the tiles enabled, the downstream medians were 3.3–4.4% higher than with zero-row skipping alone.
+The largest absolute difference in the half-transformed tensor was 3.2e-13. This Windows probe covers
+individual batches at six threads. The 23-thread cluster result in the end-to-end DUSK HF run still
+needs a retest with the same three transform paths.
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Four-centre gradient Hermite R share
