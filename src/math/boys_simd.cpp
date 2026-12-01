@@ -311,7 +311,7 @@ BITE_SIMD_INLINE void boys_group(const Tab& tab, int mmax, double tsw, const vd*
   }
 }
 
-template <bool Fast>
+template <bool Fast, int Group = kGroup>
 void run(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
   const detail::BoysTableView tv = detail::boys_table_view();
   static_assert(kLowCols % 2 == 0, "pairs of columns");
@@ -319,10 +319,10 @@ void run(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) n
   const Tab tab = low ? Tab{&low_table().v[0][0], kLowCols} : Tab{tv.data, tv.cols};
   const double tsw = boys_switch_T(mmax);
   std::size_t i = 0;
-  for (; i + kGroup * W <= n; i += kGroup * W) {
-    vd t[kGroup];
-    for (int j = 0; j < kGroup; ++j) t[j] = simd::load(T + i + j * W);
-    boys_group<Fast, kGroup>(tab, mmax, tsw, t, F + i, ldf);
+  for (; i + Group * W <= n; i += Group * W) {
+    vd t[Group];
+    for (int j = 0; j < Group; ++j) t[j] = simd::load(T + i + j * W);
+    boys_group<Fast, Group>(tab, mmax, tsw, t, F + i, ldf);
   }
   for (; i + W <= n; i += W) {
     const vd t = simd::load(T + i);
@@ -348,6 +348,13 @@ void boys_batch_simd(int mmax, const double* T, std::size_t n, double* F) noexce
   boys_batch_simd(mmax, T, n, F, boys_simd_padded(n));
 }
 void boys_batch_simd(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
+#if defined(__GNUC__) && !defined(__clang__) && BITE_SIMD_AVX2_GATHER
+  // GCC's four-vector path costs more than a single vector for the short Taylor expansions.
+  if (mmax <= 4) {
+    run<true, 1>(mmax, T, n, F, ldf);
+    return;
+  }
+#endif
   run<true>(mmax, T, n, F, ldf);
 }
 void boys_batch_simd_exact(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {

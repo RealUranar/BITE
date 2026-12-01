@@ -605,3 +605,59 @@ Decane/def2-universal-jkfit with one thread and default screening took 19.04 ms 
 (median of 31 samples). Timing the corresponding setup stages separately gave 0.053 ms for the
 382 one-centre records, 0.100 ms for their Schwarz factors and 0.158 ms for task planning.
 Together these stages account for about 1.6% of the total in this build.
+
+### Point-potential block screening
+
+A trial bounding-box rejection before per-point screening produced bit-identical contracted matrices
+for 4096 decane/def2-SVP points, with erfc at omega = −0.5. At thresholds 1e-14 and 1e-9, the trial
+took 1.00 and 0.99 times the previous median with points interleaved by atom, and 1.00 and 0.99 with
+points grouped into single-atom blocks. The medians used nine alternating runs per case.
+This trial did not produce a material speedup and was dropped.
+
+## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
+
+### Four-centre gradient Hermite R share
+
+One-thread J+K gradients used a deterministic symmetric density and default screening. An instrumented
+copy of the four-centre kernel timed seed generation and the Hermite R recurrence together at
+`lane_r`. The time attributed to derivative calls excludes the Schwarz diagonal setup. Values below
+are ratios of medians over five warm runs, using GCC 13.3.0.
+
+| Basis | Operator | Derivative kernel / full gradient | Hermite R / derivative kernel |
+|---|---|---:|---:|
+| Water/cc-pVTZ | Coulomb | 85% | 21% |
+| Water/cc-pVTZ | erfc, omega = −0.5 | 89% | 43% |
+| Benzene/def2-SVP | Coulomb | 91% | 19% |
+| Benzene/def2-SVP | erfc, omega = −0.5 | 93% | 41% |
+
+### Triangular B-tensor transform with OpenBLAS
+
+For 64 or 256 rows and 425, 922, 1550 or 2500 auxiliary functions, single-threaded plain
+`dtrmm` was the fastest of the measured variants. Column tiles of 64, 128, 256 and 512 took
+1.00–1.21 times the plain median across the eight cases (11 interleaved samples per case).
+The largest absolute difference from plain `dtrmm` was 2.3e-16 on these synthetic inputs.
+The installed backend for this probe was Ubuntu's pthread OpenBLAS. The existing MKL tuning used a
+different backend and machine.
+
+### GCC and Clang kernel timings
+
+GCC 13.3.0 and Clang 18.1.3 Release builds used `x86-64-v3`, with OpenMP and BLAS disabled.
+Five alternating runs of `bite_bench --suite micro,batch` were pinned to WSL CPU 2. The table gives
+the median of paired BITE timing ratios, GCC divided by Clang, before changing the GCC Boys path.
+
+| Kernel | GCC / Clang |
+|---|---:|
+| Three-centre Coulomb, (dd\|f) and (ff\|g), K=1 | 1.18, 1.10 |
+| Four-centre Coulomb, (dd\|dd) and (ff\|ff), K=1 | 1.63, 1.68 |
+| Batched Hermite R, L=0, 4 and 20 | 2.01, 1.27, 0.95 |
+| Batched Boys, mmax=0, 4, 8, 16 and 24 | 4.05, 2.81, 2.87, 2.94, 2.98 |
+
+GCC's optimization report shows packed FMAs in the Taylor expansion. Disassembly shows scalar
+rounding and square roots where Clang uses packed instructions. A same-binary GCC test kept the
+packed square root and used a one-vector batch for mmax <= 4. For T in [0, 50], the change took
+0.74, 0.84, 0.95 and 0.96 times the previous median for mmax 0, 4, 8 and 24, respectively.
+For T in [0, 10] the corresponding ratios were 0.81, 0.77, 1.00 and 1.00.
+All outputs in these comparisons were bit-identical.
+
+The high-order (ii|ii) cases are omitted from this table because the Clang-built libcint reported
+Rys quadrature warnings. The original GCC 11.5 versus Clang 22 cluster timing remains a separate comparison.

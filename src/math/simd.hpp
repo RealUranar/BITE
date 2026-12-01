@@ -16,7 +16,7 @@
 //                         scalar code bit for bit.
 //   * fma_exact(a, b, c): always fused (falls back to std::fma / a library call without FMA
 //                         hardware); for error-free transformations only.
-// The only raw intrinsics of the project live in this header (AVX2 gather).
+// Architecture-specific intrinsics are kept in this header.
 #pragma once
 
 #include <atomic>
@@ -152,6 +152,8 @@ BITE_SIMD_INLINE vd sqrt(vd a) noexcept {
 #if BITE_SIMD_WIDTH > 1
 #if BITE_SIMD_HAS_BUILTIN(__builtin_elementwise_sqrt)
   return __builtin_elementwise_sqrt(a);
+#elif BITE_SIMD_AVX2_GATHER
+  return _mm256_sqrt_pd(a);
 #else
   vd r;
   for (int l = 0; l < width; ++l) r[l] = __builtin_sqrt(a[l]);
