@@ -572,3 +572,36 @@ Where the time went, from DUSK's timing sections (means in s, no interval comput
   gradients, not a speed-up; DUSK keeps its call. A looser threshold with `deriv = 1` was not tried. One DUSK
   test of that arm failed on a file missing from the patched copy (`test_interface.cpp:171`), not on a number.
 - One node, one sitting; other molecules, basis sets and thread counts were not run.
+
+## Issue follow-up on Ryzen 5 3600, Windows, clang-cl 22.1.3
+
+### Three-centre overlap and ECP
+
+For one primitive p,p bra pair and 64 p-shell kets, the strided overlap batch took 0.33 times the
+median of individual shell calls in the same binary. The results were bit-identical.
+
+For two off-centre Cartesian shells and the def2-SVP iodine ECP, the vectorized angular sums took
+1.06, 1.02, 0.92 and 0.70 times the old median for angular momenta 0, 1, 2 and 4, respectively
+(nine alternating samples per case). The resulting shell blocks were bit-identical.
+
+### StoredJK density screening
+
+For benzene/def2-SVP K-only builds at one thread, the density-bounded ket prefix took 1.01, 0.98 and
+0.65 times the old median with density scales of 1, 1e-10 and 1e-13 (nine alternating samples per
+case, same binary and OpenMP build flags). The Fock matrices were bit-identical.
+
+### High-angular-momentum three-centre derivatives
+
+In the `deriv` suite, cold single-centre `int3c2e_ip1` calls for the (dd|f) and (ff|g) K=1 probes took
+1.73 and 2.15 times the median of libcint, respectively. Using a prebuilt bra pair with the same
+derivative mask gave ratios of 0.57 and 0.54. The warmed public `DerivEngine` gave ratios of 0.94 and
+0.87 while computing all three centres. All comparisons checked the first centre against libcint.
+The benchmark now labels the cached results separately. Different consecutive bra pairs still
+miss the engine's one-entry cache.
+
+### Two-centre Coulomb driver setup
+
+Decane/def2-universal-jkfit with one thread and default screening took 19.04 ms per full matrix
+(median of 31 samples). Timing the corresponding setup stages separately gave 0.053 ms for the
+382 one-centre records, 0.100 ms for their Schwarz factors and 0.158 ms for task planning.
+Together these stages account for about 1.6% of the total in this build.

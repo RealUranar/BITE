@@ -182,6 +182,13 @@ differs by 8.6e-11 on a contribution of 3e-4 and was not arbitrated.
   gives library and oracle 3 % apart at a scale of 2e-228 (P ~ 1e60: no digit is guaranteed).
   Typical range-separated functionals (|omega| <= ~1 with valence exponents) are outside this regime, but
   very diffuse high-l functions reach it.
+  A `cc-pV6Z` benzene probe compared 12 Cartesian elements per quartet with the 50-digit Decimal reference
+  in `hp_ref.py`: (ii|ii) on one carbon, (ii|ii) on two adjacent carbons, (ii|ii) on four consecutive carbons,
+  and (hh|hh) on four consecutive carbons using the least tight h shell. The worst absolute error divided
+  by the largest sampled reference value in each quartet was 1.1e-13 at −0.3, 1.2e-13 at −1, 5.0e-13 at −5,
+  3.6e-13 at −20 and 1.8e-13 at −100. Across elements at least 1e-8 of their quartet's sampled scale, the
+  largest elementwise relative error was 2.1e-12. These measurements cover the sampled valence basis
+  and geometries.
 - **Derived centres and cancelling transforms**: centres obtained by translational invariance (B = -(A+C),
   D = -(A+B+C)) and blocks whose spherical values are far below their cartesian / Hermite intermediates
   (nearly coincident centres, erf with small omega) carry an absolute error at the natural (Schwarz) scale of

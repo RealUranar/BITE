@@ -1218,6 +1218,36 @@ void suite_deriv_blocks(Ctx& c, std::vector<DerivPairing>& pairing) {
                 [&](const Tup& t, double* o, double* ca) { return lc.call(f, t, o, ca); }, true);
           add("micro " + cls + " ip" + std::to_string(which), cls + " int3c2e", dn);
         }
+        if (K == 1 && ls[0] == ls[1]) {
+          // Give each probe its own warmed Engine so the next call shares its bra.
+          kernel::Workspace pair_ws;
+          std::vector<kernel::DerivPair> pairs;
+          std::vector<DerivEngine> engines;
+          for (const Tup& t : tuples) {
+            pairs.push_back(kernel::make_deriv_pair(V(t.s[0]), V(t.s[1]), kSph, kernel::kPairNeedAll, pair_ws));
+            engines.emplace_back(kSph);
+            engines.back().coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
+          }
+          LcCtx lc(env);
+          lc.make_opt(int3c2e_ip1_optimizer);
+          const auto reference = [&](const Tup& t, double* o, double* ca) {
+            return lc.call(int3c2e_ip1_sph, t, o, ca);
+          };
+          c.run(S, cls + " int3c2e_ip1 cached bra", times3(tuples),
+                [&](const Tup& t, double* o) {
+                  kernel::coulomb_3c_deriv(pairs[static_cast<std::size_t>(t.s[0])], V(t.s[2]), 0.0, kernel::kDerivA,
+                                          ws, scr.data());
+                  neg_copy(scr.data(), t.n, o);
+                },
+                reference, true);
+          c.run(S, cls + " int3c2e_ip1 warm DerivEngine (all centres)", times3(tuples),
+                [&](const Tup& t, double* o) {
+                  auto result =
+                      engines[static_cast<std::size_t>(t.s[0])].coulomb(V(t.s[0]), V(t.s[1]), V(t.s[2]));
+                  neg_copy(result.data(), t.n, o);
+                },
+                reference, true);
+        }
       }
     }
   }
