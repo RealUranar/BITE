@@ -191,13 +191,8 @@ class DensityFitter {
   /// Full tensor over function pairs mu >= nu: out[packed_pair_index(mu, nu)][Q] with
   /// packed_pair_index(mu, nu) = mu (mu + 1) / 2 + nu (bite/drivers.hpp);
   /// nbf (nbf + 1) / 2 * naux doubles.
-  /// b_tensor_packed and the full-range b_tensor_pairs make two passes: the integrals, then
-  /// apply_inverse_root (zero rows skipped). The Q-range b_tensor_pairs works in
-  /// batches of consecutive shell pairs (about 1 MiB of integrals per batch): one thread computes the integrals
-  /// of a batch single-threaded and transforms it with X while it is still in cache. The batches depend only
-  /// on the pair list and naux, so the result is bit-identical for every thread count (given X). Whole rows
-  /// are transformed (triangular product on the Cholesky path, general product on the eigen path), so a Q
-  /// slice equals the same columns of the full tensor exactly.
+  /// b_tensor_packed and b_tensor_pairs without Q bounds compute the integrals, then call
+  /// apply_inverse_root (zero rows skipped).
   void b_tensor_packed(const Basis& orb, double* out) const;
   std::vector<double> b_tensor_packed(const Basis& orb) const;
   /// Blocked form for memory-limited use: B for a list of shell pairs in the layout of coulomb_3c_pairs
@@ -206,9 +201,9 @@ class DensityFitter {
   void b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, double* out) const;
   /// Q slice [q0, q1) of b_tensor_pairs (q0 <= q1 <= naux, else std::invalid_argument): the layout is
   /// [mu in i][nu in j][Q - q0], pair_blocks_size(orb, aux(), pairs) / naux * (q1 - q0) doubles, equal to the
-  /// columns q0..q1 of the full output (bit for bit). Every column Q needs the integrals over ALL P of its
-  /// row (X is not diagonal), so this saves output memory only, not integral time: a caller that loops over
-  /// slices pays the integrals once per slice.
+  /// columns q0..q1 of an explicit [0, naux) call bit for bit given the same inverse root. Each thread
+  /// computes and transforms batches of consecutive shell pairs. On large MKL Cholesky problems only
+  /// transform tiles intersecting the slice are computed. Every slice still builds the full integral rows.
   void b_tensor_pairs(const Basis& orb, std::span<const ShellPair> pairs, std::size_t q0, std::size_t q1,
                       double* out) const;
 

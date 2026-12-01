@@ -37,6 +37,7 @@ namespace bite {
 namespace {
 
 using std::size_t;
+constexpr int kTriangularTile = 256;
 
 int to_int(size_t n, const char* what) {
   if (n > static_cast<size_t>(std::numeric_limits<int>::max()))
@@ -337,10 +338,9 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
   // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
   const bool tri = im.info.method == FitInfo::Method::Cholesky;
   constexpr size_t bs = 64;
-  constexpr int kTile = 256;
   // Keep the larger MKL transforms tiled. Plain dtrmm avoids call overhead for smaller
   // MKL matrices and was consistently faster with OpenBLAS in the tile sweep.
-  const int tile = (BITE_HAVE_OPENBLAS || (BITE_HAVE_MKL && n < 3 * kTile)) ? 0 : kTile;
+  const int tile = (BITE_HAVE_OPENBLAS || (BITE_HAVE_MKL && n < 3 * kTriangularTile)) ? 0 : kTriangularTile;
   // Rows that are exact zeros (screened orbital pairs) stay zeros (0 X = 0) and are skipped: blocks are bs
   // NONZERO rows, gathered into a contiguous buffer where they are not consecutive. The blocks depend only on
   // which rows are zero, so the result is the same for every thread count.
@@ -459,10 +459,10 @@ void run_batches(size_t nb, int nthreads, std::atomic<bool>& failed, F&& f) {
 }
 
 /// Integrals of batch b (single-threaded: the threads are the batches), transformed while in cache. Returns
-/// rows (function pairs of the batch) x naux of B, row stride naux. The whole row is always transformed (a column
-/// Q needs all P), so a Q slice is the same numbers as the full tensor, bit for bit.
+/// rows (function pairs of the batch) x naux of B, row stride naux. In the tiled Cholesky product each
+/// requested column uses the same tile shape and operations as a full-range call.
 const double* batch_transform(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, const Plan& pl,
-                              size_t b, Bufs& bufs) {
+                              size_t b, Bufs& bufs, size_t q0, size_t q1) {
   const size_t n = df.naux();
   const size_t nr = pl.rowb[b + 1] - pl.rowb[b];
   ExecOptions ex = df.options().exec;
@@ -471,7 +471,11 @@ const double* batch_transform(const DensityFitter& df, const Basis& orb, std::sp
   coulomb_3c_pairs(orb, df.aux(), pairs.subspan(pl.pb[b], pl.pb[b + 1] - pl.pb[b]), bufs.T.data(), ex);
   const double* X = df.inverse_root().data();
   if (df.info().method == FitInfo::Method::Cholesky) {  // X upper triangular: in place, half the work
-    la::trmm_right_upper(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), 1);
+    if (BITE_HAVE_MKL && n >= 3 * kTriangularTile)
+      la::trmm_right_upper_tiled_range(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), kTriangularTile,
+                                      static_cast<int>(q0), static_cast<int>(q1), 1);
+    else
+      la::trmm_right_upper(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), 1);
     return bufs.T.data();
   }
   bufs.R.resize(nr * n);
@@ -606,7 +610,7 @@ void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> 
   const Plan pl = plan_batches(orb, pairs, n);
   std::atomic<bool> failed{false};
   run_batches(pl.pb.size() - 1, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
-    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
+    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs, q0, q1);
     const size_t nq = q1 - q0, nr = pl.rowb[b + 1] - pl.rowb[b];
     for (size_t r = 0; r < nr; ++r) {
       const double* src = R + r * n + q0;

@@ -521,9 +521,15 @@ void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads) {
 }
 
 void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int tile, int nthreads) {
+  trmm_right_upper_tiled_range(m, n, U, B, tile, 0, n, nthreads);
+}
+
+void trmm_right_upper_tiled_range(int m, int n, const double* U, double* B, int tile, int q0, int q1,
+                                 int nthreads) {
   require_size(m);
   require_size(n);
-  if (m == 0 || n == 0) return;
+  if (q0 < 0 || q0 > q1 || q1 > n) throw std::invalid_argument("bite::la: invalid triangular product column range");
+  if (m == 0 || q0 == q1) return;
   if (tile <= 0 || tile >= n) {
     trmm_right_upper(m, n, U, B, nthreads);
     return;
@@ -531,8 +537,7 @@ void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int tile, 
   BlasThreads g(nthreads);
   // column tiles right to left: B[:,J] <- B[:,J] U[J,J] (dtrmm) + B[:,0:j0] U[0:j0,J] (one dgemm). The tiles to the
   // left are still the input when tile J is written, so the product is in place without a buffer.
-  const int nt = (n + tile - 1) / tile;
-  for (int t = nt - 1; t >= 0; --t) {
+  for (int t = (q1 - 1) / tile; t >= q0 / tile; --t) {
     const int j0 = t * tile, w = std::min(tile, n - j0);
     cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, m, w, 1.0, U + at(j0, j0, n), n,
                 B + j0, n);
@@ -601,6 +606,12 @@ void gemv(bool trans, int m, int n, double alpha, const double* A, int lda, cons
 }
 void trmm_right_upper(int m, int n, const double* U, double* B, int) { fallback::trmm_right_upper(m, n, U, B); }
 void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int, int) { fallback::trmm_right_upper(m, n, U, B); }
+void trmm_right_upper_tiled_range(int m, int n, const double* U, double* B, int, int q0, int q1, int) {
+  require_size(m);
+  require_size(n);
+  if (q0 < 0 || q0 > q1 || q1 > n) throw std::invalid_argument("bite::la: invalid triangular product column range");
+  if (q0 != q1) fallback::trmm_right_upper(m, n, U, B);
+}
 int invert_lower(int n, double* A, int) { return fallback::invert_lower(n, A); }
 int eigh(int n, double* A, double* w, int) { return fallback::eigh(n, A, w); }
 double cholesky_condition(int n, const double* L, double anorm1, int) {

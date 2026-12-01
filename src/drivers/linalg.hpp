@@ -54,6 +54,10 @@ void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads = 0
 /// Same result as trmm_right_upper (up to rounding), computed in column tiles of width `tile`: one dtrmm on the
 /// diagonal tile and one dgemm on everything left of it. tile <= 0 or >= n: plain trmm_right_upper.
 void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int tile, int nthreads = 0);
+/// Same tiled product, restricted to tiles intersecting [q0, q1). Values inside the range equal the
+/// corresponding columns of the full tiled result. Columns outside the range may also be overwritten.
+void trmm_right_upper_tiled_range(int m, int n, const double* U, double* B, int tile, int q0, int q1,
+                                 int nthreads = 0);
 
 /// In place inverse of the lower-triangular n x n matrix A (row-major; only the lower triangle is read and
 /// written). Returns 0, or k > 0 if diagonal element k is zero or not finite.

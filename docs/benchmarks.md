@@ -676,6 +676,14 @@ were 1.002, 1.007, 0.991, 0.992, 0.989, 1.012, 1.001 and 1.016 in a second 15-sa
 The maximum relative difference versus v0 was 7.2e-16. A separate local-by-block row compaction
 trial was slower for scattered sparse rows at 1 thread and was dropped.
 
+For the explicit Q-range overload, the large MKL Cholesky path now multiplies only the column tiles that
+intersect the requested range. On 300 decane/def2-SVP shell pairs with 1,146 fitting functions and four
+threads, the nine-run median for the first 64 columns fell from 26.0 ms to 9.3 ms. The last 64 fell
+from 26.6 ms to 11.2 ms, and the two columns spanning a tile boundary from 25.6 ms to 12.2 ms.
+Requesting all columns took 27.3 ms before and 27.5 ms after. Each slice matched the corresponding
+columns of the full-range batched result exactly, and all calls still computed the full three-centre
+integral rows.
+
 ## Linux follow-up on Ryzen 5 3600, Ubuntu 24.04 WSL
 
 ### Four-centre gradient Hermite R share
@@ -691,6 +699,22 @@ are ratios of medians over five warm runs, using GCC 13.3.0.
 | Water/cc-pVTZ | erfc, omega = −0.5 | 89% | 43% |
 | Benzene/def2-SVP | Coulomb | 91% | 19% |
 | Benzene/def2-SVP | erfc, omega = −0.5 | 93% | 41% |
+
+### Four-centre gradient output on Windows
+
+The four-centre kernel can now contract the derivative against the quartet weights while reading its
+final block. This removes the driver's intermediate derivative block copies, up to nine doubles per
+AO quartet element, and keeps the existing primitive screening and matrix products.
+In a Windows clang-cl 22.1.3 comparison of the two output paths in one binary, each case used a core
+density, default screening and nine alternating samples. Times below are medians of paired ratios.
+All eight pairs of gradients were bit-identical.
+
+| Basis | Operator | New / previous, 1 thread | New / previous, 4 threads |
+|---|---|---:|---:|
+| Water/cc-pVTZ | Coulomb | 0.978 | 0.911 |
+| Water/cc-pVTZ | erfc, omega = −0.5 | 0.983 | 0.922 |
+| Benzene/def2-SVP | Coulomb | 0.995 | 0.955 |
+| Benzene/def2-SVP | erfc, omega = −0.5 | 0.982 | 1.010 |
 
 ### Triangular B-tensor transform with OpenBLAS
 

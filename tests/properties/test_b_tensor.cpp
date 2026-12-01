@@ -15,6 +15,7 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "bite/bite.hpp"
+#include "bite/config.hpp"
 
 using namespace bite;
 using namespace bite::testing;
@@ -152,6 +153,29 @@ TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range ba
     Vec dummy(1);
     CHECK_THROWS_AS(fit.b_tensor_pairs(s.orb, pairs, 5, 4, dummy.data()), std::invalid_argument);
     CHECK_THROWS_AS(fit.b_tensor_pairs(s.orb, pairs, 0, m + 1, dummy.data()), std::invalid_argument);
+  }
+}
+
+TEST_CASE("large Cholesky Q slices match the full batched transform across tile boundaries") {
+  if (!BITE_HAVE_MKL) return;
+  const Basis orb = load_basis(h2(), "sto-3g"), aux = load_basis(alkane(10), "def2-universal-jkfit");
+  const std::size_t naux = aux.nbf();
+  REQUIRE(naux >= 768);
+  const DensityFitter fit(aux, fit_opts(2, FitOptions::Solver::Cholesky));
+  const std::vector<ShellPair> pairs = {{0, 0}, {1, 0}, {1, 1}};
+  const std::size_t rows = pair_blocks_size(orb, aux, pairs) / naux;
+  Vec full(rows * naux), reference(full.size());
+  fit.b_tensor_pairs(orb, pairs, 0, naux, full.data());
+  fit.b_tensor_pairs(orb, pairs, reference.data());
+  CHECK(max_diff(full, reference) <= 1e-12 * max_abs_of(reference));
+  for (auto [q0, q1] : {std::pair<std::size_t, std::size_t>{0, 1}, {255, 257}, {259, 260}, {naux - 1, naux}}) {
+    const std::size_t width = q1 - q0;
+    Vec slice(rows * width);
+    fit.b_tensor_pairs(orb, pairs, q0, q1, slice.data());
+    CAPTURE(q0);
+    CAPTURE(q1);
+    for (std::size_t r = 0; r < rows; ++r)
+      CHECK(std::memcmp(slice.data() + r * width, full.data() + r * naux + q0, width * sizeof(double)) == 0);
   }
 }
 
