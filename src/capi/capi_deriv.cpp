@@ -338,4 +338,36 @@ int bite_coulomb_2c_gradient(const bite_basis* aux, const int64_t* shell_atom, i
   });
 }
 
+int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
+                      const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
+                      double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(basis);
+    const auto& c = ecp_centers_of(centers);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(D, nD, mul(b.nbf(), b.nbf()), "D");
+    natom_checked(natom, nout, out);
+    const AtomBasis ab(b, shell_atom, natom);
+    bite::ecp_gradient(*ab.b, c, D, static_cast<int>(natom), out, op);
+  });
+}
+
+int bite_coulomb_4c_gradient(const bite_basis* orb, const int64_t* shell_atom, int64_t natom,
+                            int64_t nterm, const double* Da, int64_t nDa, const double* Db, int64_t nDb,
+                            const double* cj, int64_t ncj, const double* ck, int64_t nck,
+                            double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(orb);
+    const bite::ExecOptions op = exec_of(opts);
+    const std::size_t nt = count(nterm, "nterm"), needed = mul(nt, b.nbf(), b.nbf());
+    check_in(Da, nDa, needed, "Da");
+    check_in(Db, nDb, needed, "Db");
+    check_in(cj, ncj, cj ? nt : 0, "cj");
+    check_in(ck, nck, ck ? nt : 0, "ck");
+    natom_checked(natom, nout, out);
+    const AtomBasis ab(b, shell_atom, natom);
+    bite::coulomb_4c_gradient(*ab.b, nt, Da, Db, cj, ck, static_cast<int>(natom), out, op);
+  });
+}
+
 }  // extern "C"

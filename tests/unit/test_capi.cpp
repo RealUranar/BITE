@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -54,6 +57,30 @@ Flat flatten(const Basis& b) {
   return f;
 }
 
+int create_basis(CBasis& cb, const Basis& b) {
+  const Flat f = flatten(b);
+  return bite_basis_create(&cb.h, static_cast<int64_t>(b.nshell()), f.l.data(), f.centers.data(),
+                           f.nprim.data(), f.ncontr.data(), f.exps.data(), static_cast<int64_t>(f.exps.size()),
+                           f.coefs.data(), static_cast<int64_t>(f.coefs.size()), b.angular() == Angular::Spherical,
+                           static_cast<int>(b.normalization()));
+}
+
+struct TestFile {
+  std::filesystem::path path = std::filesystem::temp_directory_path() /
+      ("bite_capi_" + std::to_string(std::random_device{}()));
+  ~TestFile() {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+  }
+};
+
+int64_t len(const Vec& v) { return static_cast<int64_t>(v.size()); }
+
+Basis small_basis() {
+  return Basis({{0, {0.0, 0.1, 0.0}, {0.7, 0.3}, {0.5, 0.4}, 1, 0},
+                {1, {1.5, 0.0, 0.3}, {1.3}, {1.0}, 1, 1}}, Angular::Spherical);
+}
+
 void atoms_flat(const std::vector<Atom>& atoms, std::vector<int>& Z, Vec& xyz) {
   for (const Atom& a : atoms) {
     Z.push_back(a.Z);
@@ -62,6 +89,180 @@ void atoms_flat(const std::vector<Atom>& atoms, std::vector<int>& Z, Vec& xyz) {
 }
 
 }  // namespace
+
+TEST_CASE("capi: AO grid, point potentials and pnucp match C++ bit for bit") {
+  const Basis basis = small_basis();
+  CBasis cb;
+  REQUIRE(create_basis(cb, basis) == BITE_OK);
+  const Vec xyz = {0.0, 0.1, 0.0, 1.3, 0.2, 0.3, 0.5, -0.5, 0.8};
+  constexpr int64_t npts = 3;
+  Vec expected(10 * npts * basis.nbf()), actual(expected.size());
+  ao_values(basis, npts, xyz.data(), 2, expected.data());
+  CHECK(bite_ao_values(cb.h, npts, xyz.data(), 2, nullptr, 0, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  REQUIRE(bite_ao_values(cb.h, npts, xyz.data(), 2, actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_ao_values(cb.h, 0, nullptr, 0, nullptr, 0, nullptr) == BITE_OK);
+  CHECK(bite_ao_values(cb.h, npts, xyz.data(), 3, actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+
+  const std::size_t shell_list[] = {1, 0, 1};
+  const int64_t c_shell_list[] = {1, 0, 1};
+  expected.resize(4 * npts * ao_nbf(basis, shell_list));
+  actual.resize(expected.size());
+  ao_values(basis, shell_list, npts, xyz.data(), 1, expected.data());
+  REQUIRE(bite_ao_values_subset(cb.h, 3, c_shell_list, npts, xyz.data(), 1,
+                                actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+  const int64_t bad_shells[] = {0, 2};
+  CHECK(bite_ao_values_subset(cb.h, 2, bad_shells, npts, xyz.data(), 1,
+                             actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  expected = ao_shell_radii(basis, 1e-10, 2);
+  actual.resize(expected.size());
+  REQUIRE(bite_ao_shell_radii(cb.h, 1e-10, 2, actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+
+  ExecOptions opt;
+  opt.omega = -0.5;
+  opt.nthreads = 2;
+  bite_exec_options co;
+  REQUIRE(bite_exec_options_init(&co) == BITE_OK);
+  co.omega = opt.omega;
+  co.nthreads = opt.nthreads;
+  expected = point_potential(basis, xyz, opt);
+  actual.resize(expected.size());
+  REQUIRE(bite_point_potential(cb.h, npts, xyz.data(), actual.data(), len(actual), &co) == BITE_OK);
+  CHECK(same(expected, actual));
+
+  Vec F(npts * basis.nbf());
+  for (std::size_t i = 0; i < F.size(); ++i) F[i] = static_cast<double>(i) / 7.0 - 0.6;
+  expected = contract_point_potential(basis, xyz, F, opt);
+  actual.resize(expected.size());
+  REQUIRE(bite_contract_point_potential(cb.h, npts, xyz.data(), F.data(), len(F),
+                                        actual.data(), len(actual), &co) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_contract_point_potential(cb.h, npts, xyz.data(), F.data(), len(F) - 1,
+                                      actual.data(), len(actual), &co) == BITE_ERR_INVALID_ARGUMENT);
+
+  const double q[] = {2.0, -0.5};
+  const PointCharge charges[] = {{q[0], {xyz[0], xyz[1], xyz[2]}}, {q[1], {xyz[3], xyz[4], xyz[5]}}};
+  expected = pnucp(basis, charges, opt);
+  actual.resize(expected.size());
+  REQUIRE(bite_pnucp(cb.h, 2, q, xyz.data(), actual.data(), len(actual), &co) == BITE_OK);
+  CHECK(same(expected, actual));
+}
+
+TEST_CASE("capi: ECP loading, ECP integrals and contracted gradients match C++ bit for bit") {
+  const Basis basis = small_basis();
+  CBasis cb;
+  REQUIRE(create_basis(cb, basis) == BITE_OK);
+  const std::vector<Atom> atoms = {{1, {0.0, 0.1, 0.0}}, {37, {1.5, 0.0, 0.3}}};
+  std::vector<int> Z;
+  Vec xyz;
+  atoms_flat(atoms, Z, xyz);
+  const TestFile file;
+  {
+    std::ofstream out(file.path);
+    out << "RB-ECP 1 28\np-ul potential\n1\n2 1.7 -0.5\ns-ul potential\n1\n2 0.8 1.2\n";
+    REQUIRE(static_cast<bool>(out));
+  }
+  const std::string path = file.path.string();
+  const auto centers = make_ecp(atoms, load_gaussian94_ecp(file.path));
+  REQUIRE(centers.size() == 1);
+  REQUIRE(centers[0].atom == 1);
+  bite_ecp_set* set = nullptr;
+  REQUIRE(bite_load_gaussian94_ecp(&set, path.c_str()) == BITE_OK);
+  bite_ecp_centers* raw = nullptr;
+  const int rc = bite_make_ecp(&raw, set, 2, Z.data(), xyz.data());
+  CHECK(bite_ecp_set_destroy(set) == BITE_OK);
+  REQUIRE(rc == BITE_OK);
+  const std::unique_ptr<bite_ecp_centers, decltype(&bite_ecp_centers_destroy)> cc(raw, bite_ecp_centers_destroy);
+  Vec expected = ecp(basis, centers), actual(expected.size());
+  REQUIRE(bite_ecp(cb.h, cc.get(), actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+
+  Vec D(basis.nbf() * basis.nbf());
+  for (std::size_t i = 0; i < D.size(); ++i) D[i] = static_cast<double>(i) / 8.0 - 0.5;
+  const int64_t shell_atom[] = {0, 1};
+  expected = ecp_gradient(basis, centers, D);
+  actual.resize(expected.size());
+  REQUIRE(bite_ecp_gradient(cb.h, cc.get(), shell_atom, 2, D.data(), len(D),
+                            actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_ecp_gradient(cb.h, cc.get(), shell_atom, 2, D.data(), len(D),
+                          actual.data(), len(actual) - 1, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+
+  const double cj[] = {0.5};
+  const double ck[] = {-0.25};
+  expected = coulomb_4c_gradient(basis, D, D, cj, ck);
+  REQUIRE(bite_coulomb_4c_gradient(cb.h, shell_atom, 2, 1, D.data(), len(D), D.data(), len(D),
+                                  cj, 1, ck, 1, actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_coulomb_4c_gradient(cb.h, shell_atom, 2, 1, D.data(), len(D), D.data(), len(D),
+                                cj, 1, nullptr, 1, actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("capi: density-fitting B tensors and stored JK match C++ bit for bit") {
+  const Basis basis = small_basis();
+  CBasis cb;
+  REQUIRE(create_basis(cb, basis) == BITE_OK);
+  bite_fitter* raw_fitter = nullptr;
+  REQUIRE(bite_fitter_create(&raw_fitter, cb.h, nullptr) == BITE_OK);
+  const std::unique_ptr<bite_fitter, decltype(&bite_fitter_destroy)> cf(raw_fitter, bite_fitter_destroy);
+  const DensityFitter fitter(basis);
+  Vec expected = fitter.b_tensor_packed(basis), actual(expected.size());
+  REQUIRE(bite_fitter_b_tensor_packed(cf.get(), cb.h, actual.data(), len(actual)) == BITE_OK);
+  CHECK(same(expected, actual));
+
+  const int64_t cpairs[] = {1, 0, 0, 0};
+  const ShellPair pairs[] = {{1, 0}, {0, 0}};
+  const std::size_t naux = fitter.naux(), nvalues = pair_blocks_size(basis, basis, pairs);
+  expected.resize(nvalues);
+  actual.resize(nvalues);
+  fitter.b_tensor_pairs(basis, pairs, expected.data());
+  REQUIRE(bite_fitter_b_tensor_pairs(cf.get(), cb.h, cpairs, 2, actual.data(), len(actual)) == BITE_OK);
+  CHECK(same(expected, actual));
+  expected.resize(nvalues / naux);
+  actual.resize(expected.size());
+  fitter.b_tensor_pairs(basis, pairs, 1, 2, expected.data());
+  REQUIRE(bite_fitter_b_tensor_pairs_range(cf.get(), cb.h, cpairs, 2, 1, 2, actual.data(), len(actual)) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_fitter_b_tensor_pairs_range(cf.get(), cb.h, cpairs, 2, 2, 1, nullptr, 0) == BITE_ERR_INVALID_ARGUMENT);
+
+  int64_t bytes = 0;
+  REQUIRE(bite_stored_jk_bytes_needed(cb.h, &bytes, nullptr) == BITE_OK);
+  CHECK(bytes == static_cast<int64_t>(StoredJK::bytes_needed(basis)));
+  bite_stored_jk* raw = nullptr;
+  CHECK(bite_stored_jk_create(&raw, cb.h, bytes - 1, nullptr) == BITE_ERR_OUT_OF_MEMORY);
+  REQUIRE(raw == nullptr);
+  REQUIRE(bite_stored_jk_create(&raw, cb.h, bytes, nullptr) == BITE_OK);
+  const std::unique_ptr<bite_stored_jk, decltype(&bite_stored_jk_destroy)> cj(raw, bite_stored_jk_destroy);
+  const auto stored = StoredJK::create(basis, {}, static_cast<std::size_t>(bytes));
+  REQUIRE(stored.has_value());
+  Vec D(basis.nbf() * basis.nbf()), J(D.size()), K(D.size()), wantJ(D.size()), wantK(D.size());
+  for (std::size_t i = 0; i < D.size(); ++i) D[i] = static_cast<double>(i) / 8.0;
+  ExecOptions op;
+  op.nonsymmetric_k = true;
+  stored->contract(1, D.data(), wantJ.data(), wantK.data(), op);
+  REQUIRE(bite_stored_jk_contract(cj.get(), 1, D.data(), len(D), J.data(), len(J),
+                                  K.data(), len(K), 1, nullptr) == BITE_OK);
+  CHECK(same(J, wantJ));
+  CHECK(same(K, wantK));
+  CHECK(bite_stored_jk_contract(cj.get(), 1, D.data(), len(D), J.data(), len(J),
+                                K.data(), len(K) - 1, 1, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+
+  const TestFile file;
+  const std::string path = file.path.string();
+  REQUIRE(bite_stored_jk_save(cj.get(), path.c_str()) == BITE_OK);
+  auto cpp_loaded = StoredJK::load(file.path, basis, {}, static_cast<std::size_t>(bytes));
+  REQUIRE(cpp_loaded.has_value());
+  REQUIRE(bite_stored_jk_load(&raw, path.c_str(), cb.h, bytes, nullptr) == BITE_OK);
+  const std::unique_ptr<bite_stored_jk, decltype(&bite_stored_jk_destroy)> loaded(raw, bite_stored_jk_destroy);
+  J.assign(D.size(), 0.0);
+  K.assign(D.size(), 0.0);
+  REQUIRE(bite_stored_jk_contract(loaded.get(), 1, D.data(), len(D), J.data(), len(J),
+                                  K.data(), len(K), 1, nullptr) == BITE_OK);
+  CHECK(same(J, wantJ));
+  CHECK(same(K, wantK));
+}
 
 TEST_CASE("capi: version and build info") {
   int ma = -1, mi = -1, pa = -1;

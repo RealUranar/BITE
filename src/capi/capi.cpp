@@ -28,20 +28,6 @@ bite::Normalization norm_of(int n) {
   }
 }
 
-std::vector<bite::ShellPair> pairs_of(const bite::Basis& orb, const int64_t* pairs, int64_t npair) {
-  const std::size_t np = count(npair, "npair");
-  if (np > 0) require(pairs != nullptr, "pairs is NULL");
-  std::vector<bite::ShellPair> v;
-  v.reserve(np);
-  for (std::size_t p = 0; p < np; ++p) {
-    const int64_t i = pairs[2 * p], j = pairs[2 * p + 1];
-    require(i >= 0 && j >= 0 && j <= i && static_cast<std::uint64_t>(i) < orb.nshell(),
-            "pair list entry needs 0 <= j <= i < nshell");
-    v.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
-  }
-  return v;
-}
-
 // ---- engine helpers ---------------------------------------------------------------------------------
 
 bite::ShellView shell_at(const bite::Basis& b, int64_t i) {

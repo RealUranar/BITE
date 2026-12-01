@@ -193,6 +193,48 @@ BITE_API int bite_overlap_3c(const bite_basis* orb, const bite_basis* aux, doubl
                                  const bite_exec_options* opts);
 BITE_API int bite_coulomb_4c(const bite_basis* orb, double* out, int64_t nout, const bite_exec_options* opts);
 
+/* Spin-free X2C-1e integral sum_x <d_x mu | V_nuc | d_x nu>. Charges and layout as bite_nuclear. */
+BITE_API int bite_pnucp(const bite_basis* basis, int64_t ncharge, const double* charge, const double* xyz,
+                       double* out, int64_t nout, const bite_exec_options* opts);
+
+/* ---- basis functions and potentials on grid points ------------------------------------------- */
+/* Points are xyz[3*npts], in bohr. AO output is [component][point][function] with 1, 4 or 10
+ * components for deriv 0, 1 or 2 (value, x/y/z, then xx/xy/xz/yy/yz/zz). The subset form packs
+ * columns in the order of shells[nshell]; repeats are allowed. The AO drivers are serial. */
+BITE_API int bite_ao_values(const bite_basis* basis, int64_t npts, const double* xyz, int deriv,
+                            double* out, int64_t nout, const bite_exec_options* opts);
+BITE_API int bite_ao_values_subset(const bite_basis* basis, int64_t nshell, const int64_t* shells,
+                                   int64_t npts, const double* xyz, int deriv, double* out, int64_t nout,
+                                   const bite_exec_options* opts);
+/* Cutoff radius per shell for the value and derivatives through order deriv. */
+BITE_API int bite_ao_shell_radii(const bite_basis* basis, double threshold, int deriv,
+                                 double* out, int64_t nout, const bite_exec_options* opts);
+/* Positive point-charge potential, out[point][mu][nu]. The contracted form multiplies each
+ * point's matrix by F[point][nu] and writes G[point][mu]. F and G must not overlap. */
+BITE_API int bite_point_potential(const bite_basis* basis, int64_t npts, const double* xyz,
+                                 double* out, int64_t nout, const bite_exec_options* opts);
+BITE_API int bite_contract_point_potential(const bite_basis* basis, int64_t npts, const double* xyz,
+                                          const double* F, int64_t nF, double* G, int64_t nG,
+                                          const bite_exec_options* opts);
+
+/* ---- effective core potentials -------------------------------------------------------------- */
+typedef struct bite_ecp_set bite_ecp_set;
+typedef struct bite_ecp_centers bite_ecp_centers;
+BITE_API int bite_load_gaussian94_ecp(bite_ecp_set** out, const char* path);
+BITE_API int bite_ecp_set_destroy(bite_ecp_set* set);
+/* One centre for each atom with an ECP, assigned to that atom's index. Z[natom], xyz[3*natom].
+ * The returned centres own their potentials and can outlive the set. */
+BITE_API int bite_make_ecp(bite_ecp_centers** out, const bite_ecp_set* set, int64_t natom,
+                          const int* Z, const double* xyz);
+BITE_API int bite_ecp_centers_destroy(bite_ecp_centers* centers);
+/* out[mu][nu], nbf^2 doubles. */
+BITE_API int bite_ecp(const bite_basis* basis, const bite_ecp_centers* centers, double* out, int64_t nout,
+                     const bite_exec_options* opts);
+/* D[mu][nu], out[atom][xyz]. shell_atom[nshell] assigns basis shells to atoms (NULL uses existing owners). */
+BITE_API int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
+                              const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
+                              double* out, int64_t nout, const bite_exec_options* opts);
+
 /* ---- packed and pair-list three-centre tensors ---------------------------------------------------- */
 /* Packed tensors over mu >= nu:  out[pair][P], pair = mu*(mu+1)/2 + nu,
  * nout >= nbf_orb*(nbf_orb+1)/2 * nbf_aux. */
@@ -311,6 +353,13 @@ BITE_API int bite_coulomb_3c_gradient(const bite_basis* orb, const int64_t* orb_
 BITE_API int bite_coulomb_2c_gradient(const bite_basis* aux, const int64_t* shell_atom, int64_t natom,
                                           const double* c, int64_t nc, const double* c2, int64_t nc2, double* out,
                                           int64_t nout, const bite_exec_options* opts);
+/* Density-contracted gradient. Da and Db each hold nterm row-major nbf x nbf matrices.
+ * cj and ck each hold nterm weights (or NULL with length zero for no contribution).
+ * out[atom][xyz]; shell_atom[nshell] or NULL to use the basis's existing owners. */
+BITE_API int bite_coulomb_4c_gradient(const bite_basis* orb, const int64_t* shell_atom, int64_t natom,
+                                    int64_t nterm, const double* Da, int64_t nDa, const double* Db, int64_t nDb,
+                                    const double* cj, int64_t ncj, const double* ck, int64_t nck,
+                                    double* out, int64_t nout, const bite_exec_options* opts);
 
 /* ---- shell-block derivative engine (bite::DerivEngine) ---------------------------------------- *
  * Same rules as bite_engine_* (one per thread; shells addressed as (basis, index) with the engine's
@@ -439,6 +488,14 @@ BITE_API int bite_fitter_solve(const bite_fitter* fitter, int64_t nvec, const do
 /* RI-J with this fitter: J = sum_P c_P (mn|P), c = fit(D) (Coulomb 3c integrals whatever the metric) */
 BITE_API int bite_fitter_coulomb_matrix(const bite_fitter* fitter, const bite_basis* orb, int64_t ndens,
                                             const double* D, int64_t nD, double* J, int64_t nJ);
+/* Density-fitting B tensor, with the options captured by bite_fitter_create. The packed and pair
+ * layouts are the same as bite_coulomb_3c_packed and bite_coulomb_3c_pairs. The range form writes
+ * just auxiliary columns q0 <= Q < q1, contiguous in each row. */
+BITE_API int bite_fitter_b_tensor_packed(const bite_fitter* fitter, const bite_basis* orb, double* out, int64_t nout);
+BITE_API int bite_fitter_b_tensor_pairs(const bite_fitter* fitter, const bite_basis* orb, const int64_t* pairs,
+                                       int64_t npair, double* out, int64_t nout);
+BITE_API int bite_fitter_b_tensor_pairs_range(const bite_fitter* fitter, const bite_basis* orb, const int64_t* pairs,
+                                             int64_t npair, int64_t q0, int64_t q1, double* out, int64_t nout);
 BITE_API int bite_fit_density(const bite_basis* orb, const bite_basis* aux, int64_t ndens, const double* D,
                                   int64_t nD, double* c, int64_t nc, bite_fit_result* results, int64_t nresults,
                                   const bite_fit_options* opts);
@@ -448,6 +505,24 @@ BITE_API int bite_coulomb_matrix_ri(const bite_basis* orb, const bite_basis* aux
 BITE_API int bite_build_jk(const bite_basis* orb, int64_t ndens, const double* D, int64_t nD, double* J,
                                int64_t nJ, double* K, int64_t nK, const bite_exec_options* opts);
 /* ===== end of contracted drivers ============================================================== */
+
+/* ---- stored four-centre integrals for repeated J/K builds ------------------------------------ */
+typedef struct bite_stored_jk bite_stored_jk;
+BITE_API int bite_stored_jk_bytes_needed(const bite_basis* orb, int64_t* bytes, const bite_exec_options* opts);
+/* Returns BITE_ERR_OUT_OF_MEMORY if the integral storage exceeds budget_bytes. */
+BITE_API int bite_stored_jk_create(bite_stored_jk** out, const bite_basis* orb, int64_t budget_bytes,
+                                  const bite_exec_options* opts);
+BITE_API int bite_stored_jk_destroy(bite_stored_jk* stored);
+/* D, J and K have the same layouts as bite_build_jk. Omit J or K with a NULL pointer and zero
+ * capacity. A nonzero nonsymmetric_k computes K of the density as passed. Omega is fixed at creation. */
+BITE_API int bite_stored_jk_contract(const bite_stored_jk* stored, int64_t ndens, const double* D, int64_t nD,
+                                    double* J, int64_t nJ, double* K, int64_t nK, int nonsymmetric_k,
+                                    const bite_exec_options* opts);
+BITE_API int bite_stored_jk_save(const bite_stored_jk* stored, const char* path);
+/* The basis, omega and screening threshold must match the saved values. A rejected file, including
+ * one that exceeds budget_bytes, returns BITE_ERR_IO with the reason in bite_last_error(). */
+BITE_API int bite_stored_jk_load(bite_stored_jk** out, const char* path, const bite_basis* orb, int64_t budget_bytes,
+                                const bite_exec_options* opts);
 
 #ifdef __cplusplus
 }

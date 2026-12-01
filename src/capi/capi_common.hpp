@@ -30,6 +30,9 @@ struct bite_deriv_engine {
 struct bite_fitter {
   bite::DensityFitter fitter;
 };
+struct bite_ecp_centers {
+  std::vector<bite::EcpCenter> centers;
+};
 
 namespace bite::capi {
 
@@ -81,6 +84,11 @@ inline const bite::Basis& B(const bite_basis* b, const char* what = "basis") {
   return b->basis;
 }
 
+inline const std::vector<bite::EcpCenter>& ecp_centers_of(const bite_ecp_centers* c) {
+  require(c != nullptr, "ECP centres handle is NULL");
+  return c->centers;
+}
+
 inline std::size_t mul(std::size_t a, std::size_t b) {
   if (b != 0 && a > std::numeric_limits<std::size_t>::max() / b) fail(BITE_ERR_INVALID_ARGUMENT, "tensor too large");
   return a * b;
@@ -91,6 +99,21 @@ inline std::size_t mul(std::size_t a, std::size_t b, std::size_t c) { return mul
 inline std::size_t count(int64_t n, const char* what) {
   if (n < 0) fail(BITE_ERR_INVALID_ARGUMENT, std::string(what) + " must be >= 0");
   return static_cast<std::size_t>(n);
+}
+
+inline std::vector<bite::ShellPair> pairs_of(const bite::Basis& orb, const int64_t* pairs, int64_t npair) {
+  const std::size_t np = count(npair, "npair");
+  if (mul(np, 2) != 0) require(pairs != nullptr, "pairs is NULL");
+  std::vector<bite::ShellPair> v;
+  v.reserve(np);
+  for (std::size_t p = 0; p < np; ++p) {
+    const int64_t i = pairs[2 * p], j = pairs[2 * p + 1];
+    require(i >= 0 && j >= 0 && j <= i && static_cast<std::uint64_t>(i) < orb.nshell(),
+            "pair list entry needs 0 <= j <= i < nshell");
+    require(i <= std::numeric_limits<std::uint32_t>::max(), "shell index exceeds the supported range");
+    v.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
+  }
+  return v;
 }
 
 inline std::size_t nbf_of(const bite::Basis& b) { return b.nbf(); }
