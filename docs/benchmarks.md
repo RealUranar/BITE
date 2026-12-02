@@ -1,226 +1,306 @@
 # Benchmarks: bite vs libcint
 
-All numbers below come from `bench/results/speed-4-{all,mt,deriv,contracted}.json` (2026-11-26, final
-state). History columns come from `baseline-prototype.json` (first prototype), `speed-2.json` and
-`speed-3.json` (single-thread suites only). The tables were generated from the JSON files by script.
-**ratio = bite time / libcint time; below 1 means bite is faster.** All times are minima over repeats.
+The tables in this section come from one night on the AKL007 cluster, 2026-12-01 20:12 to 2026-12-02 08:29,
+binary built from 78931c4 of `codex/open-issues` plus the Linux port of `bite_bench` (b5788ee). The two
+benzene (ab|P) rows come from a follow-up run with the sampling fix 934888f (see "Measurement caveats").
+Full tables, including the SCF building blocks and the SIMD helpers: `docs/bench-2026-12-01-cluster.md`.
+
+**ratio = first side / second side (bite / libcint unless the case names another reference); below 1 means
+bite is faster.** n = number of runs (rounds of the whole suite); times are the median over the runs of the
+per-run minimum; the ratio is the geometric mean over the runs with a 95 % t interval on the log ratios. An
+interval that contains 1 is reported as "no difference".
 
 ## Reproduce
+Windows, one run:
+
     tools\run_bench.ps1 -Label <name> [-BuildDir ..] [-Suite <list>] [-Pin <cpu>] [-Quick] [-Filter <text>]
 
 The script builds `bite_bench` (it sets `BITE_BUILD_BENCH=ON` in the build directory's cache), runs it and
-writes `bench/results/<name>.json`. It prints a table with `tools\compare_bench.py`, against
-`baseline-prototype` unless `-Compare <label>` says otherwise; compare two stored runs with
-`py -3.11 tools\compare_bench.py new.json old.json`.
+writes `bench/results/<name>.json`; `py -3.11 tools\compare_bench.py new.json old.json` compares two runs.
+
+Linux or a Slurm node, repeated rounds until a deadline (pins the single-thread suites to the first CPU of the
+job's allowed set):
+
+    tools/overnight_bench.sh <path to bite_bench> <out dir> "<deadline, date syntax>" [suites]
+
+Summarise either kind of run with `py -3 tools/overnight_summary.py <out dir> --md <file.md>` (needs scipy).
+
 - Suites: `1e`, `2c`, `3c`, `4c`, `micro` (single shell block), `batch` (SIMD helpers vs their scalar
-  versions, not tabulated); `-Suite all` runs these. `mt` (thread scaling of the
-  tensor drivers), `deriv` and `contracted` run only when named.
-- Pinning: the single-thread suites are pinned to logical CPU `-Pin` (default 2, a P-core). `mt`, `contracted` and the driver cases of `deriv` release the
-  pin and set the thread count with `num_threads` only (their JSON metadata still reads `cpu_pin: 2`, the
-  command-line value). Each speed-4 file is a single run.
+  versions); `--suite all` runs these. `mt` (thread scaling of the tensor drivers), `deriv`, `contracted` and
+  `scf` run only when named.
+- Pinning: the single-thread suites are pinned to one logical CPU. `mt`, `contracted`, `scf` and the driver
+  cases of `deriv` release the pin and set the thread count with `num_threads` only.
 
 ## Method
 - Same shell tuples, same order, both sides spherical. bite calls `bite::kernel::*` with one warm
-  `Workspace`; libcint calls the `*_sph` function with its optimizer (`CINTOpt`) and a preallocated cache.
-  Nuclear: libcint gets all nuclei as atoms. Every case is checked once (sum, sum |x|, sum x^2 agree to 1e-8;
-  1e-5 for micro classes with an i shell) before it is timed.
-- Each side is repeated, interleaved, until >= 5 repetitions and >= 0.3 s. Cases whose pass would exceed
-  20 s time a hash subset and extrapolate (`sampled`); none are sampled in the tables below.
-- Micro cases cycle over 16 (3 for l >= 6) random shell sets (seed 20240607, exponents 0.08-60, centres in
-  a 4 bohr box); time is per shell tuple, K = primitives per shell.
+  `Workspace`; libcint 6.1.3 calls the `*_sph` function with its optimizer (`CINTOpt`) and a preallocated
+  cache. Nuclear: libcint gets all nuclei as atoms. Every case is checked once (sum, sum |x|, sum x^2 agree to
+  1e-8; 1e-5 for micro classes with an i shell) before it is timed.
+- Each side is repeated, interleaved, until >= 5 repetitions and >= 0.3 s. Cases whose pass would exceed 20 s
+  time a subset of the leading shell pairs and extrapolate (`sampled`); no case in the tables is sampled.
+- Micro cases cycle over 16 (3 for l >= 6) random shell sets (seed 20240607, exponents 0.08-60, centres in a
+  4 bohr box); time is per shell tuple, K = primitives per shell.
 - Multi-thread drivers (`bite/drivers.hpp`, default screening 1e-14) are compared with a PySCF-style libcint
   OpenMP loop (`schedule(dynamic)`, per-thread cache and block buffer, `CINTOpt`, same permutational symmetry,
   same output layout). Results are cross-checked element-wise before timing.
-- Machine: i9-13900 (8 P-cores with HT + 16 E-cores), idle; clang-cl 22.1.8, `win-clang-release`
-  (RelWithDebInfo, `x86-64-v3` = AVX2, `-ffp-contract=off`); libcint 6.1.3 with CINTOpt; OpenMP: Intel
-  runtime; 8 threads run on the P-cores, 32 threads on all cores.
+- `contracted`: `gamma` (`contract_3c_density`), `J(c)` (`contract_3c_coefficients`), full RI fit
+  (`DensityFitter::fit`: metric, Cholesky, gamma, solve) and `build_jk` (J+K), default screening. **dense** =
+  the tensor driver (`coulomb_3c_packed` / `coulomb_4c`) followed by an MKL contraction, buffer allocated
+  outside the timing; **libcint** = OpenMP loop over `int3c2e_sph` / `int2e_sph` blocks contracted on the fly
+  (J+K: unique quartets, same Schwarz and density screening). J+K decane is not run against dense (the (ab|cd)
+  tensor would be 31 GB).
+- `deriv`: libcint `ip` integrals with optimizer (libcint ip = -d/dA; bite negates inside the timed loop).
+  The RI-J gradient row is compared with the energy `coulomb_3c` driver of libcint's loop.
+
+## Machine
+- Node AKL029: 2 x Xeon Platinum 8160 (Skylake-SP, 24 cores each, 2.1 GHz, 96 logical CPUs), Rocky Linux 9.7.
+  Build: clang 22.1.8, RelWithDebInfo, `x86-64-v3` (AVX2; the CPU's AVX-512 is not used), static MKL, Intel
+  OpenMP runtime.
+- No exclusive node was free: the job had 48 of the 96 logical CPUs (`-c 48`), spread over both sockets and
+  hyperthread siblings, while other users' jobs ran on the rest. Node load was 35-48 all night (about 36
+  from 02:10 to 04:20, about 46 otherwise). Thread counts of 32 therefore share cores with foreign work.
+- 19 rounds of `all`, 18 of `mt`, `contracted` and `deriv`, 16 of `scf` (one round of everything took
+  about 45 min; the run stopped at its deadline, not on convergence).
 
 ## Single thread, per integral class
-Columns "prototype", "speed-2", "speed-3" are the ratio at those milestones; `-` = case not in that file.
 
-| case | bite ms | libcint ms | ratio | prototype | speed-2 | speed-3 |
-|---|---:|---:|---:|---:|---:|---:|
-| 1e: benzene/def2-TZVP overlap | 0.643 | 0.943 | 0.68 | 2.47 | 0.68 | 0.69 |
-| 1e: benzene/def2-TZVP kinetic | 0.797 | 1.87 | 0.43 | 1.93 | 0.43 | 0.43 |
-| 1e: benzene/def2-TZVP nuclear | 7.13 | 56.0 | 0.13 | 0.30 | 0.13 | 0.13 |
-| 1e: benzene/def2-TZVP dipole | 1.32 | 1.47 | 0.89 | - | 0.89 | 0.89 |
-| 1e: benzene/def2-TZVP second moment | 2.23 | 2.86 | 0.78 | - | 0.78 | 0.80 |
-| 2c: benzene/def2-universal-jkfit (P\|Q) | 3.60 | 4.12 | 0.87 | 4.65 | 0.88 | 0.86 |
-| 2c: water/cc-pv6z-rifit (P\|Q) | 3.56 | 4.27 | 0.83 | 3.94 | 0.85 | 0.83 |
-| 3c: water/def2-svp+jkfit (ab\|P) | 0.805 | 1.31 | 0.62 | 4.76 | 0.94 | 0.68 |
-| 3c: benzene/def2-svp+jkfit (ab\|P) | 63.0 | 146 | 0.43 | 4.87 | 0.76 | 0.45 |
-| 3c: benzene/def2-tzvp+jkfit (ab\|P) a>=b | 106 | 215 | 0.49 | 5.19 | 0.77 | 0.51 |
-| 3c: benzene/def2-svp+jkfit <abP> | 69.9 | 113 | 0.62 | 3.84 | 0.64 | 0.64 |
-| 4c: water/def2-SVP (ab\|cd) | 0.937 | 1.82 | 0.51 | 5.42 | 0.74 | 0.51 |
-| 4c: water/cc-pVTZ (ab\|cd) | 26.0 | 60.1 | 0.43 | 47.35 | 0.63 | 0.44 |
-| 4c: benzene/def2-SVP (ab\|cd) | 373 | 669 | 0.56 | 6.41 | 0.75 | 0.55 |
+| case | n | first side | second side | ratio | 95 % interval | first side is |
+|---|---:|---:|---:|---:|---|---|
+| benzene/def2-TZVP overlap | 19 | 2.09 | 3.13 | 0.663 | 0.658 – 0.669 | faster |
+| benzene/def2-TZVP kinetic | 19 | 2.58 | 6.31 | 0.409 | 0.406 – 0.412 | faster |
+| benzene/def2-TZVP nuclear | 19 | 19.6 | 183 | 0.109 | 0.108 – 0.110 | faster |
+| benzene/def2-TZVP dipole | 19 | 4.27 | 5.07 | 0.847 | 0.841 – 0.854 | faster |
+| benzene/def2-TZVP second moment | 19 | 7.18 | 9.04 | 0.787 | 0.781 – 0.793 | faster |
+| benzene/def2-universal-jkfit (P\|Q) | 19 | 10.3 | 11.9 | 0.855 | 0.845 – 0.865 | faster |
+| water/cc-pv6z-rifit (P\|Q) | 19 | 10.2 | 13.6 | 0.753 | 0.745 – 0.761 | faster |
+| water/def2-svp+jkfit (ab\|P) | 19 | 2.36 | 4.14 | 0.576 | 0.571 – 0.582 | faster |
+| benzene/def2-svp+jkfit (ab\|P) (fixed sampling) | 10 | 156 | 375 | 0.416 | 0.412 – 0.420 | faster |
+| benzene/def2-tzvp+jkfit (ab\|P) a>=b (fixed sampling) | 10 | 260 | 547 | 0.475 | 0.470 – 0.480 | faster |
+| benzene/def2-svp+jkfit <abP> | 19 | 216 | 359 | 0.604 | 0.596 – 0.611 | faster |
+| water/def2-SVP (ab\|cd) | 19 | 2.72 | 5.59 | 0.491 | 0.485 – 0.497 | faster |
+| water/cc-pVTZ (ab\|cd) | 19 | 74.9 | 184 | 0.412 | 0.408 – 0.416 | faster |
+| benzene/def2-SVP (ab\|cd) | 19 | 1030 | 1965 | 0.529 | 0.524 – 0.534 | faster |
 
 ## Micro: one shell block
 Time per shell tuple in microseconds; (xx|xx) are four-centre, (xx|x) three-centre classes.
 
-| class | K | bite us | libcint us | ratio | prototype | speed-2 | speed-3 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| (ss\|ss) | 1 | 0.0212 | 0.0583 | 0.36 | 3.97 | 0.36 | 0.36 |
-| (pp\|pp) | 1 | 0.302 | 0.351 | 0.86 | 4.58 | 1.37 | 0.87 |
-| (dd\|dd) | 1 | 2.68 | 3.36 | 0.80 | 5.56 | 0.95 | 0.79 |
-| (ff\|ff) | 1 | 20.8 | 29.5 | 0.70 | 5.72 | 0.75 | 0.71 |
-| (gg\|gg) | 1 | 113 | 180 | 0.63 | 6.35 | 0.64 | 0.62 |
-| (ii\|ii) | 1 | 1550 | 4710 | 0.33 | 4.80 | 0.32 | 0.31 |
-| (ss\|s) | 1 | 0.0251 | 0.0556 | 0.45 | 3.43 | 0.44 | 0.44 |
-| (pp\|d) | 1 | 0.189 | 0.245 | 0.77 | 4.24 | 1.36 | 0.77 |
-| (dd\|f) | 1 | 1.11 | 0.808 | 1.37 | 6.83 | 1.47 | 1.33 |
-| (ff\|g) | 1 | 5.57 | 5.40 | 1.03 | 5.26 | 1.05 | 1.03 |
-| (gg\|i) | 1 | 25.8 | 30.0 | 0.86 | 5.66 | 0.85 | 0.85 |
-| (ss\|ss) | 3 | 0.483 | 1.24 | 0.39 | 5.32 | 0.39 | 0.39 |
-| (pp\|pp) | 3 | 4.94 | 16.6 | 0.30 | 4.65 | 0.37 | 0.30 |
-| (dd\|dd) | 3 | 110 | 192 | 0.57 | 6.47 | 0.60 | 0.58 |
-| (ff\|ff) | 3 | 998 | 1810 | 0.55 | 6.81 | 0.55 | 0.55 |
-| (gg\|gg) | 3 | 5790 | 12000 | 0.48 | 7.28 | 0.48 | 0.48 |
-| (ii\|ii) | 3 | 98000 | 218000 | 0.45 | 8.53 | 0.45 | 0.46 |
-| (ss\|s) | 3 | 0.297 | 0.457 | 0.65 | 4.41 | 0.66 | 0.66 |
-| (pp\|d) | 3 | 2.16 | 4.16 | 0.52 | 3.10 | 0.63 | 0.51 |
-| (dd\|f) | 3 | 9.57 | 17.2 | 0.56 | 3.63 | 0.59 | 0.54 |
-| (ff\|g) | 3 | 51.7 | 129 | 0.40 | 2.34 | 0.40 | 0.40 |
-| (gg\|i) | 3 | 217 | 445 | 0.49 | 3.87 | 0.49 | 0.49 |
+| case | n | first side | second side | ratio | 95 % interval | first side is |
+|---|---:|---:|---:|---:|---|---|
+| (ss\|ss) K=1 | 19 | 0.0575 | 0.188 | 0.303 | 0.299 – 0.306 | faster |
+| (pp\|pp) K=1 | 19 | 0.836 | 1.08 | 0.776 | 0.771 – 0.781 | faster |
+| (dd\|dd) K=1 | 19 | 6.86 | 9.7 | 0.713 | 0.705 – 0.721 | faster |
+| (ff\|ff) K=1 | 19 | 53.6 | 86.4 | 0.623 | 0.620 – 0.626 | faster |
+| (gg\|gg) K=1 | 19 | 291 | 561 | 0.523 | 0.516 – 0.531 | faster |
+| (ii\|ii) K=1 | 19 | 4433 | 16247 | 0.276 | 0.269 – 0.282 | faster |
+| (ss\|s) K=1 | 19 | 0.0839 | 0.189 | 0.45 | 0.448 – 0.452 | faster |
+| (pp\|d) K=1 | 19 | 0.552 | 0.894 | 0.629 | 0.616 – 0.642 | faster |
+| (dd\|f) K=1 | 19 | 3.39 | 2.38 | 1.43 | 1.414 – 1.439 | slower |
+| (ff\|g) K=1 | 19 | 16.4 | 15.2 | 1.08 | 1.069 – 1.084 | slower |
+| (gg\|i) K=1 | 19 | 71.3 | 95.1 | 0.748 | 0.742 – 0.754 | faster |
+| (ss\|ss) K=3 | 19 | 1.48 | 5 | 0.298 | 0.294 – 0.301 | faster |
+| (pp\|pp) K=3 | 19 | 13.4 | 49.5 | 0.273 | 0.270 – 0.275 | faster |
+| (dd\|dd) K=3 | 19 | 298 | 546 | 0.542 | 0.537 – 0.547 | faster |
+| (ff\|ff) K=3 | 19 | 2523 | 5363 | 0.477 | 0.474 – 0.479 | faster |
+| (gg\|gg) K=3 | 19 | 14655 | 37492 | 0.39 | 0.386 – 0.395 | faster |
+| (ii\|ii) K=3 | 19 | 355978 | 681399 | 0.523 | 0.501 – 0.546 | faster |
+| (ss\|s) K=3 | 19 | 0.968 | 1.82 | 0.534 | 0.530 – 0.537 | faster |
+| (pp\|d) K=3 | 19 | 6.47 | 12.8 | 0.504 | 0.499 – 0.510 | faster |
+| (dd\|f) K=3 | 19 | 28.3 | 50.2 | 0.556 | 0.551 – 0.562 | faster |
+| (ff\|g) K=3 | 19 | 147 | 365 | 0.402 | 0.400 – 0.404 | faster |
+| (gg\|i) K=3 | 19 | 729 | 1396 | 0.522 | 0.510 – 0.533 | faster |
 
 ## Thread scaling (suite `mt`)
-Wall time of the public tensor drivers; `eff` = t(1) / (N t(N)). Output buffers are allocated and touched
-outside the timing. Systems: benzene/def2-TZVP + jkfit (dense, 27.5 M integrals), decane/def2-SVP + jkfit
-(packed), benzene/def2-SVP (ab|cd) dense, decane/jkfit (P|Q).
+Wall time of the public tensor drivers, ms. Output buffers are allocated and touched outside the timing.
+Systems: benzene/def2-TZVP + jkfit (dense, 27.5 M integrals), decane/def2-SVP + jkfit (packed),
+benzene/def2-SVP (ab|cd) dense, decane/jkfit (P|Q).
 
-| case | thr | bite s | libcint s | ratio | eff bite | eff libcint |
-|---|---:|---:|---:|---:|---:|---:|
-| (ab\|P) benzene/def2-TZVP+jkfit dense | 1 | 0.0972 | 0.245 | 0.40 | 100% | 100% |
-|  | 8 | 0.0148 | 0.0329 | 0.45 | 82% | 93% |
-|  | 32 | 0.00973 | 0.0198 | 0.49 | 31% | 39% |
-| (ab\|P) decane/def2-SVP+jkfit packed | 1 | 0.197 | 0.653 | 0.30 | 100% | 100% |
-|  | 8 | 0.0413 | 0.112 | 0.37 | 60% | 73% |
-|  | 32 | 0.0193 | 0.0461 | 0.42 | 32% | 44% |
-| (ab\|cd) benzene/def2-SVP dense | 1 | 0.522 | 1.02 | 0.51 | 100% | 100% |
-|  | 8 | 0.0925 | 0.197 | 0.47 | 70% | 65% |
-|  | 32 | 0.0556 | 0.135 | 0.41 | 29% | 24% |
-| (P\|Q) decane/jkfit | 1 | 0.0117 | 0.00988 | 1.18 | 100% | 100% |
-|  | 8 | 0.00224 | 0.00317 | 0.71 | 65% | 39% |
-|  | 32 | 0.000901 | 0.00430 | 0.21 | 41% | 7% |
-| <abP> decane/def2-SVP+jkfit packed | 1 | 0.262 | 0.484 | 0.54 | 100% | 100% |
-|  | 8 | 0.0432 | 0.0773 | 0.56 | 76% | 78% |
-|  | 32 | 0.0223 | 0.0365 | 0.61 | 37% | 41% |
+| case | n | first side | second side | ratio | 95 % interval | first side is |
+|---|---:|---:|---:|---:|---|---|
+| (ab\|P) benzene/def2-TZVP+jkfit dense @1t | 18 | 231 | 596 | 0.388 | 0.380 – 0.397 | faster |
+| (ab\|P) benzene/def2-TZVP+jkfit dense @8t | 18 | 34.4 | 79.2 | 0.429 | 0.423 – 0.435 | faster |
+| (ab\|P) benzene/def2-TZVP+jkfit dense @32t | 18 | 16.5 | 36.3 | 0.47 | 0.457 – 0.485 | faster |
+| (ab\|P) decane/def2-SVP+jkfit packed @1t | 18 | 487 | 1599 | 0.304 | 0.303 – 0.306 | faster |
+| (ab\|P) decane/def2-SVP+jkfit packed @8t | 18 | 69.3 | 213 | 0.321 | 0.317 – 0.326 | faster |
+| (ab\|P) decane/def2-SVP+jkfit packed @32t | 18 | 32.9 | 97.6 | 0.347 | 0.340 – 0.355 | faster |
+| (ab\|cd) benzene/def2-SVP dense @1t | 18 | 1324 | 3136 | 0.418 | 0.414 – 0.423 | faster |
+| (ab\|cd) benzene/def2-SVP dense @8t | 18 | 183 | 423 | 0.427 | 0.424 – 0.431 | faster |
+| (ab\|cd) benzene/def2-SVP dense @32t | 18 | 78.1 | 162 | 0.48 | 0.475 – 0.486 | faster |
+| (P\|Q) decane/jkfit @1t | 18 | 29.4 | 30.3 | 0.975 | 0.960 – 0.991 | faster |
+| (P\|Q) decane/jkfit @8t | 18 | 3.78 | 3.91 | 0.981 | 0.958 – 1.006 | no difference |
+| (P\|Q) decane/jkfit @32t | 18 | 2.19 | 1.88 | 1.2 | 1.117 – 1.289 | slower |
+| <abP> decane/def2-SVP+jkfit packed @1t | 18 | 612 | 1228 | 0.492 | 0.487 – 0.498 | faster |
+| <abP> decane/def2-SVP+jkfit packed @8t | 18 | 87.1 | 166 | 0.522 | 0.519 – 0.525 | faster |
+| <abP> decane/def2-SVP+jkfit packed @32t | 18 | 39.2 | 75.4 | 0.523 | 0.508 – 0.539 | faster |
 
-- bite is faster at every thread count except (P|Q) at one thread (1.18, 11.7 ms vs 9.9 ms).
-- 8-thread efficiency is 60-82% for bite and 39-93% for libcint; the (ab|cd) dense case is limited by the
-  scatter into a large tensor (65-70% for both). 32 threads (8 P + HT + 16 E) give 1.5-2.5x over 8 threads
-  for bite. (P|Q) is 0.9-12 ms: too short for stable scaling figures.
+- 8-thread efficiency, t(1) / (8 t(8)): dense (ab|P) 84 % for bite and 94 % for the libcint loop; packed
+  (ab|P) 88 % and 94 %; (ab|cd) 90 % and 93 %. At 32 threads the job's CPUs are shared with other jobs and
+  efficiencies (44-60 %) say more about the node than about the code.
+- (P|Q) decane/jkfit takes 2-30 ms; bite is ahead at one thread (0.975), on par at 8 and behind at 32 (1.20,
+  2.2 ms vs 1.9 ms). The Windows numbers of 2026-11-26 were the other way round (1.18 at one thread, 0.21 at
+  32).
 
 ## First derivatives (suite `deriv`)
-Single-thread blocks (pinned) and 8-thread drivers. libcint side: `ip` integrals with optimizer
-(libcint ip = -d/dA; bite negates inside the timed loop). `d/E` = derivative time / energy-integral time of
-the same library in the same run.
+Kernels over all pairs of a molecule (ms), micro classes per tuple (us; ip1/ip2 = derivative on the orbital /
+auxiliary side; 3c `ip1` without a suffix goes through the single-use ShellView entry, which builds the pair
+data per call), and drivers at 8 threads (ms).
 
-Kernels, all pairs of a molecule (benzene/def2-SVP, + jkfit; water/cc-pVTZ):
-
-| case | bite ms | libcint ms | ratio | gt d/E | lc d/E |
-|---|---:|---:|---:|---:|---:|
-| benzene/def2-SVP int1e_ipovlp | 0.338 | 0.561 | 0.60 | 1.7 | 1.7 |
-| benzene/def2-SVP int1e_ipkin | 0.883 | 1.37 | 0.64 | 3.8 | 1.9 |
-| benzene/def2-SVP int1e_ipnuc | 9.66 | 29.5 | 0.33 | 3.9 | 2.2 |
-| benzene/jkfit int2c2e_ip1 | 8.22 | 8.59 | 0.96 | 2.3 | 2.1 |
-| benzene/def2-SVP+jkfit int3c2e_ip1 | 199 | 319 | 0.62 | 1.8 | 2.2 |
-| benzene/def2-SVP+jkfit int3c2e_ip2 | 215 | 326 | 0.66 | 1.9 | 2.2 |
-| water/cc-pVTZ int2e_ip1 | 51.7 | 135 | 0.38 | 2.0 | 2.2 |
-
-Micro classes, per tuple (E ratio = energy integral; ip1/ip2 = derivative on the orbital / auxiliary side;
-3c ip1 goes through the single-use ShellView entry, which builds the pair data per call):
-
-| class | K | E ratio | ip1 ratio | ip2 ratio | gt d/E (ip1) | lc d/E (ip1) |
-|---|---:|---:|---:|---:|---:|---:|
-| (pp\|pp) 2e | 1 | 0.93 | 0.95 | - | 2.3 | 2.3 |
-| (dd\|dd) 2e | 1 | 0.81 | 0.69 | - | 2.6 | 3.0 |
-| (ff\|ff) 2e | 1 | 0.77 | 0.67 | - | 2.4 | 2.8 |
-| (dd\|f) 3c2e | 1 | 1.20 | 1.72 | 0.74 | 4.3 | 3.0 |
-| (ff\|g) 3c2e | 1 | 1.08 | 1.97 | 0.69 | 4.5 | 2.5 |
-| (dp\|h) 3c2e | 1 | 0.39 | 0.43 | 0.25 | 3.2 | 2.9 |
-| (pp\|pp) 2e | 3 | 0.32 | 0.34 | - | 2.0 | 1.9 |
-| (dd\|dd) 2e | 3 | 0.56 | 0.39 | - | 1.8 | 2.5 |
-| (ff\|ff) 2e | 3 | 0.54 | 0.39 | - | 1.7 | 2.3 |
-| (dd\|f) 3c2e | 3 | 0.56 | 0.78 | 0.32 | 3.8 | 2.7 |
-| (ff\|g) 3c2e | 3 | 0.41 | 0.97 | 0.32 | 4.5 | 1.9 |
-| (dp\|h) 3c2e | 3 | 0.33 | 0.41 | 0.23 | 3.0 | 2.4 |
-
-Drivers at 8 threads (the RI-J gradient row is compared with the energy `coulomb_3c` driver):
-
-| driver | bite ms | libcint ms | ratio | gt d/E | lc d/E |
-|---|---:|---:|---:|---:|---:|
-| benzene/def2-SVP overlap_deriv | 0.0887 | 0.256 | 0.35 | 1.5 | 4.5 |
-| benzene/def2-SVP kinetic_deriv | 0.161 | 0.390 | 0.41 | 3.4 | 3.3 |
-| benzene/def2-SVP nuclear_deriv | 0.928 | 4.79 | 0.19 | 4.6 | 4.4 |
-| benzene/jkfit coulomb_2c_deriv | 0.834 | 2.10 | 0.40 | 2.1 | 1.6 |
-| benzene/def2-SVP+jkfit coulomb_3c_deriv_orb | 28.5 | 51.5 | 0.55 | 5.9 | 4.0 |
-| benzene/def2-SVP+jkfit coulomb_3c_deriv_aux | 24.1 | 30.2 | 0.80 | 5.0 | 2.4 |
-| benzene/def2-SVP+jkfit coulomb_3c_gradient (RI-J) | 11.3 | 87.9 | 0.13 | 2.3 | 6.8 |
-| water/cc-pVTZ coulomb_4c_deriv | 44.3 | 91.0 | 0.49 | 5.2 | 7.0 |
+| case | n | first side | second side | ratio | 95 % interval | first side is |
+|---|---:|---:|---:|---:|---|---|
+| benzene/def2-SVP int1e_ovlp | 18 | 0.667 | 1.14 | 0.587 | 0.582 – 0.592 | faster |
+| benzene/def2-SVP int1e_ipovlp | 18 | 1.13 | 1.96 | 0.576 | 0.572 – 0.580 | faster |
+| benzene/def2-SVP int1e_kin | 18 | 0.794 | 2.45 | 0.324 | 0.322 – 0.326 | faster |
+| benzene/def2-SVP int1e_ipkin | 18 | 2.75 | 4.74 | 0.582 | 0.578 – 0.587 | faster |
+| benzene/def2-SVP int1e_nuc | 18 | 6.77 | 42.3 | 0.16 | 0.158 – 0.162 | faster |
+| benzene/def2-SVP int1e_ipnuc | 18 | 26.7 | 101 | 0.267 | 0.264 – 0.270 | faster |
+| benzene/jkfit int2c2e | 18 | 10.4 | 12.4 | 0.839 | 0.834 – 0.843 | faster |
+| benzene/jkfit int2c2e_ip1 | 18 | 25.1 | 26.8 | 0.937 | 0.931 – 0.942 | faster |
+| benzene/def2-SVP+jkfit int3c2e | 18 | 331 | 435 | 0.754 | 0.743 – 0.765 | faster |
+| benzene/def2-SVP+jkfit int3c2e_ip1 | 18 | 570 | 1040 | 0.548 | 0.542 – 0.553 | faster |
+| benzene/def2-SVP+jkfit int3c2e_ip2 | 18 | 613 | 1055 | 0.58 | 0.574 – 0.586 | faster |
+| water/cc-pVTZ int2e | 18 | 75 | 182 | 0.414 | 0.411 – 0.418 | faster |
+| water/cc-pVTZ int2e_ip1 | 18 | 144 | 429 | 0.337 | 0.334 – 0.339 | faster |
+| (pp\|pp) K=1 int2e | 18 | 0.826 | 0.992 | 0.832 | 0.829 – 0.835 | faster |
+| (pp\|pp) K=1 int2e_ip1 | 18 | 2.03 | 2.39 | 0.851 | 0.844 – 0.859 | faster |
+| (dd\|dd) K=1 int2e | 18 | 6.85 | 9.73 | 0.714 | 0.705 – 0.722 | faster |
+| (dd\|dd) K=1 int2e_ip1 | 18 | 17.8 | 31.2 | 0.572 | 0.568 – 0.576 | faster |
+| (ff\|ff) K=1 int2e | 18 | 52.7 | 80 | 0.662 | 0.657 – 0.668 | faster |
+| (ff\|ff) K=1 int2e_ip1 | 18 | 133 | 233 | 0.576 | 0.567 – 0.585 | faster |
+| (dd\|f) K=1 int3c2e | 18 | 3.41 | 2.7 | 1.27 | 1.261 – 1.285 | slower |
+| (dd\|f) K=1 int3c2e_ip1 | 18 | 14.5 | 8.79 | 1.67 | 1.651 – 1.689 | slower |
+| (dd\|f) K=1 int3c2e_ip2 | 18 | 6.14 | 9.29 | 0.673 | 0.665 – 0.681 | faster |
+| (dd\|f) K=1 int3c2e warm Engine | 18 | 1.98 | 2.78 | 0.728 | 0.721 – 0.735 | faster |
+| (dd\|f) K=1 int3c2e_ip1 cached bra | 18 | 4.52 | 8.79 | 0.521 | 0.515 – 0.527 | faster |
+| (dd\|f) K=1 int3c2e_ip1 warm DerivEngine (all centres) | 18 | 8.02 | 8.79 | 0.915 | 0.906 – 0.924 | faster |
+| (ff\|g) K=1 int3c2e | 18 | 16.5 | 15 | 1.1 | 1.094 – 1.105 | slower |
+| (ff\|g) K=1 int3c2e_ip1 | 18 | 75.8 | 38.6 | 1.97 | 1.958 – 1.978 | slower |
+| (ff\|g) K=1 int3c2e_ip2 | 18 | 25.8 | 39.3 | 0.654 | 0.651 – 0.656 | faster |
+| (ff\|g) K=1 int3c2e warm Engine | 18 | 7.15 | 15.1 | 0.475 | 0.471 – 0.479 | faster |
+| (ff\|g) K=1 int3c2e_ip1 cached bra | 18 | 26 | 38.7 | 0.677 | 0.674 – 0.680 | faster |
+| (ff\|g) K=1 int3c2e_ip1 warm DerivEngine (all centres) | 18 | 40 | 38.7 | 1.04 | 1.032 – 1.055 | slower |
+| (dp\|h) K=1 int3c2e | 18 | 2.53 | 6.52 | 0.39 | 0.385 – 0.396 | faster |
+| (dp\|h) K=1 int3c2e_ip1 | 18 | 8.1 | 19.6 | 0.412 | 0.409 – 0.415 | faster |
+| (dp\|h) K=1 int3c2e_ip2 | 18 | 5.08 | 19.7 | 0.254 | 0.251 – 0.257 | faster |
+| (pp\|pp) K=3 int2e | 18 | 13.4 | 44.7 | 0.298 | 0.293 – 0.303 | faster |
+| (pp\|pp) K=3 int2e_ip1 | 18 | 26.2 | 91.6 | 0.286 | 0.283 – 0.289 | faster |
+| (dd\|dd) K=3 int2e | 18 | 278 | 535 | 0.521 | 0.514 – 0.528 | faster |
+| (dd\|dd) K=3 int2e_ip1 | 18 | 547 | 1450 | 0.377 | 0.373 – 0.380 | faster |
+| (ff\|ff) K=3 int2e | 18 | 2609 | 5534 | 0.473 | 0.469 – 0.476 | faster |
+| (ff\|ff) K=3 int2e_ip1 | 18 | 4623 | 13379 | 0.347 | 0.343 – 0.350 | faster |
+| (dd\|f) K=3 int3c2e | 18 | 29.3 | 52.9 | 0.561 | 0.555 – 0.568 | faster |
+| (dd\|f) K=3 int3c2e_ip1 | 18 | 112 | 151 | 0.747 | 0.741 – 0.752 | faster |
+| (dd\|f) K=3 int3c2e_ip2 | 18 | 47.4 | 166 | 0.286 | 0.284 – 0.288 | faster |
+| (ff\|g) K=3 int3c2e | 18 | 148 | 358 | 0.411 | 0.408 – 0.413 | faster |
+| (ff\|g) K=3 int3c2e_ip1 | 18 | 921 | 731 | 1.26 | 1.248 – 1.264 | slower |
+| (ff\|g) K=3 int3c2e_ip2 | 18 | 223 | 749 | 0.295 | 0.292 – 0.298 | faster |
+| (dp\|h) K=3 int3c2e | 18 | 21.3 | 61.9 | 0.339 | 0.335 – 0.342 | faster |
+| (dp\|h) K=3 int3c2e_ip1 | 18 | 62.7 | 164 | 0.377 | 0.374 – 0.379 | faster |
+| (dp\|h) K=3 int3c2e_ip2 | 18 | 37.5 | 171 | 0.217 | 0.216 – 0.218 | faster |
+| benzene/def2-SVP overlap @8t | 18 | 0.259 | 0.259 | 0.969 | 0.804 – 1.168 | no difference |
+| benzene/def2-SVP overlap_deriv @8t | 18 | 0.355 | 0.686 | 0.496 | 0.438 – 0.560 | faster |
+| benzene/def2-SVP kinetic @8t | 18 | 0.301 | 0.47 | 0.573 | 0.422 – 0.779 | faster |
+| benzene/def2-SVP kinetic_deriv @8t | 18 | 0.676 | 2.26 | 0.357 | 0.272 – 0.469 | faster |
+| benzene/def2-SVP nuclear @8t | 18 | 1.04 | 11.8 | 0.122 | 0.098 – 0.151 | faster |
+| benzene/def2-SVP nuclear_deriv @8t | 18 | 3.35 | 28.3 | 0.135 | 0.111 – 0.163 | faster |
+| benzene/jkfit coulomb_2c @8t | 18 | 1.6 | 1.96 | 0.836 | 0.772 – 0.904 | faster |
+| benzene/jkfit coulomb_2c_deriv @8t | 18 | 2.69 | 6.16 | 0.449 | 0.426 – 0.472 | faster |
+| benzene/def2-SVP+jkfit coulomb_3c @8t | 18 | 15.2 | 40.5 | 0.374 | 0.367 – 0.382 | faster |
+| benzene/def2-SVP+jkfit coulomb_3c_deriv_orb @8t | 18 | 73.4 | 177 | 0.412 | 0.406 – 0.418 | faster |
+| benzene/def2-SVP+jkfit coulomb_3c_deriv_aux @8t | 18 | 54.9 | 98.2 | 0.556 | 0.549 – 0.563 | faster |
+| benzene/def2-SVP+jkfit coulomb_3c_gradient (RI-J) @8t | 18 | 31.9 | 259 | 0.126 | 0.124 – 0.129 | faster |
+| water/cc-pVTZ coulomb_4c @8t | 18 | 18.7 | 47.7 | 0.379 | 0.368 – 0.391 | faster |
+| water/cc-pVTZ coulomb_4c_deriv @8t | 18 | 105 | 276 | 0.378 | 0.364 – 0.393 | faster |
+| water/cc-pVTZ coulomb_4c_gradient J+K @1t | 18 | 187 | 1244 | 0.151 | 0.149 – 0.152 | faster |
+| water/cc-pVTZ coulomb_4c_gradient J+K @8t | 18 | 34.2 | 207 | 0.168 | 0.163 – 0.173 | faster |
+| benzene/def2-SVP coulomb_4c_gradient J+K @1t | 18 | 3239 | 14649 | 0.221 | 0.219 – 0.223 | faster |
+| benzene/def2-SVP coulomb_4c_gradient J+K @8t | 18 | 482 | 2080 | 0.23 | 0.226 – 0.235 | faster |
 
 ## Density-contracted drivers (suite `contracted`)
-`gamma` (`contract_3c_density`), `J(c)` (`contract_3c_coefficients`), full RI fit (`DensityFitter::fit`:
-metric, Cholesky, gamma, solve) and `build_jk` (J+K), default screening. **dense** = the tensor driver
-(`coulomb_3c_packed` / `coulomb_4c`) followed by an MKL contraction, buffer allocated outside the timing;
-**libcint** = OpenMP loop over `int3c2e_sph` / `int2e_sph` blocks contracted on the fly (J+K: unique
-quartets, same Schwarz and density screening). Not run: RI fit benzene/def2-TZVP (absent from the file) and
-J+K decane against dense (the (ab|cd) tensor would be 31 GB). Sizes: decane/def2-SVP nbf 250, naux 1146;
-benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
+Sizes: decane/def2-SVP nbf 250, naux 1146; benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
+Times in ms.
 
-| case | thr | bite s | dense s | libcint s | gt/dense | gt/libcint |
-|---|---:|---:|---:|---:|---:|---:|
-| gamma decane/def2-SVP+jkfit | 1 | 0.0995 | 0.204 | 0.641 | 0.49 | 0.16 |
-|  | 8 | 0.0154 | 0.0375 | 0.0959 | 0.41 | 0.16 |
-|  | 32 | 0.0101 | 0.0256 | 0.0459 | 0.40 | 0.22 |
-| J(c) decane/def2-SVP+jkfit | 1 | 0.102 | 0.207 | 0.633 | 0.49 | 0.16 |
-|  | 8 | 0.0167 | 0.0490 | 0.100 | 0.34 | 0.17 |
-|  | 32 | 0.00953 | 0.0257 | 0.0440 | 0.37 | 0.22 |
-| RI fit decane/def2-SVP+jkfit | 1 | 0.122 | 0.229 | 0.671 | 0.53 | 0.18 |
-|  | 8 | 0.0271 | 0.0479 | 0.111 | 0.57 | 0.24 |
-|  | 32 | 0.0224 | 0.0334 | 0.0572 | 0.67 | 0.39 |
-| gamma benzene/def2-TZVP+jkfit | 1 | 0.0545 | 0.100 | 0.228 | 0.54 | 0.24 |
-|  | 8 | 0.00624 | 0.0174 | 0.0323 | 0.36 | 0.19 |
-|  | 32 | 0.00480 | 0.0114 | 0.0182 | 0.42 | 0.26 |
-| J(c) benzene/def2-TZVP+jkfit | 1 | 0.0409 | 0.0968 | 0.224 | 0.42 | 0.18 |
-|  | 8 | 0.00639 | 0.0187 | 0.0309 | 0.34 | 0.21 |
-|  | 32 | 0.00382 | 0.0111 | 0.0172 | 0.34 | 0.22 |
-| J+K benzene/def2-SVP | 1 | 0.483 | 0.607 | 0.727 | 0.80 | 0.66 |
-|  | 8 | 0.0851 | 0.202 | 0.116 | 0.42 | 0.73 |
-|  | 32 | 0.0518 | 0.109 | 0.0507 | 0.47 | 1.02 |
-| J+K decane/def2-SVP | 1 | 5.74 | - | 7.41 | - | 0.78 |
-|  | 8 | 1.03 | - | 1.26 | - | 0.82 |
-|  | 32 | 0.683 | - | 0.804 | - | 0.85 |
+| case | n | first side | second side | ratio | 95 % interval | first side is |
+|---|---:|---:|---:|---:|---|---|
+| gamma decane/def2-SVP+jkfit vs dense @1t | 18 | 237 | 495 | 0.48 | 0.478 – 0.482 | faster |
+| gamma decane/def2-SVP+jkfit vs libcint @1t | 18 | 237 | 1569 | 0.151 | 0.150 – 0.152 | faster |
+| gamma decane/def2-SVP+jkfit vs dense @8t | 18 | 36.4 | 72.5 | 0.499 | 0.496 – 0.503 | faster |
+| gamma decane/def2-SVP+jkfit vs libcint @8t | 18 | 36.4 | 214 | 0.169 | 0.167 – 0.171 | faster |
+| gamma decane/def2-SVP+jkfit vs dense @32t | 18 | 18.9 | 37.2 | 0.504 | 0.495 – 0.512 | faster |
+| gamma decane/def2-SVP+jkfit vs libcint @32t | 18 | 18.9 | 97.1 | 0.197 | 0.193 – 0.200 | faster |
+| J(c) decane/def2-SVP+jkfit vs dense @1t | 18 | 249 | 498 | 0.508 | 0.491 – 0.524 | faster |
+| J(c) decane/def2-SVP+jkfit vs libcint @1t | 18 | 249 | 1535 | 0.164 | 0.159 – 0.169 | faster |
+| J(c) decane/def2-SVP+jkfit vs dense @8t | 18 | 37.2 | 72.9 | 0.507 | 0.505 – 0.510 | faster |
+| J(c) decane/def2-SVP+jkfit vs libcint @8t | 18 | 37.2 | 209 | 0.176 | 0.175 – 0.178 | faster |
+| J(c) decane/def2-SVP+jkfit vs dense @32t | 18 | 17.1 | 36.5 | 0.465 | 0.457 – 0.472 | faster |
+| J(c) decane/def2-SVP+jkfit vs libcint @32t | 18 | 17.1 | 91.9 | 0.186 | 0.183 – 0.190 | faster |
+| RI fit decane/def2-SVP+jkfit vs dense @1t | 18 | 292 | 545 | 0.534 | 0.532 – 0.536 | faster |
+| RI fit decane/def2-SVP+jkfit vs libcint @1t | 18 | 292 | 1618 | 0.179 | 0.178 – 0.180 | faster |
+| RI fit decane/def2-SVP+jkfit vs dense @8t | 18 | 55.8 | 85.8 | 0.647 | 0.641 – 0.654 | faster |
+| RI fit decane/def2-SVP+jkfit vs libcint @8t | 18 | 55.8 | 228 | 0.244 | 0.241 – 0.247 | faster |
+| RI fit decane/def2-SVP+jkfit vs dense @32t | 18 | 38.7 | 49.2 | 0.776 | 0.759 – 0.794 | faster |
+| RI fit decane/def2-SVP+jkfit vs libcint @32t | 18 | 38.7 | 109 | 0.356 | 0.347 – 0.366 | faster |
+| gamma benzene/def2-TZVP+jkfit vs dense @1t | 18 | 86.9 | 228 | 0.382 | 0.380 – 0.383 | faster |
+| gamma benzene/def2-TZVP+jkfit vs libcint @1t | 18 | 86.9 | 540 | 0.161 | 0.160 – 0.162 | faster |
+| gamma benzene/def2-TZVP+jkfit vs dense @8t | 18 | 14 | 33.6 | 0.418 | 0.412 – 0.424 | faster |
+| gamma benzene/def2-TZVP+jkfit vs libcint @8t | 18 | 14 | 74.1 | 0.188 | 0.186 – 0.191 | faster |
+| gamma benzene/def2-TZVP+jkfit vs dense @32t | 18 | 7.92 | 16.9 | 0.466 | 0.458 – 0.475 | faster |
+| gamma benzene/def2-TZVP+jkfit vs libcint @32t | 18 | 7.92 | 33.7 | 0.238 | 0.232 – 0.245 | faster |
+| J(c) benzene/def2-TZVP+jkfit vs dense @1t | 18 | 90.9 | 230 | 0.396 | 0.395 – 0.397 | faster |
+| J(c) benzene/def2-TZVP+jkfit vs libcint @1t | 18 | 90.9 | 524 | 0.173 | 0.172 – 0.174 | faster |
+| J(c) benzene/def2-TZVP+jkfit vs dense @8t | 18 | 14.2 | 33.8 | 0.415 | 0.412 – 0.418 | faster |
+| J(c) benzene/def2-TZVP+jkfit vs libcint @8t | 18 | 14.2 | 72 | 0.194 | 0.192 – 0.197 | faster |
+| J(c) benzene/def2-TZVP+jkfit vs dense @32t | 18 | 7.17 | 17.1 | 0.419 | 0.412 – 0.426 | faster |
+| J(c) benzene/def2-TZVP+jkfit vs libcint @32t | 18 | 7.17 | 32.3 | 0.225 | 0.221 – 0.229 | faster |
+| J+K benzene/def2-SVP vs dense @1t | 18 | 972 | 1527 | 0.638 | 0.636 – 0.640 | faster |
+| J+K benzene/def2-SVP vs libcint @1t | 18 | 972 | 1576 | 0.617 | 0.615 – 0.619 | faster |
+| J+K benzene/def2-SVP vs dense @8t | 18 | 144 | 216 | 0.657 | 0.648 – 0.667 | faster |
+| J+K benzene/def2-SVP vs libcint @8t | 18 | 144 | 211 | 0.675 | 0.665 – 0.686 | faster |
+| J+K benzene/def2-SVP vs dense @32t | 18 | 70.9 | 110 | 0.635 | 0.620 – 0.651 | faster |
+| J+K benzene/def2-SVP vs libcint @32t | 18 | 70.9 | 97.6 | 0.736 | 0.711 – 0.761 | faster |
+| J+K decane/def2-SVP vs libcint @1t | 18 | 11133 | 16107 | 0.69 | 0.688 – 0.692 | faster |
+| J+K decane/def2-SVP vs libcint @8t | 18 | 1610 | 2174 | 0.73 | 0.721 – 0.740 | faster |
+| J+K decane/def2-SVP vs libcint @32t | 18 | 753 | 961 | 0.791 | 0.772 – 0.810 | faster |
 
-- The three-index drivers (J-engine: density folded into the Hermite expansion of each pair) are 2-3x faster
-  than building the packed tensor (gamma, J(c): gt/dense 0.34-0.54) and 3.8-6.3x faster than the libcint
-  loop (gt/libcint 0.16-0.26), without storing the tensor.
-- The full RI fit is 0.53-0.67 of the dense route and 0.18-0.39 of libcint (metric and Cholesky are shared work).
-- J+K: bite is faster than libcint at 1 and 8 threads (0.66-0.82) and on par at 32 (benzene 1.02, decane 0.85).
+- The three-index drivers (J-engine: density folded into the Hermite expansion of each pair) take 0.38-0.51 of
+  the time of building the packed tensor and contracting it, and 0.15-0.24 of the libcint loop, without
+  storing the tensor.
+- The full RI fit is 0.53-0.78 of the dense route and 0.18-0.36 of libcint (metric and Cholesky are shared work).
+- J+K (`build_jk`) is faster than the libcint loop at every thread count: 0.62-0.74 for benzene/def2-SVP,
+  0.69-0.79 for decane/def2-SVP.
 
 ## Where bite is still slower than libcint
-Every case with ratio > 1.0 in the speed-4 files (cases with 0.9-1.0: `int2c2e_ip1` 0.96, micro (pp|pp) K=1
-0.93/0.95):
-- Micro three-centre classes with K=1: (dd|f) 1.37 (1.1 us vs 0.81 us per tuple), (ff|g) 1.03.
-  Their derivatives: (dd|f) 3c energy 1.20, ip1 1.72; (ff|g) energy 1.08, ip1 1.97 (single-use ShellView entry;
-  ip2 is 0.69-0.74, and the drivers, which reuse pair data, are below 1). (ff|g) K=3 ip1 is 0.97.
-- (P|Q) decane/jkfit at 1 thread: 1.18 (0.71 at 8, 0.21 at 32 threads).
-- `overlap` driver, benzene/def2-SVP at 8 threads: 1.03 (58 us vs 56 us).
-- `build_jk` benzene/def2-SVP at 32 threads: 1.02 (51.8 ms vs 50.7 ms).
-- Not slower in time but weaker relative to libcint's own derivative overhead (d/E above libcint's): `ipkin`
-  3.8 vs 1.9, `ipnuc` 3.9 vs 2.2, `coulomb_3c_deriv_orb` 5.9 vs 4.0, `coulomb_3c_deriv_aux` 5.0 vs 2.4.
+Every case whose interval lies above 1 (n = 18-19):
+- Micro three-centre classes with K = 1: (dd|f) 1.43 (1.41-1.44; 3.4 us vs 2.4 us per tuple), (ff|g) 1.08
+  (1.07-1.08). The same classes in `deriv`: (dd|f) energy 1.27, ip1 1.67; (ff|g) energy 1.10, ip1 1.97.
+  These go through the single-use ShellView entry; with a warm `Engine` the energy integrals are 0.73 and
+  0.48, ip2 is 0.65-0.67, and the drivers, which reuse pair data, are below 1.
+- (ff|g) K = 1 ip1 through a warm `DerivEngine` (all centres): 1.04 (1.03-1.06); (dd|f) is 0.92 the same way.
+- (ff|g) K = 3 int3c2e ip1: 1.26 (1.25-1.26). On Windows (2026-11-26, one run) this was 0.97.
+- (P|Q) decane/jkfit at 32 threads: 1.20 (1.12-1.29); see the thread-scaling notes.
+
+No difference: `overlap` driver, benzene/def2-SVP at 8 threads, 0.97 (0.80-1.17); (P|Q) decane at 8 threads,
+0.98 (0.96-1.01).
 
 ## Measurement caveats
-- 8-thread efficiency on this hybrid CPU is limited by the all-core clock being lower than the single-core
-  clock: one measurement with 8 independent single-thread jobs gave about 78% of single-thread speed per
-  job. This is an indication, not a hard ceiling: dense (ab|P) repeatedly measured 82-84% for bite and
-  87-93% for the libcint loop.
-- The multi-thread suites (`mt`, `contracted`, deriv drivers) are unpinned; single runs vary by 10-30%. Ratios
-  within ~0.1 of each other at 8 and 32 threads are not distinguishable.
-- (P|Q) cases take milliseconds or less (3.6 ms single thread, 0.9-2.2 ms at 8-32 threads) and are
-  dominated by timer, scheduling and cache state; `int1e` and drivers on benzene/def2-SVP at 8 threads take
-  0.05-0.9 ms.
-- The same micro class timed in two suites differs by the noise level ((dd|f) K=1: 1.37 in `all`, 1.20 in `deriv`).
+- Shared node: the single-thread suites are pinned, but they share memory bandwidth and caches with foreign
+  jobs. Their intervals are mostly within +-1 %; (ii|ii) K = 3 and (pp|d) K = 1 stay at +-2-4 %.
+- The 8-thread one-electron drivers in `deriv` (overlap, kinetic, nuclear and their derivatives on
+  benzene/def2-SVP) take 0.26-3.4 ms. Their intervals are +-13-36 % after 18 runs and shrink only slowly with more
+  runs: thread start-up and the foreign load dominate. Only "bite faster" or "no difference" can be read from
+  them, not the size of the gap. The same holds, less strongly, for `coulomb_2c` at 8 threads (+-8 %) and
+  (P|Q) at 32 threads (+-7 %).
+- Harness artefact, fixed in 934888f: the night binary sampled the two benzene (ab|P) cases per shell tuple,
+  which made the (ab|P) driver recompute a whole auxiliary row for almost every tuple. They came out 4.7 and
+  9.2 times slower than libcint (n = 19). The rows above come from the follow-up run with per-pair sampling, in
+  which these cases are not sampled: 10 rounds of `--suite 3c --filter benzene`, 2026-12-02 08:45, on AKL046
+  (same CPU model, same job shape, node load about 47). Ratios 0.42 (0.41-0.42) and 0.48 (0.47-0.48); Windows
+  2026-11-26: 0.43 and 0.49.
+- One check fails in every `scf` round: `b_tensor_pairs A/B benzene/def2-SVP+jkfit vs batched` differs by
+  1.14e-12 against an absolute tolerance of 1e-12 (about 6e-13 relative). The run continues and the timings
+  are kept; the failure is older than this run (also on f49f70d).
+- The sections below are earlier runs, most of them on Windows (i9-13900, idle, pinned to a P-core); each
+  names its machine. On the Xeon absolute times are 2-4 times longer. Single-thread ratios of the same case
+  differ by less than 0.1 between the two machines; multi-thread ratios can differ much more ((P|Q) decane at
+  32 threads: 0.21 on Windows, 1.20 here).
 
 ## Second machine, 2026-11-26 (commit eb8e903)
 
