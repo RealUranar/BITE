@@ -39,7 +39,8 @@ jobs:
             # the preset points at the project-local .mambaenv; CI uses the runner's LLVM instead, no MKL
             extra: -DBITE_OPENMP=LLVM -DBITE_BLAS=NONE -DBITE_ENV_PREFIX= -DBITE_WITH_LIBCINT_REF=ON -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
           - name: macos-appleclang universal (Accelerate, libcint ref)
-            os: macos-15
+            # macos-15 (Xcode 16.4, libc++ 19) has no floating-point std::from_chars, which tests/unit/test_boys.cpp uses
+            os: macos-26
             preset: macos-clang-release
             # universal binary (arm64 + x86_64); BITE_ARCH stays portable on Apple, so no -march per slice
             extra: -DBITE_WITH_LIBCINT_REF=ON -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64
