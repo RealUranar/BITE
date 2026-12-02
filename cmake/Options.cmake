@@ -1,6 +1,7 @@
 # Cache options and per-target flag setup for bite.
 # Defaults: Windows uses the project-local micromamba env (Intel OpenMP + MKL); Linux/macOS use only
-# system tools (compiler's OpenMP via find_package(OpenMP), no BLAS, Accelerate on macOS).
+# system tools (compiler's OpenMP via find_package(OpenMP), no BLAS, Accelerate on macOS). As a subproject
+# of a parent with MKL::MKL: that MKL, and Intel OpenMP if the parent's MKL package found it.
 set(_default_omp OFF)
 set(_default_blas NONE)
 if(WIN32)
@@ -11,6 +12,14 @@ elseif(APPLE)
   set(_default_blas ACCELERATE)
 else()
   set(_default_omp SYSTEM)
+endif()
+# subproject of a parent that found MKL before add_subdirectory: its MKL, and the libiomp5 that MKL package
+# found (OMP_LIBRARY, only with MKL_THREADING=intel_thread), so the process holds one MKL and one OpenMP runtime
+if(NOT PROJECT_IS_TOP_LEVEL AND TARGET MKL::MKL)
+  set(_default_blas MKL)
+  if(OMP_LIBRARY)
+    set(_default_omp IOMP)
+  endif()
 endif()
 set(_default_arch portable)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x64)$" AND NOT APPLE)
