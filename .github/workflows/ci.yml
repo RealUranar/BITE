@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # same commit cmake/LibcintRef.cmake fetches when no checkout is given
+  LIBCINT_REPO: https://github.com/RealUranar/libcint.git
+  LIBCINT_SHA: bffd551aa47e1e17a53fe22994dcf623bf5347c7
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc (OpenMP, libcint ref)
+            os: ubuntu-24.04
+            preset: linux-gcc-release
+            extra: -DBITE_WITH_LIBCINT_REF=ON
+          - name: linux-clang (OpenMP off, BLAS none)
+            os: ubuntu-24.04
+            preset: linux-clang-release
+            extra: -DBITE_OPENMP=OFF -DBITE_BLAS=NONE
+          - name: windows-clang-cl (LLVM OpenMP, libcint ref)
+            os: windows-2022
+            preset: win-clang-release
+            # the preset points at the project-local .mambaenv; CI uses the runner's LLVM instead, no MKL
+            extra: -DBITE_OPENMP=LLVM -DBITE_BLAS=NONE -DBITE_ENV_PREFIX= -DBITE_WITH_LIBCINT_REF=ON -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          - name: macos-appleclang (Accelerate, libcint ref)
+            os: macos-14
+            preset: macos-clang-release
+            extra: -DBITE_WITH_LIBCINT_REF=ON
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.os }}-${{ matrix.preset }}
+          max-size: 500M
+
+      - name: libcint source cache
+        id: libcint
+        uses: actions/cache@v4
+        with:
+          path: libcint-src
+          key: libcint-${{ env.LIBCINT_SHA }}
+
+      - name: Fetch libcint
+        if: steps.libcint.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git init -q libcint-src
+          git -C libcint-src fetch -q --depth 1 "$LIBCINT_REPO" "$LIBCINT_SHA"
+          git -C libcint-src checkout -q FETCH_HEAD
+
+      - name: Configure
+        shell: bash
+        run: |
+          extra="${{ matrix.extra }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            extra="$extra -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl -DCMAKE_LINKER=lld-link -DCMAKE_AR=llvm-lib -DCMAKE_MAKE_PROGRAM=ninja"
+          fi
+          cmake --preset ${{ matrix.preset }} $extra \
+            -DLIBCINT_SOURCE_DIR="$GITHUB_WORKSPACE/libcint-src" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j 4
+
+      - name: ccache stats
+        if: always()
+        run: ccache -s
