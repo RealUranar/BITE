@@ -6,9 +6,11 @@
 #define BITE_VERSION_PATCH @PROJECT_VERSION_PATCH@
 #define BITE_VERSION_STRING "@PROJECT_VERSION@"
 
-// 1 if the library was built with OpenMP / MKL.
+// 1 if the library was built with the corresponding runtime or linear-algebra backend.
 #define BITE_HAVE_OPENMP @BITE_HAVE_OPENMP@
 #define BITE_HAVE_MKL @BITE_HAVE_MKL@
+#define BITE_HAVE_ACCELERATE @BITE_HAVE_ACCELERATE@
+#define BITE_HAVE_OPENBLAS @BITE_HAVE_OPENBLAS@
 #define BITE_OPENMP_KIND "@BITE_OPENMP@"
 #define BITE_BLAS_KIND "@BITE_BLAS@"
 #define BITE_ARCH_KIND "@BITE_ARCH@"

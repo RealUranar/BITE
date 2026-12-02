@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
 #include "integrals/ecp_kernel.hpp"
@@ -66,9 +67,6 @@ struct DerivShells {
     minus.l = s.l - 1;
   }
 };
-
-using KernelFn = void (*)(const ShellView&, const ShellView&, const EcpPotential&, const double*, double*,
-                          ecpk::Scratch&);
 
 // ---- screening ------------------------------------------------------------------------------------------------
 // Rigorous bound of |<a|U_C|b>| over all functions of two shells (envelopes |f(r)| <= M exp(-alpha |r - P|^2),
@@ -134,18 +132,19 @@ double cart2sph_rowsum(int l, Angular ang) {
 // d/dX (X = centre of a if side == 0, of b if side == 1) of the cartesian block of one centre:
 // out[x][ka][ca][kb][cb] (cartesian components of the ORIGINAL shells).
 void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCenter& c, double* out, ecpk::Scratch& s,
-                 std::vector<double>& bp, std::vector<double>& bm, KernelFn kern) {
+                 std::vector<double>& bp, std::vector<double>& bm) {
   const ShellView& d = side == 0 ? a : b;
   DerivShells ds(d);
   const ShellView& ap = side == 0 ? ds.plus : a;
   const ShellView& bpv = side == 0 ? b : ds.plus;
   bp.assign(cdim(ap) * cdim(bpv), 0.0);
-  kern(ap, bpv, c.potential, c.position.data(), bp.data(), s);
   if (d.l > 0) {
     const ShellView& am = side == 0 ? ds.minus : a;
     const ShellView& bmv = side == 0 ? b : ds.minus;
     bm.assign(cdim(am) * cdim(bmv), 0.0);
-    kern(am, bmv, c.potential, c.position.data(), bm.data(), s);
+    ecpk::cart_block_shifted(ap, bpv, ds.minus, side, c.potential, c.position.data(), bp.data(), bm.data(), s);
+  } else {
+    ecpk::cart_block(ap, bpv, c.potential, c.position.data(), bp.data(), s);
   }
   const int na = ncart(a.l), nb = ncart(b.l), l = d.l;
   const std::size_t blk = cdim(a) * cdim(b);
@@ -182,7 +181,8 @@ struct EcpWork final : drv::Retained {
   ecpk::Scratch s;
   std::vector<double> bp, bm, dc, tmp, ds;
   std::size_t doubles() const noexcept override {
-    std::size_t n = s.ang_doubles + bp.capacity() + bm.capacity() + dc.capacity() + tmp.capacity() + ds.capacity();
+    std::size_t n = s.ang_doubles + s.local.capacity() + bp.capacity() + bm.capacity() +
+                    dc.capacity() + tmp.capacity() + ds.capacity();
     for (const std::vector<double>& v : s.v) n += v.capacity();
     return n;
   }
@@ -203,7 +203,6 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
   std::fill(out, out + n * n, 0.0);
   if (centers.empty()) return;
   const bool sph = basis.angular() == Angular::Spherical;
-  const KernelFn kern = ecpk::cart_block;
   const double tau = screen_tau(opt);
   std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
   for (std::size_t i = 0; i < env.size(); ++i) env[i] = drv::shell_envelope(basis.shell(i), basis.angular());
@@ -224,7 +223,7 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
             continue;
           }
         }
-        kern(a, b, c.potential, c.position.data(), cart.data(), s);
+        ecpk::cart_block(a, b, c.potential, c.position.data(), cart.data(), s);
       }
       const double* blk = cart.data();
       if (sph) {
@@ -272,7 +271,6 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
   std::fill(out, out + g, 0.0);
   if (centers.empty() || ns == 0) return;
   const bool sph = basis.angular() == Angular::Spherical;
-  const KernelFn kern = ecpk::cart_block;
   const double tau = screen_tau(opt);
   std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
   std::vector<DerivEnv> denv(env.size());
@@ -325,7 +323,7 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
         double gs[2][3];
         for (int side = 0; side < 2; ++side) {
           dc.assign(3 * blk, 0.0);
-          deriv_block(a, b, side, c, dc.data(), s, bp, bm, kern);
+          deriv_block(a, b, side, c, dc.data(), s, bp, bm);
           for (int x = 0; x < 3; ++x) {
             const double* v = dc.data() + static_cast<std::size_t>(x) * blk;
             if (sph) {
@@ -358,7 +356,7 @@ void ecp(const Basis& basis, std::span<const EcpCenter> centers, double* out, co
 }
 
 std::vector<double> ecp(const Basis& basis, std::span<const EcpCenter> centers, const ExecOptions& opt) {
-  std::vector<double> r(basis.nbf() * basis.nbf());
+  auto r = detail::result_buffer({basis.nbf(), basis.nbf()});
   ecp(basis, centers, r.data(), opt);
   return r;
 }
@@ -374,7 +372,7 @@ std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> 
   int na = 0;
   for (std::size_t i = 0; i < basis.nshell(); ++i) na = std::max(na, basis.shell(i).atom + 1);
   for (const EcpCenter& c : centers) na = std::max(na, c.atom + 1);
-  std::vector<double> r(3 * static_cast<std::size_t>(na));
+  auto r = detail::result_buffer({3, static_cast<std::size_t>(na)});
   ecp_gradient(basis, centers, D.data(), na, r.data(), opt);
   return r;
 }

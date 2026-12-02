@@ -294,11 +294,11 @@ Source: `src/math/boys_erfc.cpp` lines 84–100
 
 `psi` is $\psi_m(\sqrt u)$, `phi` is $\psi_m(1)$, `sp` is $(\sqrt u)^{2m+1}$. The candidate value and its fraction `fr` are stored per order. The quadrature (C) (`quadrature_vector`) evaluates the node values $e^{-T d (t+\sqrt u)}$ once and multiplies by $t^2$ for each higher order.
 
-Source: `src/math/boys_erfc.cpp` lines 177–190
+Source: `src/math/boys_erfc.cpp` lines 181–194
 ```cpp
       for (int i = 0; i < na; ++i) {  // (A), per lane: the smaller accepted fraction wins (ties: B)
         const int l = idx[i];
-        const double ul = ua[l];
+        const double ul = Fixed ? u0 : ua[l];
         double p = std::sqrt(ul);
         for (int m = 0; m <= mmax; ++m) {
           const double f1 = F[static_cast<std::size_t>(m) * ldf + static_cast<std::size_t>(i)];
@@ -555,7 +555,7 @@ $$W_k[h][r_Y] = (-1)^{|h|}\sum_{l}\sum_{h'}\tilde R_{kl}[h + h']\,E_Y[l][h'][r_Y
 
 with $\tilde R_{kl}$ the $R$ table of quartet $(k,l)$ scaled by $2\pi^{5/2}/(p_kq_l\sqrt{p_k+q_l})$. $R$ is evaluated at $\mathbf P_Y - \mathbf P_X$; then $R_{h+h'}(\mathbf P_Y - \mathbf P_X) = (-1)^{|h|+|h'|}R_{h+h'}(\mathbf P_X - \mathbf P_Y)$, so the ket sign reduces to $(-1)^{|h|}$ on the outer index for either orientation. The inner pair is contracted over $l$ inside $W_k$ before the outer $E$ product. That product therefore runs once per outer primitive pair, not once per quartet. Both $E$ matrices are already contracted and spherical.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 571–576
+Source: `src/integrals/coulomb_4c.cpp` lines 595–600
 ```cpp
   auto cost = [](const ShellPairData& X, const ShellPairData& Y) {
     const double nX = X.nprim, nY = Y.nprim, hX = X.nherm, hY = Y.nherm;
@@ -567,7 +567,7 @@ Source: `src/integrals/coulomb_4c.cpp` lines 571–576
 
 The orientation is the one with the smaller flop model: inner product $n_Xn_Yh_Xh_Y(n_{rY}+2)$ plus outer product $n_Xh_Xn_{rX}n_{rY}$.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 733–854
+Source: `src/integrals/coulomb_4c.cpp` lines 757–878
 ```cpp
         if (ys1) {
           for (int h = 0; h < nhX; ++h) {
@@ -1669,12 +1669,12 @@ $$ M^{+} = V\,\mathrm{diag}\big(1/\lambda_k \ \text{if}\ \lambda_k > \lambda_{\m
 
 **Code.** The constructor first copies $M$ to `L` and calls `la::cholesky`; on success it computes `la::cholesky_condition` and accepts the factor if the solver is `Cholesky` or the estimate is within `max_condition` (lines 124–147). Otherwise:
 
-Source: `src/drivers/density_fit.cpp` lines 174–191
+Source: `src/drivers/density_fit.cpp` lines 182–199
 ```cpp
     if (!done) {
       V = M;
       std::vector<double> w(n);
-      if (la::eigh(ni, V.data(), w.data(), nt) != 0)
+      if (la::eigh(ni, V.data(), w.data(), metric_threads) != 0)
         throw std::runtime_error("bite::DensityFitter: eigen-decomposition of the metric did not converge");
       info.method = FitInfo::Method::EigenPseudoInverse;
       info.lambda_min = w.front();
@@ -1695,7 +1695,7 @@ The pseudo-inverse is triggered by a failed Cholesky (non-positive or non-finite
 
 The solve is per vector: two triangular solves `la::trsv_lower` (plain C++ in every build) on the Cholesky path, or two plain C++ `gemv` (`la::fallback::gemv`) on the eigen path. The comment in `apply_inverse` gives the reason: the result of one vector does not depend on how many vectors are solved together, which a blocked multi-right-hand-side solve would not guarantee. The constraint is then added per vector:
 
-Source: `src/drivers/density_fit.cpp` lines 232–240
+Source: `src/drivers/density_fit.cpp` lines 249–257
 ```cpp
     const bool constrain = opt.conserve_charge && charges != nullptr;
     std::vector<double> lam(nvec, 0.0);
@@ -1710,7 +1710,7 @@ Source: `src/drivers/density_fit.cpp` lines 232–240
 
 $M^{+}n$ and $n^T M^{+} n$ are computed once in the constructor; a zero $n^T M^{+} n$ (no $s$ functions) throws. In `fit`, $N$ is $\sum_{\mu\nu} D_{\mu\nu}S_{\mu\nu}$ with $S$ from the `overlap` driver.
 
-**BLAS/LAPACK use** (`src/drivers/linalg.hpp/.cpp`). With `BITE_BLAS=MKL`: Cholesky `LAPACKE_dpotrf`, the condition estimator's solves `LAPACKE_dpotrs`, eigen-decomposition `LAPACKE_dsyevd`, and `cblas_dgemv` for the residual diagnostics in `FitResult`. The thread count is set with `mkl_set_num_threads_local` for the call only. Without MKL the built-in routines are used: Cholesky, Householder tridiagonalisation plus implicit QL (EISPACK tred2/tql2 lineage), cache-blocked gemm. The integral contractions themselves use no BLAS. `linalg.cpp` tests only `BITE_HAVE_MKL`; with `BITE_BLAS=ACCELERATE` or `OPENBLAS` CMake links that library, but the linear-algebra layer uses the built-in routines.
+**BLAS/LAPACK use** (`src/drivers/linalg.hpp/.cpp`). With `BITE_BLAS=MKL`: Cholesky `LAPACKE_dpotrf`, the condition estimator's solves `LAPACKE_dpotrs`, eigen-decomposition `LAPACKE_dsyevd`, and `cblas_dgemv` for the residual diagnostics in `FitResult`. The thread count is set with `mkl_set_num_threads_local` for the call only. Without MKL the built-in routines are used: Cholesky, Householder tridiagonalisation plus implicit QL (EISPACK tred2/tql2 lineage), cache-blocked gemm. The integral contractions themselves use no BLAS. With `BITE_BLAS=OPENBLAS` the same CBLAS/LAPACKE calls go to OpenBLAS (and a separate `lapacke` library where OpenBLAS has none) and use the caller's OpenBLAS thread settings; with `BITE_BLAS=ACCELERATE` they go to Accelerate's LAPACK, translated to column-major, and a one-thread request sets Accelerate's per-thread `BLASSetThreading` (macOS 15 and later) for the call only.
 
 `coulomb_matrix_ri(orb, aux, D, J, opt)` builds a `DensityFitter` with the Coulomb metric and the Auto solver, fits $c$ for every density, and computes $J = \sum_P c_P (\mu\nu|P)$ with `contract_3c_coefficients` (Coulomb, same `omega`). `DensityFitter::coulomb_matrix` always uses the Coulomb three-index integrals, whatever the metric.
 
@@ -1866,7 +1866,7 @@ The same holds for `coulomb_3c`, `coulomb_4c`, `build_jk`, the contracted Coulom
 
 **Code.**
 
-Source: `cmake/Options.cmake` lines 157–170
+Source: `cmake/Options.cmake` lines 184–197
 ```cpp
 # Warnings, arch and fp-contract on every target; runtime + BLAS on the library
 # (PUBLIC, so test executables inherit them). Never -ffast-math.

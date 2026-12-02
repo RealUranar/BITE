@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
@@ -62,18 +63,11 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   const double tau = screen_threshold(opt);
   const bool scr = tau > 0.0;
 
-  // symmetrised densities and shell-block maxima. nonsymmetric_k: the antisymmetric parts follow as ndens
-  // further densities that only K sees; the four K updates below then give Kacc[Da], and the mirror images of
-  // the quartet contribute -Kacc[Da]^T instead of +Kacc[Ds]^T (see the final loop).
-  const bool nsk = wantK && opt.nonsymmetric_k && any_nonsymmetric(D, ndens, n);  // symmetric input: default path
-  const size_t ndk = nsk ? 2 * ndens : ndens;
-  std::vector<double> Ds(ndk * n2);
-  for (size_t d = 0; d < ndens; ++d)
-    for (size_t a = 0; a < n; ++a)
-      for (size_t b = 0; b < n; ++b) {
-        Ds[d * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] + D[d * n2 + b * n + a]);
-        if (nsk) Ds[(ndens + d) * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] - D[d * n2 + b * n + a]);
-      }
+  // Only K sees the extra antisymmetric planes. Its quartet images contribute -Kacc[Da]^T,
+  // while the images of the symmetric parts contribute +Kacc[Ds]^T.
+  const JKDensityParts densities(D, ndens, n, wantK && opt.nonsymmetric_k);
+  const size_t ndk = densities.count;
+  const auto& Ds = densities.values;
   const size_t ns = O.size();
   std::vector<double> Dmax(ns * ns, 0.0);
   parallel_for(ns, nt, [&](size_t I, ThreadState&) {
@@ -287,7 +281,9 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
     wcv.notify_all();
   });
 
-  for (size_t d = 0; d < ndens; ++d)
+  for (size_t d = 0; d < ndens; ++d) {
+    const size_t plane = densities.antisymmetric_plane(d);
+    const double* anti = plane == JKDensityParts::symmetric_only ? nullptr : acc.data() + lenJ + plane * n2;
     for (size_t a = 0; a < n; ++a)
       for (size_t b = 0; b < n; ++b) {
         if (wantJ) {
@@ -297,12 +293,10 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
         if (wantK) {
           const double* A = acc.data() + lenJ + d * n2;
           K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
-          if (nsk) {
-            const double* B = A + ndens * n2;  // antisymmetric part
-            K[d * n2 + a * n + b] += 0.125 * (B[a * n + b] - B[b * n + a]);
-          }
+          if (anti) K[d * n2 + a * n + b] += 0.125 * (anti[a * n + b] - anti[b * n + a]);
         }
       }
+  }
 }
 
 JKResult build_jk(const Basis& orb, std::span<const double> D, bool want_j, bool want_k, const ExecOptions& opt) {
@@ -311,8 +305,8 @@ JKResult build_jk(const Basis& orb, std::span<const double> D, bool want_j, bool
     throw std::invalid_argument("bite::build_jk: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
   JKResult r;
-  if (want_j) r.J.assign(nd * n2, 0.0);
-  if (want_k) r.K.assign(nd * n2, 0.0);
+  if (want_j) r.J = detail::result_buffer({nd, n2});
+  if (want_k) r.K = detail::result_buffer({nd, n2});
   build_jk(orb, nd, D.data(), want_j ? r.J.data() : nullptr, want_k ? r.K.data() : nullptr, opt);
   return r;
 }

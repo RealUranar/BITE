@@ -263,6 +263,46 @@ TEST_CASE("overlap_3c pair entry points: bit-identical to the ShellView kernel (
     }
 }
 
+TEST_CASE("overlap_3c strided list matches separate blocks and leaves padding untouched") {
+  for (Angular angular : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis({{1, {}, {0.7}, {1.0}},
+                       {1, {0.3, -0.2, 0.5}, {1.2}, {1.0}},
+                       {1, {0.2, 0.1, 0.0}, {0.8}, {1.0}},
+                       {1, {-0.3, 0.1, 0.2}, {0.9}, {1.0}},
+                       {1, {0.5, 0.1, -0.6}, {1.0}, {1.0}},
+                       {1, {0.2, 0.6, 0.7}, {2.1}, {1.0}},
+                       {0, {0.0, 0.7, 0.6}, {0.9}, {1.0}},
+                       {0, {0.7, 0.4, 0.2}, {0.6}, {1.0}},
+                       {0, {200.0, 0.0, 0.0}, {1.3}, {1.0}},
+                       {2, {0.0, 0.3, 0.5}, {1.0, 0.8}, {1.0, 0.5}}}, angular);
+    kernel::Workspace ws;
+    const auto a = basis.shell(0), b = basis.shell(1);
+    const auto pair = kernel::make_overlap_pair_data(a, b, angular, ws);
+    const std::size_t rows = bdim(a, angular) * bdim(b, angular);
+    std::vector<ShellView> kets;
+    std::size_t cols = 0;
+    for (std::size_t j = 2; j < basis.nshell(); ++j) {
+      kets.push_back(basis.shell(j));
+      cols += bdim(kets.back(), angular);
+    }
+    const auto ld = cols + 3;
+    Vec batch(rows * ld, 17.0);
+    kernel::overlap_3c(pair, kets, ld, ws, batch.data());
+    std::size_t off = 0;
+    for (const auto& c : kets) {
+      const auto nc = bdim(c, angular);
+      Vec single(rows * nc);
+      kernel::overlap_3c(pair, c, ws, single.data());
+      for (std::size_t row = 0; row < rows; ++row)
+        for (std::size_t col = 0; col < nc; ++col)
+          CHECK(batch[row * ld + off + col] == single[row * nc + col]);
+      off += nc;
+    }
+    for (std::size_t row = 0; row < rows; ++row)
+      for (std::size_t col = cols; col < ld; ++col) CHECK(batch[row * ld + col] == 17.0);
+  }
+}
+
 TEST_CASE("overlap_3c pair entry point vs libcint/double-double: random triples l <= 8, general contractions") {
   std::mt19937_64 rng(8086);
   bite::testing::uniform_int_distribution<int> unp(1, 3), unc(1, 2), ul(0, 8);

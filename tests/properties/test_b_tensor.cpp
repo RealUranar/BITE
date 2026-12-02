@@ -15,6 +15,7 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "bite/bite.hpp"
+#include "bite/config.hpp"
 
 using namespace bite;
 using namespace bite::testing;
@@ -61,7 +62,7 @@ Vec times_root(const Vec& T, std::span<const double> X, std::size_t nrow, std::s
 }
 
 struct Sys {
-  std::vector<Atom> at = testing::alkane(2);  // ethane: naux > 300, several column tiles
+  std::vector<Atom> at = testing::alkane(2);  // ethane: naux > 300
   Basis orb = load_basis(at, "def2-svp"), aux = load_basis(at, "def2-universal-jkfit");
 };
 
@@ -139,7 +140,9 @@ TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range ba
     fit.b_tensor_pairs(s.orb, pairs, two.data());
     CHECK(max_diff(full, two) <= 1e-12 * max_abs_of(two));
     REQUIRE(m > 256);
-    for (auto [q0, q1] : {std::pair<std::size_t, std::size_t>{0, m}, {0, 1}, {5, 200}, {128, 256}, {127, 129}, {m - 1, m}, {m - 70, m}, {7, 7}}) {
+    for (const auto& range : {std::pair<std::size_t, std::size_t>{0, m}, {0, 1}, {5, 200}, {128, 256},
+                              {127, 129}, {m - 1, m}, {m - 70, m}, {7, 7}}) {
+      const auto q0 = range.first, q1 = range.second;
       Vec sl(rows * (q1 - q0), -1.0);
       fit.b_tensor_pairs(s.orb, pairs, q0, q1, sl.data());
       bool ok = true;
@@ -150,6 +153,29 @@ TEST_CASE("b_tensor_pairs: Q slices are exactly the columns of the full-range ba
     Vec dummy(1);
     CHECK_THROWS_AS(fit.b_tensor_pairs(s.orb, pairs, 5, 4, dummy.data()), std::invalid_argument);
     CHECK_THROWS_AS(fit.b_tensor_pairs(s.orb, pairs, 0, m + 1, dummy.data()), std::invalid_argument);
+  }
+}
+
+TEST_CASE("large Cholesky Q slices match the full batched transform across tile boundaries") {
+  if (!BITE_HAVE_MKL) return;
+  const Basis orb = load_basis(h2(), "sto-3g"), aux = load_basis(alkane(10), "def2-universal-jkfit");
+  const std::size_t naux = aux.nbf();
+  REQUIRE(naux >= 768);
+  const DensityFitter fit(aux, fit_opts(2, FitOptions::Solver::Cholesky));
+  const std::vector<ShellPair> pairs = {{0, 0}, {1, 0}, {1, 1}};
+  const std::size_t rows = pair_blocks_size(orb, aux, pairs) / naux;
+  Vec full(rows * naux), reference(full.size());
+  fit.b_tensor_pairs(orb, pairs, 0, naux, full.data());
+  fit.b_tensor_pairs(orb, pairs, reference.data());
+  CHECK(max_diff(full, reference) <= 1e-12 * max_abs_of(reference));
+  for (auto [q0, q1] : {std::pair<std::size_t, std::size_t>{0, 1}, {255, 257}, {259, 260}, {naux - 1, naux}}) {
+    const std::size_t width = q1 - q0;
+    Vec slice(rows * width);
+    fit.b_tensor_pairs(orb, pairs, q0, q1, slice.data());
+    CAPTURE(q0);
+    CAPTURE(q1);
+    for (std::size_t r = 0; r < rows; ++r)
+      CHECK(std::memcmp(slice.data() + r * width, full.data() + r * naux + q0, width * sizeof(double)) == 0);
   }
 }
 
@@ -173,7 +199,58 @@ TEST_CASE("b_tensor: identical bits at 1 and 4 threads") {
   check(p1, p4);
 }
 
-TEST_CASE("b_tensor: tiled triangular product agrees with the 64-row dtrmm version (v1), packed") {
+TEST_CASE("eigen B transforms skip the dropped modes and preserve their zero columns") {
+  const Basis orb = load_basis(h2(), "sto-3g");
+  std::vector<Shell> basis_shells{
+      {0, {0.0, 0.0, 0.0}, {1.0}, {1.0}}, {0, {0.0, 0.0, 0.0}, {1.0}, {1.0}},
+      {0, {0.0, 0.0, 1.4}, {0.5}, {1.0}}};
+  const Basis aux(basis_shells, Angular::Spherical);
+  const DensityFitter fit(aux, fit_opts(2, FitOptions::Solver::Eigen));
+  const std::size_t naux = fit.naux(), n0 = fit.info().ndropped;
+  REQUIRE(n0 == 1);
+  const Vec T = coulomb_3c_packed(orb, aux);
+  const Vec expected = times_root(T, fit.inverse_root(), T.size() / naux, naux);
+  const Vec packed = fit.b_tensor_packed(orb);
+  CHECK(max_diff(packed, expected) <= 1e-13 * max_abs_of(expected));
+  const std::vector<ShellPair> pairs{{0, 0}, {1, 0}, {1, 1}};
+  Vec full(packed.size()), slice(packed.size() / naux);
+  fit.b_tensor_pairs(orb, pairs, 0, naux, full.data());
+  fit.b_tensor_pairs(orb, pairs, 0, n0, slice.data());
+  CHECK(max_diff(full, expected) <= 1e-13 * max_abs_of(expected));
+  for (double v : slice) CHECK(v == 0.0);
+
+  // Force the gather/scatter path with nonzero rows separated by exactly zero input rows.
+  Vec mixed{2.0, 1.0, 3.0, 0.0, 0.0, 0.0, 0.4, 0.1, 0.9};
+  const Vec mixed_expected = times_root(mixed, fit.inverse_root(), mixed.size() / naux, naux);
+  fit.apply_inverse_root(mixed.size() / naux, mixed.data());
+  CHECK(max_diff(mixed, mixed_expected) <= 1e-13 * max_abs_of(mixed_expected));
+
+  basis_shells.front().coefficients = {0.0};
+  const Basis zero_aux({basis_shells.front()}, Angular::Spherical, Normalization::Raw);
+  const DensityFitter zero_fit(zero_aux, fit_opts(1, FitOptions::Solver::Eigen));
+  CHECK(zero_fit.info().ndropped == zero_fit.naux());
+  double value = 2.0;
+  zero_fit.apply_inverse_root(1, &value);
+  CHECK(value == 0.0);
+}
+
+TEST_CASE("fixed metric threading reproduces the inverse root, B tensor and fit coefficients") {
+  const Sys s;
+  const Vec D = core_density(s.orb, s.at);
+  for (const auto solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
+    const DensityFitter f1(s.aux, fit_opts(1, solver));
+    const DensityFitter f4(s.aux, fit_opts(4, solver), 1);
+    CHECK(f4.options().exec.nthreads == 4);
+    const auto x1 = f1.inverse_root(), x4 = f4.inverse_root();
+    REQUIRE(x1.size() == x4.size());
+    CHECK(std::memcmp(x1.data(), x4.data(), x1.size_bytes()) == 0);
+    CHECK(same_bits(f1.b_tensor_packed(s.orb), f4.b_tensor_packed(s.orb)));
+    CHECK(same_bits(f1.fit(s.orb, D), f4.fit(s.orb, D)));
+  }
+  CHECK_THROWS_AS(DensityFitter(s.aux, {}, -1), std::invalid_argument);
+}
+
+TEST_CASE("b_tensor: packed transform agrees with the 64-row dtrmm version (v1)") {
   const Sys s;
   for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
     const DensityFitter fit(s.aux, fit_opts(2, solver));

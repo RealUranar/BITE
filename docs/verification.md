@@ -151,10 +151,15 @@ element unless said otherwise.
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
 | `inverse_root`, `apply_inverse_root`, `b_tensor_packed`, `b_tensor_pairs` (also a Q range) | the same; compared are X X^T with V^-1 and B B^T with (ab\|P) V^-1 (Q\|cd), since B is unique only up to a rotation | `ref.test_ref_fitting` | X X^T 2.4e-10; B B^T 3.2e-11 |
 | `point_potential`, `contract_point_potential` (omega 0, erf, erfc; points on, 1e-6 bohr off and 50 bohr from nuclei) | libcint `int1e_rinv` with the origin on each point; erf through `PTR_RINV_ZETA` = omega^2 | `ref.test_ref_point_potential` | 1.5e-13 |
-| `pnucp` | libcint `int1e_pnucp` | `ref.test_pnucp` | see that file |
-| `ao_values` (derivative order 0-2, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`) | `ref.test_ref_ao_values` | 1.9e-14 of the column maximum |
+| `point_potential_hessian` (Coulomb, erf, erfc; Cartesian and spherical) | libcint `int1e_ipiprinv` and `int1e_iprinvip` combined by translational invariance; erf via `PTR_RINV_ZETA` | `ref.test_ref_point_potential` | 1e-11 absolute + 1e-10 relative per element |
+| `contract_point_potential_hessian` (same operators and bases) | Plain contraction with an AO density after assembling the Hessian from the same libcint integrals | `ref.test_ref_point_potential` | 1e-11 absolute + 1e-10 relative per component |
+| `contract_point_potential_gradient` (Coulomb, erf, erfc; Cartesian and spherical) | libcint `int1e_iprinv` and translational invariance. A moving-grid COSX assembly also checks AO-value and weight response against finite differences. | `ref.test_ref_point_potential`, `properties.test_point_potential` | 1e-11 absolute + 1e-10 relative against libcint, 3e-10 absolute against finite differences |
+| `pnucp` | libcint `int1e_pnucp` and 50-digit nuclear-attraction differences | `ref.test_pnucp`, `properties.test_pnucp_high_l` | sampled Cartesian elements of the (6,6) and (9,8) blocks agree to 1e-11 relative |
+| `ao_values` (derivative order 0-2, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii`, `ao_shells_in_block` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`) | `ref.test_ref_ao_values` | 1.9e-14 of the column maximum. Values and derivatives of skipped shells are below the cutoff. |
+| Fourier shell blocks, density contraction and real adjoint | Closed form for 100,000 Gaussian reflections, real-space quadrature at nonzero wave vectors, libcint overlap at zero frequency | `properties.test_fourier`, `ref.test_ref_mo_fourier` | up to 2e-15 absolute per reflection in the large-batch test |
 | `ecp`, `ecp_gradient` | PySCF 2.15.1 (stored values, `data/pyscf/pyscf_ecp.txt`, written on the cluster by `tools/pyscf_ecp_ref.py`): HI, RbSr, AuHCl, channels s to f plus the local part, orbital functions up to g on and off the ECP centre, spherical and Cartesian. Also a brute-force quadrature written for the test and finite differences (`properties.test_ecp`). libcint has no ECP integrals; a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches the quadrature to 2e-13 (`docs/STATUS.md`) | `golden.test_golden_pyscf_ecp`, `properties.test_ecp` | matrix 1.4e-14 to 2.3e-14, gradient up to 1.5e-13; AuHCl 5.9e-13 and up to 7.4e-10 because PySCF returns exactly 0 for three small blocks (see below), without them 1.0e-14 and 1.55e-11 |
 | `multipole_deriv` order 3-4, `overlap_3c_deriv_aux` | no direct libcint integral: finite differences, and translational invariance from the libcint-checked orbital derivatives | `ref.test_deriv_fast_misc`, `ref.test_deriv_blocks` | - |
+| Local power-2 ECP matrix and gradient | libcint three-centre overlap and centre derivatives on Cartesian water/def2-SVP | `ref.test_deriv_drivers` | checked elementwise |
 | basis and ECP file readers, C ABI | not integrals: unit tests; the C ABI is bit-identical to the C++ calls | `unit.test_basis_io`, `unit.test_ecp_io`, `unit.test_capi` | - |
 
 Not covered by an independent reference inside `ref.test_ref_fitting`: `conserve_charge` and the `charges`
@@ -182,6 +187,13 @@ differs by 8.6e-11 on a contribution of 3e-4 and was not arbitrated.
   gives library and oracle 3 % apart at a scale of 2e-228 (P ~ 1e60: no digit is guaranteed).
   Typical range-separated functionals (|omega| <= ~1 with valence exponents) are outside this regime, but
   very diffuse high-l functions reach it.
+  A `cc-pV6Z` benzene probe compared 12 Cartesian elements per quartet with the 50-digit Decimal reference
+  in `hp_ref.py`: (ii|ii) on one carbon, (ii|ii) on two adjacent carbons, (ii|ii) on four consecutive carbons,
+  and (hh|hh) on four consecutive carbons using the least tight h shell. The worst absolute error divided
+  by the largest sampled reference value in each quartet was 1.1e-13 at −0.3, 1.2e-13 at −1, 5.0e-13 at −5,
+  3.6e-13 at −20 and 1.8e-13 at −100. Across elements at least 1e-8 of their quartet's sampled scale, the
+  largest elementwise relative error was 2.1e-12. These measurements cover the sampled valence basis
+  and geometries.
 - **Derived centres and cancelling transforms**: centres obtained by translational invariance (B = -(A+C),
   D = -(A+B+C)) and blocks whose spherical values are far below their cartesian / Hermite intermediates
   (nearly coincident centres, erf with small omega) carry an absolute error at the natural (Schwarz) scale of
@@ -193,7 +205,6 @@ differs by 8.6e-11 on a contribution of 3e-4 and was not arbitrated.
 - The 3c/4c derivative drivers and the gradient helpers (coulomb_3c_gradient, ...) apply
   ExecOptions::screening with a rigorous derivative Schwarz bound, as documented in derivatives.hpp.
 - build_jk with ExecOptions::buffer_bytes below (threads x buffer size) leaves threads idle (by design).
-- Not exercised by the stress tool: random 4c tuples above l = 7 / 3c above l = 8 against the oracle (cost;
-  class `lmax` covers one l = 10 block per class, (10,10|10,10) only by the Schwarz / symmetry unit test,
-  its oracle cost being ~6e13 flops), ARM/NEON builds, sanitizer runs of the stress tool. libcint is used only
-  for l <= 3, exponents 1e-2..1e5, omega >= 0.
+- The stress oracle covers random 4c tuples through l = 7 and 3c through l = 8. The `lmax` class covers
+  selected l = 10 blocks. The unit test computes the full Cartesian (10,10|10,10) block and checks eight
+  sampled elements against 50-digit references. ARM/NEON and stress-tool sanitizer runs remain open.

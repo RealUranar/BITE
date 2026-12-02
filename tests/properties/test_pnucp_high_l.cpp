@@ -28,6 +28,40 @@ std::vector<PointCharge> charges3(std::mt19937_64& rng) {
 
 }  // namespace
 
+TEST_CASE("pnucp: high-l Cartesian elements against 50-digit nuclear differences") {
+  const std::vector<PointCharge> charges = {{2.0, {0.375, -0.25, 0.625}}, {-0.75, {-0.75, 0.5, 0.25}}};
+  struct Element {
+    std::size_t row, col;
+    double value;
+  };
+  const auto compare = [&](std::vector<Shell> shells, std::initializer_list<Element> elements) {
+    const Basis basis(std::move(shells), Angular::Cartesian, Normalization::Raw);
+    const auto w = pnucp(basis, charges);
+    const std::size_t offset = basis.offset(1);
+    for (const auto& e : elements) {
+      CAPTURE(basis.shell(0).l);
+      CAPTURE(basis.shell(1).l);
+      CAPTURE(e.row);
+      CAPTURE(e.col);
+      CHECK(std::abs(w[e.row * basis.nbf() + offset + e.col] - e.value) < 1e-11 * std::abs(e.value));
+    }
+  };
+  // tests/stress/hp_ref.py, class pnucp. Both nuclear-attraction basis centres are displaced independently
+  // by 1e-12 bohr in 50-digit decimal arithmetic. Inputs below are exactly representable in binary.
+  compare({{6, {0.25, -0.5, 0.125}, {0.75, 1.25}, {1.0, -0.25, 0.5, 0.875}, 2},
+           {6, {-0.5, 0.25, 0.375}, {0.875}, {0.75}}},
+          {{0, 0, -3.96823067505135428e+0}, {3, 12, 2.81917450138200160e-2},
+           {21, 27, 1.55996287950653519e+0}, {27, 20, -3.04669243527148669e+0},
+           {28, 15, -1.02369899675998279e+0}, {33, 2, -2.22864744568570082e-1},
+           {45, 14, -6.59831102540648509e-2}, {55, 27, -1.03373700590670856e+1}});
+  compare({{9, {-0.5, -0.125, 0.5}, {1.5}, {1.0}},
+           {8, {0.125, 0.5, -0.25}, {1.25}, {1.0}}},
+          {{0, 0, 2.57823845044944289e-1}, {2, 18, -4.55548083157076435e-2},
+           {7, 40, -1.13757749901069161e-2}, {22, 27, -2.56272443243563023e-3},
+           {36, 37, 1.58580633319442815e-1}, {47, 8, -7.00160056616771848e-4},
+           {54, 44, -3.59328234550857422e-1}});
+}
+
 TEST_CASE("pnucp l = 7, 8, 9: exact symmetry, bit-identical for 1, 2, 3, 8 threads, translation invariance") {
   std::mt19937_64 rng(901);
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {

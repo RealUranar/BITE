@@ -8,6 +8,7 @@
 
 #include "bite/basis.hpp"
 #include "bite/ecp.hpp"
+#include "integrals/workspace.hpp"
 
 namespace bite::ecpk {
 
@@ -39,6 +40,7 @@ struct AngKeyHash {
 /// shared between the shell pairs of a row, the shells of one atom and the l+1 / l-1 calls of the gradient.
 struct Scratch {
   std::vector<double> v[12];
+  kernel::Workspace local;
   std::unordered_map<AngKey, std::vector<double>, AngKeyHash> ang;
   std::size_t ang_doubles = 0;
 };
@@ -49,5 +51,10 @@ struct Scratch {
 /// The potential is that of one centre at C (validated by the caller).
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s);
+
+/// Also accumulate the block obtained by replacing a (side = 0) or b (side = 1) with lower.
+/// The two views of that shell share primitive exponents and centres, and their degrees differ by two.
+void cart_block_shifted(const ShellView& a, const ShellView& b, const ShellView& lower, int side, const EcpPotential& pot,
+                        const double* C, double* out, double* out_lower, Scratch& s);
 
 }  // namespace bite::ecpk

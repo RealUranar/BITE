@@ -236,6 +236,55 @@ TEST_CASE("libcint normalisation convention: a unit-normalised single primitive 
   }
 }
 
+TEST_CASE("XC shell pair bounds cover products from the libcint basis evaluator") {
+  const BasisSet set = load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "cc-pvtz.gbs");
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = make_basis(water(), set, ang);
+    const ref::CintEnv ce({&b});
+    const AOShellPairBounds screen(b);
+    const std::vector<double> points = {0.0, 0.1, 0.2, -0.1, -0.2, 0.0, 0.2, 0.4, -0.2};
+    std::vector<std::size_t> shells;
+    for (std::size_t s = 0; s < b.nshell(); ++s) shells.push_back(s);
+    const auto ao = ref_ao(ce, shells, points.size() / 3, points, 0);
+    std::vector<double> bounds(screen.size());
+    screen.evaluate(points, bounds);
+    std::size_t q = 0;
+    for (std::size_t i = 0; i < b.nshell(); ++i)
+      for (std::size_t j = 0; j <= i; ++j, ++q) {
+        const auto a = b.shell(i), c = b.shell(j);
+        double largest = 0.0;
+        for (std::size_t g = 0; g < points.size() / 3; ++g)
+          for (int u = 0; u < a.nfunc; ++u)
+            for (int v = 0; v < c.nfunc; ++v) {
+              const auto base = g * b.nbf();
+              largest = std::max(largest, std::abs(ao[base + a.offset + static_cast<std::size_t>(u)] *
+                                                   ao[base + c.offset + static_cast<std::size_t>(v)]));
+            }
+        CHECK(largest <= bounds[q] * (1.0 + 1e-12));
+      }
+  }
+}
+
+TEST_CASE("AO shell selection bounds skipped libcint values and derivatives on a grid block") {
+  const auto set = load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "cc-pvtz.gbs");
+  const std::vector<double> points{4.9, 0.0, 0.1, 5.1, 0.1, -0.1, 5.0, 0.0, 0.0};
+  constexpr double threshold = 1e-5;
+  for (const Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis basis = make_basis(water(), set, ang);
+    const ref::CintEnv env({&basis});
+    const auto radii = ao_shell_radii(basis, threshold, 2);
+    const auto shells = ao_shells_in_block(basis, radii, points);
+    REQUIRE_FALSE(shells.empty());
+    REQUIRE(shells.size() < basis.nshell());
+    const auto np = points.size() / 3;
+    for (std::size_t s = 0; s < basis.nshell(); ++s) {
+      if (std::binary_search(shells.begin(), shells.end(), s)) continue;
+      const auto values = ref_ao(env, {s}, np, points, 2);
+      for (double v : values) CHECK(std::abs(v) < threshold);
+    }
+  }
+}
+
 TEST_CASE("ao_shell_radii: reference values outside the radius are below the threshold; conservativeness") {
   const BasisSet set = load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "cc-pvtz.gbs");
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {

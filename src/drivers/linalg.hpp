@@ -1,7 +1,7 @@
 // Thin dense linear-algebra layer for the density-contracted drivers (internal header).
 //
 // Every routine exists twice:
-//   bite::la::xxx            MKL (cblas / LAPACKE) when the library is built with BITE_BLAS=MKL,
+//   bite::la::xxx            CBLAS and LAPACK when built with MKL, Accelerate or OpenBLAS,
 //                              otherwise the plain C++ implementation below;
 //   bite::la::fallback::xxx  always the plain C++ implementation (correct, cache-blocked where it
 //                              matters, single-threaded). Tests call it directly, also in MKL builds.
@@ -11,7 +11,8 @@
 //
 // Threads: the MKL routines take an explicit `nthreads` (<= 0: MKL's own default) applied with
 // mkl_set_num_threads_local for the duration of the call only (restored afterwards; global MKL / OpenMP
-// state is never changed). Callers inside their own parallel regions pass 1. The fallback ignores it.
+// state is never changed). Callers inside their own parallel regions pass 1. Accelerate uses its temporary
+// single-threaded setting on macOS 15 and later. OpenBLAS uses the caller's existing thread settings.
 //
 // Sizes are int (LP64 BLAS); the wrappers throw std::invalid_argument for negative sizes.
 #pragma once
@@ -53,6 +54,10 @@ void trmm_right_upper(int m, int n, const double* U, double* B, int nthreads = 0
 /// Same result as trmm_right_upper (up to rounding), computed in column tiles of width `tile`: one dtrmm on the
 /// diagonal tile and one dgemm on everything left of it. tile <= 0 or >= n: plain trmm_right_upper.
 void trmm_right_upper_tiled(int m, int n, const double* U, double* B, int tile, int nthreads = 0);
+/// Same tiled product, restricted to tiles intersecting [q0, q1). Values inside the range equal the
+/// corresponding columns of the full tiled result. Columns outside the range may also be overwritten.
+void trmm_right_upper_tiled_range(int m, int n, const double* U, double* B, int tile, int q0, int q1,
+                                 int nthreads = 0);
 
 /// In place inverse of the lower-triangular n x n matrix A (row-major; only the lower triangle is read and
 /// written). Returns 0, or k > 0 if diagonal element k is zero or not finite.

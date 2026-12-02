@@ -6,6 +6,7 @@
 //    common/portable_random.hpp, which reproduce libstdc++'s draws for std::mt19937_64.
 #include <doctest.h>
 
+#include <array>
 #include <cmath>
 #include <random>
 #include "common/portable_random.hpp"
@@ -55,4 +56,12 @@ TEST_CASE("engine and distributions give the same draws on every platform") {
 TEST_CASE("physical_memory_bytes reports a plausible size") {
   const std::size_t m = detail::physical_memory_bytes();
   CHECK(m >= (std::size_t{1} << 28));   // 256 MiB at least, or SIZE_MAX when unknown
+}
+
+TEST_CASE("portable shuffle draws the same permutation on every platform") {
+  std::mt19937_64 g(2026);
+  std::array<int, 10> values{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+  const std::array<int, 10> expected{0, 4, 2, 6, 7, 1, 8, 9, 5, 3};
+  bite::testing::shuffle(values.begin(), values.end(), g);
+  CHECK(values == expected);
 }

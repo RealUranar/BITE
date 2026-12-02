@@ -24,7 +24,11 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
+
+#include "integrals/kernels.hpp"
+#include "math/simd.hpp"
 
 namespace bite::ecpk {
 
@@ -213,6 +217,28 @@ void monomials(int l, const double* v, double* out) {
     for (int j = l - i; j >= 0; --j) out[c++] = px[i] * py[j] * pz[l - i - j];
 }
 
+// Vectorize over angular components. Each lane keeps the original order of quadrature contributions.
+template <bool cached_abs>
+void add_angular_point(double f, const double* y, const double* ya, int n, double* out, double* abs_out) noexcept {
+  const double fa = std::abs(f);
+  int i = 0;
+  if constexpr (simd::width > 1) {
+    const auto weight = simd::set1(f), abs_weight = simd::set1(fa);
+    for (; i + simd::width <= n; i += simd::width) {
+      const auto x = weight * simd::load(y + i);
+      const auto ax = cached_abs ? abs_weight * simd::load(ya + i)
+                                 : simd::as_vd(simd::as_vi(x) & simd::set1i(0x7fffffffffffffffLL));
+      simd::store(out + i, simd::load(out + i) + x);
+      simd::store(abs_out + i, simd::load(abs_out + i) + ax);
+    }
+  }
+  for (; i < n; ++i) {
+    const double x = f * y[i];
+    out[i] += x;
+    abs_out[i] += cached_abs ? fa * ya[i] : std::abs(x);
+  }
+}
+
 // One side of a semi-local channel: P[c*nm + m] = int Y_lm(u) poly_c(r u - P') exp(-x w) dOmega, and
 // P[(nc + c)*nm + m] the same with the absolute value of every quadrature contribution (scale of the rounding
 // error, also for projections that vanish by symmetry).
@@ -284,12 +310,16 @@ const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, i
   return s.ang.emplace(key, std::move(t)).first->second;
 }
 
-void project_cached(int lsh, double d, const Frame& F, double r, double alpha, int l, Scratch& s, double* P) {
+template <bool lowered = false>
+void project_cached(int lsh, double d, const Frame& F, double r, double alpha, int l, Scratch& s, double* P,
+                    double* lower = nullptr) {
   const Tables& T = tables();
   const int nc = ncart(lsh), nm = 2 * l + 1, D = lsh + l, np = D + 1;
   const double x = 2.0 * alpha * d * r, dphi = 2.0 * kPi / np, rho = r - d;
   std::fill(P, P + 2 * nc * nm, 0.0);
   double* Pabs = P + nc * nm;
+  const int nl = lowered ? ncart(lsh - 2) : 0;
+  if constexpr (lowered) std::fill(lower, lower + 2 * nl * nm, 0.0);
   double mono[(kMaxShellL + 1) * (kMaxShellL + 2) / 2];
   auto point = [&](double X, double Yv, double w, double wt, const double* y, const double* ya) {
     const double z = rho - r * w;
@@ -297,13 +327,12 @@ void project_cached(int lsh, double d, const Frame& F, double r, double alpha, i
     for (int k = 0; k < 3; ++k) v[k] = r * X * F.e1[k] + r * Yv * F.e2[k] + z * F.n[k];
     monomials(lsh, v, mono);
     for (int c = 0; c < nc; ++c) {
-      const double f = wt * mono[c], fa = std::abs(f);
-      double* pc = P + c * nm;
-      double* pa = Pabs + c * nm;
-      for (int m = 0; m < nm; ++m) {
-        pc[m] += f * y[m];
-        pa[m] += fa * ya[m];
-      }
+      add_angular_point<true>(wt * mono[c], y, ya, nm, P + c * nm, Pabs + c * nm);
+    }
+    if constexpr (lowered) {
+      monomials(lsh - 2, v, mono);
+      for (int c = 0; c < nl; ++c)
+        add_angular_point<true>(wt * mono[c], y, ya, nm, lower + c * nm, lower + (nl + c) * nm);
     }
   };
   if (x >= D + 25.0) {
@@ -352,7 +381,7 @@ struct RTerm {
 template <class Eval>
 bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t nval, double* res, int levels,
             double atol, std::vector<double>& prev, std::vector<double>& cur, std::vector<double>& absv, double* last,
-            Eval&& eval) {
+            std::size_t split, Eval&& eval) {
   std::fill(res, res + nval, 0.0);
   const double Tcut = 60.0;
   double lo = 0.0, hi = 0.0;
@@ -360,21 +389,25 @@ bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t 
   for (std::size_t k = 0; k < nt; ++k) {
     const RTerm& t = terms[k];
     if (t.E0 < -1000.0 || t.coef == 0.0) continue;  // the whole envelope underflows: exact zero
-    const int Mt = M + t.npow;
-    const double p = t.p, r0 = t.r0;
-    const double rmax = std::max(0.0, 0.5 * (r0 + std::sqrt(r0 * r0 + 2.0 * Mt / p)));
-    const double l0 = std::max(0.0, r0 - std::sqrt((Tcut + 0.5 * Mt) / p));
-    const double step = std::sqrt(Tcut / p);
-    auto g = [&](double r) {
-      double v = -p * ((r - r0) * (r - r0) - (rmax - r0) * (rmax - r0));
-      if (Mt > 0) v += Mt * std::log(r / rmax);
-      return v;
+    const auto include_degree = [&](int degree) {
+      const int Mt = degree + t.npow;
+      const double p = t.p, r0 = t.r0;
+      const double rmax = std::max(0.0, 0.5 * (r0 + std::sqrt(r0 * r0 + 2.0 * Mt / p)));
+      const double l0 = std::max(0.0, r0 - std::sqrt((Tcut + 0.5 * Mt) / p));
+      const double step = std::sqrt(Tcut / p);
+      auto g = [&](double r) {
+        double v = -p * ((r - r0) * (r - r0) - (rmax - r0) * (rmax - r0));
+        if (Mt > 0) v += Mt * std::log(r / rmax);
+        return v;
+      };
+      double h = std::max(rmax, l0) + step;
+      while (g(h) > -Tcut) h += step;
+      lo = any ? std::min(lo, l0) : l0;
+      hi = any ? std::max(hi, h) : h;
+      any = true;
     };
-    double h = std::max(rmax, l0) + step;
-    while (g(h) > -Tcut) h += step;
-    lo = any ? std::min(lo, l0) : l0;
-    hi = any ? std::max(hi, h) : h;
-    any = true;
+    include_degree(M);
+    if (split) include_degree(M - 2);
   }
   if (!any) return true;
   {
@@ -384,7 +417,9 @@ bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t 
       if (t.E0 < -1000.0 || t.coef == 0.0) continue;
       B += std::abs(t.coef) * std::pow(hi, t.npow) * std::exp(t.E0) * std::sqrt(kPi / t.p);
     }
-    B *= 4.0 * kPi * std::pow(hi + dext, M);
+    const double rbound = hi + dext;
+    const int degree = split && rbound < 1.0 ? M - 2 : M;
+    B *= 4.0 * kPi * std::pow(rbound, degree);
     if (B <= 0.01 * atol) return true;  // negligible: exact zeros
   }
   const double mid = 0.5 * (hi + lo), half = 0.5 * (hi - lo);
@@ -411,13 +446,17 @@ bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t 
       eval(r, half * W[i] * f, half * W[i] * fa, cur.data(), absv.data());
     }
     if (lev > 0) {
-      double dmax = 0.0, amax = 0.0;
-      for (std::size_t e = 0; e < nval; ++e) {
-        dmax = std::max(dmax, std::abs(cur[e] - prev[e]));
-        amax = std::max(amax, absv[e]);
-      }
-      *last = dmax / amax;
-      if (dmax <= kRadTol * amax + atol) {
+      *last = 0.0;
+      const auto converged = [&](std::size_t begin, std::size_t end) {
+        double dmax = 0.0, amax = 0.0;
+        for (std::size_t e = begin; e < end; ++e) {
+          dmax = std::max(dmax, std::abs(cur[e] - prev[e]));
+          amax = std::max(amax, absv[e]);
+        }
+        if (amax > 0.0) *last = std::max(*last, dmax / amax);
+        return dmax <= kRadTol * amax + atol;
+      };
+      if (converged(0, split ? split : nval) && (!split || converged(split, nval))) {
         std::copy(cur.begin(), cur.end(), res);
         return true;
       }
@@ -431,14 +470,14 @@ bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t 
 // fall back to one grid per term (up to 1024 points). res is overwritten; std::runtime_error if that fails too.
 template <class Eval>
 void radial_sum(const std::vector<RTerm>& terms, int M, double dext, std::size_t nval, double atol, double* res,
-                std::vector<double>& tmp, std::vector<double>* buf, Eval&& eval) {
+                std::vector<double>& tmp, std::vector<double>* buf, Eval&& eval, std::size_t split = 0) {
   double last = 0.0;
-  if (radial(terms.data(), terms.size(), M, dext, nval, res, 4, atol, buf[0], buf[1], buf[2], &last, eval)) return;
+  if (radial(terms.data(), terms.size(), M, dext, nval, res, 4, atol, buf[0], buf[1], buf[2], &last, split, eval)) return;
   const double at = atol / static_cast<double>(terms.size());  // the per-term errors add up
   std::fill(res, res + nval, 0.0);
   tmp.resize(nval);
   for (const RTerm& t : terms) {
-    if (!radial(&t, 1, M, dext, nval, tmp.data(), kRadLevels, at, buf[0], buf[1], buf[2], &last, eval)) {
+    if (!radial(&t, 1, M, dext, nval, tmp.data(), kRadLevels, at, buf[0], buf[1], buf[2], &last, split, eval)) {
       char msg[200];
       std::snprintf(msg, sizeof msg,
                     "bite::ecp: radial quadrature did not converge with 1024 points (p = %.6g, r0 = %.6g, M = %d, "
@@ -498,15 +537,54 @@ void real_ylm(int L, double x, double y, double z, double* out) {
 
 // ---------------------------------------------------------------------------------------------------------------
 // The semi-local projections use the cached angular tables (project_cached).
-// shortcut: the radial nodes differ between primitive pairs (intervals) and between the l+1 / l-1 shells of the
-// gradient (degree M), so projections themselves are not shared; no SIMD. See the optimisation backlog.
 namespace {
+// A local term with radial power 2 is an unnormalised s Gaussian. Its matrix elements
+// are three-centre overlaps, including the raised and lowered shells of a gradient.
+void local_gaussian(const ShellView& a, const ShellView& b, const ShellView& potential, double* out,
+                    kernel::Workspace& ws) {
+  const std::size_t na = static_cast<std::size_t>(a.ncontr) * ncart(a.l);
+  const std::size_t nb = static_cast<std::size_t>(b.ncontr) * ncart(b.l);
+  kernel::Workspace::Scope scope(ws);
+  double* block = ws.alloc(na * nb);
+  kernel::overlap_3c(a, b, potential, Angular::Cartesian, ws, block);
+  for (std::size_t i = 0; i < na * nb; ++i) out[i] += block[i];
+}
+
+// A gradient can integrate degrees l+1 and l-1 of one shell with the same primitive exponents and centres.
+template <int side = -1>
 void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
-                     Scratch& s) {
+                     Scratch& s, const ShellView* lower = nullptr, double* out_lower = nullptr) {
   const int la = a.l, lb = b.l, na = ncart(la), nb = ncart(lb);
   if (la > kMaxShellL || lb > kMaxShellL) throw std::invalid_argument("bite::ecp: shell l too large");
-  const std::size_t ldo = static_cast<std::size_t>(b.ncontr) * static_cast<std::size_t>(nb);
+  constexpr bool fused = side >= 0;
+  const int nla = side == 0 ? ncart(la - 2) : na, nlb = side == 1 ? ncart(lb - 2) : nb;
   const std::size_t nab = static_cast<std::size_t>(na) * static_cast<std::size_t>(nb);
+  const std::size_t nval = fused ? nab + static_cast<std::size_t>(nla) * nlb : nab;
+  const std::size_t split = fused ? nab : 0;
+  const std::size_t pair_count = static_cast<std::size_t>(a.nprim) * b.nprim;
+  const std::size_t pair_stride = (pair_count + 7) & ~std::size_t{7};
+  const std::size_t max_int = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  const bool gaussian_local = !pot.local.empty() && la <= max_angular_momentum && lb <= max_angular_momentum &&
+                              pair_stride > 0 && pot.local.size() <= max_int / pair_stride &&
+                              static_cast<std::size_t>(a.ncontr) <= max_int / static_cast<std::size_t>(b.ncontr) &&
+                              std::all_of(pot.local.begin(), pot.local.end(),
+                                          [](const EcpTerm& t) { return t.power == 2; });
+  if (gaussian_local) {
+    kernel::Workspace::Scope scope(s.local);
+    const std::size_t n = pot.local.size();
+    double* exponents = s.local.alloc(n);
+    double* coefficients = s.local.alloc(n);
+    for (std::size_t k = 0; k < n; ++k) {
+      exponents[k] = pot.local[k].exponent;
+      coefficients[k] = pot.local[k].coefficient;
+    }
+    const ShellView potential{0, static_cast<int>(n), 1, -1, C, exponents, coefficients, 0, 1, 1};
+    local_gaussian(a, b, potential, out, s.local);
+    if constexpr (fused)
+      local_gaussian(side == 0 ? *lower : a, side == 1 ? *lower : b, potential, out_lower, s.local);
+    if (std::all_of(pot.semilocal.begin(), pot.semilocal.end(), [](const auto& terms) { return terms.empty(); }))
+      return;
+  }
   double Ap[3], Bp[3], AB[3];
   for (int d = 0; d < 3; ++d) {
     Ap[d] = a.center[d] - C[d];
@@ -523,13 +601,15 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
   std::vector<double>& R = s.v[1];  // one radial integral
   std::vector<double>& Pa = s.v[2];
   std::vector<double>& Pb = s.v[3];
-  G.assign(nab, 0.0);
-  R.assign(nab, 0.0);
+  std::vector<double>& Pl = s.v[5];
+  G.assign(nval, 0.0);
+  R.assign(nval, 0.0);
   SphereRule rule;
   std::vector<RTerm> rt;
   // A function centred ON the ECP centre has the projection r^l_shell P(1) (the angular integrand is r^l times a
   // fixed polynomial of u): computed once per channel instead of at every radial node.
   std::vector<std::vector<double>> one_a(static_cast<std::size_t>(L)), one_b(static_cast<std::size_t>(L));
+  std::vector<std::vector<double>> one_lower(fused && (side == 0 ? dA : dB) == 0.0 ? static_cast<std::size_t>(L) : 0);
   for (int l = 0; l < L; ++l) {
     if (pot.semilocal[static_cast<std::size_t>(l)].empty()) continue;
     const std::size_t nm = static_cast<std::size_t>(2 * l + 1);
@@ -541,22 +621,32 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
       one_b[static_cast<std::size_t>(l)].resize(2 * static_cast<std::size_t>(nb) * nm);
       project(lb, 0.0, FB, 1.0, 1.0, l, rule, one_b[static_cast<std::size_t>(l)].data());
     }
+    if (!one_lower.empty()) {
+      auto& p = one_lower[static_cast<std::size_t>(l)];
+      p.resize(2 * static_cast<std::size_t>(side == 0 ? nla : nlb) * nm);
+      project(lower->l, 0.0, side == 0 ? FA : FB, 1.0, 1.0, l, rule, p.data());
+    }
   }
-  double mono_a[(kMaxShellL + 1) * (kMaxShellL + 2) / 2], mono_b[(kMaxShellL + 1) * (kMaxShellL + 2) / 2];
+  constexpr int maxcart = (kMaxShellL + 1) * (kMaxShellL + 2) / 2;
+  double mono_a[maxcart], mono_b[maxcart], mono_lower[fused ? maxcart : 1];
 
   for (int pa = 0; pa < a.nprim; ++pa)
     for (int pb = 0; pb < b.nprim; ++pb) {
       const double al = a.exps[pa], be = b.exps[pb];
       double cmax = 0.0;  // largest coefficient product of this primitive pair: sets the absolute tolerance
-      for (int ka = 0; ka < a.ncontr; ++ka)
-        for (int kb = 0; kb < b.ncontr; ++kb)
-          cmax = std::max(cmax, std::abs(a.coefs[ka * a.nprim + pa] * b.coefs[kb * b.nprim + pb]));
+      const auto weight_bound = [&](const ShellView& sa, const ShellView& sb) {
+        for (int ka = 0; ka < sa.ncontr; ++ka)
+          for (int kb = 0; kb < sb.ncontr; ++kb)
+            cmax = std::max(cmax, std::abs(sa.coefs[ka * sa.nprim + pa] * sb.coefs[kb * sb.nprim + pb]));
+      };
+      weight_bound(a, b);
+      if constexpr (fused) weight_bound(side == 0 ? *lower : a, side == 1 ? *lower : b);
       if (cmax == 0.0) continue;
       const double atol = kAbsTol / cmax;
       std::fill(G.begin(), G.end(), 0.0);
 
       // ---- local part: product Gaussian exp(-q |r - Q|^2) exp(-mu |A - B|^2)
-      if (!pot.local.empty()) {
+      if (!gaussian_local && !pot.local.empty()) {
         const double q = al + be, mu = al * be / q;
         double Qp[3], QA[3], QB[3];
         for (int d = 0; d < 3; ++d) {
@@ -568,7 +658,7 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         Frame FQ;
         FQ.set(Qp, dQ);
         std::vector<double>& nd = s.v[4];  // angular integral at one radial node, then its absolute version
-        nd.assign(2 * nab, 0.0);
+        nd.assign(2 * nval, 0.0);
         auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
           rule.build(la + lb, 2.0 * q * dQ * r);
           std::fill(nd.begin(), nd.end(), 0.0);
@@ -583,19 +673,22 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
             }
             monomials(la, va, mono_a);
             monomials(lb, vb, mono_b);
-            for (int ca = 0; ca < na; ++ca) {
-              const double x = rule.wt[g] * mono_a[ca];
-              double* o = nd.data() + static_cast<std::size_t>(ca) * nb;
-              double* oa = o + nab;
-              for (int cb = 0; cb < nb; ++cb) {
-                o[cb] += x * mono_b[cb];
-                oa[cb] += std::abs(x * mono_b[cb]);
+            const auto add_product = [&](const double* ma, const double* mb, int nca, int ncb, std::size_t off) {
+              for (int ca = 0; ca < nca; ++ca) {
+                const double x = rule.wt[g] * ma[ca];
+                double* dst = nd.data() + off + static_cast<std::size_t>(ca) * ncb;
+                add_angular_point<false>(x, mb, nullptr, ncb, dst, dst + nval);
               }
+            };
+            add_product(mono_a, mono_b, na, nb, 0);
+            if constexpr (fused) {
+              monomials(lower->l, side == 0 ? va : vb, mono_lower);
+              add_product(side == 0 ? mono_lower : mono_a, side == 1 ? mono_lower : mono_b, nla, nlb, nab);
             }
           }
-          for (std::size_t e = 0; e < nab; ++e) {
+          for (std::size_t e = 0; e < nval; ++e) {
             acc[e] += f * nd[e];
-            absacc[e] += fa * nd[nab + e];
+            absacc[e] += fa * nd[nval + e];
           }
         };
         rt.clear();
@@ -605,8 +698,8 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         }
         // |v(r)| <= 4 pi |r u - A|^la |r u - B|^lb, |r u - A| <= r + dQ + |Q - A|
         const double dext = dQ + std::max(norm3(QA), norm3(QB));
-        radial_sum(rt, la + lb, dext, nab, atol, R.data(), s.v[7], &s.v[8], eval);
-        for (std::size_t e = 0; e < nab; ++e) G[e] += R[e];
+        radial_sum(rt, la + lb, dext, nval, atol, R.data(), s.v[7], &s.v[8], eval, split);
+        for (std::size_t e = 0; e < nval; ++e) G[e] += R[e];
       }
 
       // ---- semi-local channels
@@ -615,33 +708,48 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         if (terms.empty()) continue;
         const std::size_t nm = static_cast<std::size_t>(2 * l + 1);
         const std::size_t nam = static_cast<std::size_t>(na) * nm, nbm = static_cast<std::size_t>(nb) * nm;
+        const std::size_t nlm = static_cast<std::size_t>(side == 0 ? nla : nlb) * nm;
         Pa.assign(2 * nam, 0.0);
         Pb.assign(2 * nbm, 0.0);
+        if constexpr (fused) Pl.resize(2 * nlm);
         auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
           if (dA == 0.0) {
             const double rl = std::pow(r, la);
             const std::vector<double>& o = one_a[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nam; ++i) Pa[i] = rl * o[i];
           } else {
-            project_cached(la, dA, FA, r, al, l, s, Pa.data());
+            project_cached<side == 0>(la, dA, FA, r, al, l, s, Pa.data(), Pl.data());
           }
           if (dB == 0.0) {
             const double rl = std::pow(r, lb);
             const std::vector<double>& o = one_b[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nbm; ++i) Pb[i] = rl * o[i];
           } else {
-            project_cached(lb, dB, FB, r, be, l, s, Pb.data());
+            project_cached<side == 1>(lb, dB, FB, r, be, l, s, Pb.data(), Pl.data());
           }
-          for (std::size_t ca = 0; ca < static_cast<std::size_t>(na); ++ca)
-            for (std::size_t cb = 0; cb < static_cast<std::size_t>(nb); ++cb) {
-              double v = 0.0, va = 0.0;
-              for (std::size_t m = 0; m < nm; ++m) {
-                v += Pa[ca * nm + m] * Pb[cb * nm + m];
-                va += Pa[nam + ca * nm + m] * Pb[nbm + cb * nm + m];
+          const auto add_projection_product = [&](const double* pa_val, const double* pb_val, int nca, int ncb,
+                                                  std::size_t off) {
+            const std::size_t na_sz = static_cast<std::size_t>(nca), nb_sz = static_cast<std::size_t>(ncb);
+            for (std::size_t ca = 0; ca < na_sz; ++ca)
+              for (std::size_t cb = 0; cb < nb_sz; ++cb) {
+                double v = 0.0, va = 0.0;
+                for (std::size_t m = 0; m < nm; ++m) {
+                  v += pa_val[ca * nm + m] * pb_val[cb * nm + m];
+                  va += pa_val[(na_sz + ca) * nm + m] * pb_val[(nb_sz + cb) * nm + m];
+                }
+                acc[off + ca * nb_sz + cb] += f * v;
+                absacc[off + ca * nb_sz + cb] += fa * va;
               }
-              acc[ca * static_cast<std::size_t>(nb) + cb] += f * v;
-              absacc[ca * static_cast<std::size_t>(nb) + cb] += fa * va;
+          };
+          add_projection_product(Pa.data(), Pb.data(), na, nb, 0);
+          if constexpr (fused) {
+            if (!one_lower.empty()) {
+              const double rl = std::pow(r, lower->l);
+              const auto& o = one_lower[static_cast<std::size_t>(l)];
+              for (std::size_t i = 0; i < 2 * nlm; ++i) Pl[i] = rl * o[i];
             }
+            add_projection_product(side == 0 ? Pl.data() : Pa.data(), side == 1 ? Pl.data() : Pb.data(), nla, nlb, nab);
+          }
         };
         rt.clear();
         for (const EcpTerm& t : terms) {
@@ -651,24 +759,31 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
                         t.coefficient, t.power});
         }
         // |sum_m Pa_m Pb_m| <= 4 pi max|chi_a| max|chi_b| on the sphere, |r u - A| <= r + dA
-        radial_sum(rt, la + lb, std::max(dA, dB), nab, atol, R.data(), s.v[7], &s.v[8], eval);
-        for (std::size_t e = 0; e < nab; ++e) G[e] += R[e];
+        radial_sum(rt, la + lb, std::max(dA, dB), nval, atol, R.data(), s.v[7], &s.v[8], eval, split);
+        for (std::size_t e = 0; e < nval; ++e) G[e] += R[e];
       }
 
       // ---- contraction
-      for (int ka = 0; ka < a.ncontr; ++ka) {
-        const double cfa = a.coefs[ka * a.nprim + pa];
-        if (cfa == 0.0) continue;
-        for (int kb = 0; kb < b.ncontr; ++kb) {
-          const double cf = cfa * b.coefs[kb * b.nprim + pb];
-          if (cf == 0.0) continue;
-          for (int ca = 0; ca < na; ++ca) {
-            double* o = out + (static_cast<std::size_t>(ka) * na + ca) * ldo + static_cast<std::size_t>(kb) * nb;
-            const double* g = &G[static_cast<std::size_t>(ca) * nb];
-            for (int cb = 0; cb < nb; ++cb) o[cb] += cf * g[cb];
+      const auto accumulate = [&](const ShellView& sa, const ShellView& sb, int nca, int ncb, const double* values,
+                                  double* dst) {
+        const std::size_t stride = static_cast<std::size_t>(sb.ncontr) * ncb;
+        for (int ka = 0; ka < sa.ncontr; ++ka) {
+          const double cfa = sa.coefs[ka * sa.nprim + pa];
+          if (cfa == 0.0) continue;
+          for (int kb = 0; kb < sb.ncontr; ++kb) {
+            const double cf = cfa * sb.coefs[kb * sb.nprim + pb];
+            if (cf == 0.0) continue;
+            for (int ca = 0; ca < nca; ++ca) {
+              double* o = dst + (static_cast<std::size_t>(ka) * nca + ca) * stride + static_cast<std::size_t>(kb) * ncb;
+              const double* g = values + static_cast<std::size_t>(ca) * ncb;
+              for (int cb = 0; cb < ncb; ++cb) o[cb] += cf * g[cb];
+            }
           }
         }
-      }
+      };
+      accumulate(a, b, na, nb, G.data(), out);
+      if constexpr (fused)
+        accumulate(side == 0 ? *lower : a, side == 1 ? *lower : b, nla, nlb, G.data() + nab, out_lower);
     }
 }
 }  // namespace
@@ -676,6 +791,14 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
                 Scratch& s) {
   cart_block_impl(a, b, pot, C, out, s);
+}
+
+void cart_block_shifted(const ShellView& a, const ShellView& b, const ShellView& lower, int side, const EcpPotential& pot,
+                        const double* C, double* out, double* out_lower, Scratch& s) {
+  if (side == 0)
+    cart_block_impl<0>(a, b, pot, C, out, s, &lower, out_lower);
+  else
+    cart_block_impl<1>(a, b, pot, C, out, s, &lower, out_lower);
 }
 
 }  // namespace bite::ecpk

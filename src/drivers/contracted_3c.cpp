@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
@@ -457,7 +458,7 @@ std::vector<double> contract_3c_density(const Basis& orb, const Basis& aux, FitM
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
     throw std::invalid_argument("bite::contract_3c_density: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
-  std::vector<double> g(nd * aux.nbf());
+  auto g = detail::result_buffer({nd, aux.nbf()});
   contract_3c_density(orb, aux, metric, nd, D.data(), g.data(), opt);
   return g;
 }
@@ -484,7 +485,7 @@ std::vector<double> contract_3c_coefficients(const Basis& orb, const Basis& aux,
   if (m == 0 ? !c.empty() : c.size() % m != 0)
     throw std::invalid_argument("bite::contract_3c_coefficients: c.size() is not a multiple of nbf_aux");
   const size_t nv = m == 0 ? 0 : c.size() / m;
-  std::vector<double> J(nv * orb.nbf() * orb.nbf());
+  auto J = detail::result_buffer({nv, orb.nbf(), orb.nbf()});
   contract_3c_coefficients(orb, aux, metric, nv, c.data(), J.data(), opt);
   return J;
 }

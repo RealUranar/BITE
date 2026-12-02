@@ -123,14 +123,13 @@ void quadrature_vector(int mmax, vd T, vd u, vd w, double* G, const double* fr, 
   }
 }
 
-}  // namespace
-
 // Per chunk of lanes: (B) first (cheap, no Boys function); (A) only for the lanes where (B) is not accepted
 // at every order, with their Boys values computed in one compacted batch; (C) for vectors that still have an
 // order without an accepted difference. Every choice depends on the lane's own values only, so a lane gives
 // the same bits whatever its neighbours are (boys_erfc == one lane of boys_erfc_batch).
-void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w, std::size_t n, double* G,
-                     std::size_t ldg) noexcept {
+template <bool Fixed>
+void erfc_batch(int mmax, const double* T, const double* u, const double* w, double u0, double w0,
+                 std::size_t n, double* G, std::size_t ldg) noexcept {
   alignas(64) double Ta[kChunk], ua[kChunk], wa[kChunk];
   alignas(64) double Gl[(kMaxM + 1) * kChunk], fr[(kMaxM + 1) * kChunk];
   alignas(64) double arg[2 * kChunk];
@@ -144,15 +143,20 @@ void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w
     for (int l = 0; l < rp; ++l) {  // padding lanes: T = 0, u = 0, w = 1 (branch A, exact)
       const bool ok = l < r;
       Ta[l] = ok ? T[i0 + static_cast<std::size_t>(l)] : 0.0;
-      ua[l] = ok ? u[i0 + static_cast<std::size_t>(l)] : 0.0;
-      wa[l] = ok ? w[i0 + static_cast<std::size_t>(l)] : 1.0;
+      if constexpr (!Fixed) {
+        ua[l] = ok ? u[i0 + static_cast<std::size_t>(l)] : 0.0;
+        wa[l] = ok ? w[i0 + static_cast<std::size_t>(l)] : 1.0;
+      }
     }
-    for (int l = 0; l < rp; ++l) cdir[l] = l < r && wa[l] * (Ta[l] + mmax + 1.0) < kDirectQuadrature;
+    for (int l = 0; l < rp; ++l)
+      cdir[l] = l < r && (Fixed ? w0 : wa[l]) * (Ta[l] + mmax + 1.0) < kDirectQuadrature;
     // (B)
     for (int j = 0; j < rp; j += W) {
       bool all_direct = true;
       for (int l = j; l < j + W; ++l) all_direct = all_direct && (cdir[l] || l >= r);
-      if (!all_direct) tails_vector(mmax, simd::load(Ta + j), simd::load(ua + j), simd::load(wa + j), Gl + j, fr + j, ld);
+      if (!all_direct)
+        tails_vector(mmax, simd::load(Ta + j), Fixed ? set1(u0) : simd::load(ua + j),
+                     Fixed ? set1(w0) : simd::load(wa + j), Gl + j, fr + j, ld);
       for (int l = j; l < j + W; ++l)
         if (all_direct || cdir[l])
           for (int m = 0; m <= mmax; ++m) fr[m * ld + l] = 2.0;
@@ -170,13 +174,13 @@ void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w
       for (int i = 0; i < nap; ++i) {
         const int l = i < na ? idx[i] : -1;
         arg[i] = l >= 0 ? Ta[l] : 0.0;
-        arg[nap + i] = l >= 0 ? ua[l] * Ta[l] : 0.0;
+        arg[nap + i] = l >= 0 ? (Fixed ? u0 : ua[l]) * Ta[l] : 0.0;
       }
       const std::size_t ldf = static_cast<std::size_t>(2 * nap);
       boys_batch_simd_exact(mmax, arg, ldf, F, ldf);
       for (int i = 0; i < na; ++i) {  // (A), per lane: the smaller accepted fraction wins (ties: B)
         const int l = idx[i];
-        const double ul = ua[l];
+        const double ul = Fixed ? u0 : ua[l];
         double p = std::sqrt(ul);
         for (int m = 0; m <= mmax; ++m) {
           const double f1 = F[static_cast<std::size_t>(m) * ldf + static_cast<std::size_t>(i)];
@@ -195,11 +199,25 @@ void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w
       bool needC = false;
       for (int l = j; l < j + W && l < r && !needC; ++l)
         for (int m = 0; m <= mmax && !needC; ++m) needC = !(fr[m * ld + l] < kFracMax);
-      if (needC) quadrature_vector(mmax, simd::load(Ta + j), simd::load(ua + j), simd::load(wa + j), Gl + j, fr + j, ld);
+      if (needC)
+        quadrature_vector(mmax, simd::load(Ta + j), Fixed ? set1(u0) : simd::load(ua + j),
+                          Fixed ? set1(w0) : simd::load(wa + j), Gl + j, fr + j, ld);
     }
     for (int m = 0; m <= mmax; ++m)
       std::memcpy(G + static_cast<std::size_t>(m) * ldg + i0, Gl + m * ld, static_cast<std::size_t>(r) * sizeof(double));
   }
+}
+
+}  // namespace
+
+void boys_erfc_batch(int mmax, const double* T, const double* u, const double* w, std::size_t n, double* G,
+                     std::size_t ldg) noexcept {
+  erfc_batch<false>(mmax, T, u, w, 0.0, 0.0, n, G, ldg);
+}
+
+void boys_erfc_batch_fixed(int mmax, const double* T, double u, double w, std::size_t n, double* G,
+                           std::size_t ldg) noexcept {
+  erfc_batch<true>(mmax, T, nullptr, nullptr, u, w, n, G, ldg);
 }
 
 void boys_erfc(int mmax, double T, double u, double w, double* G) noexcept {

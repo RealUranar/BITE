@@ -129,6 +129,8 @@ void overlap_3c(const OverlapPairData& ab, const ShellView& c, Workspace& ws, do
 /// int a b c for a list of third shells: the blocks [a][b][c_i] are written one after another
 /// (block i starts at out + sum_{i' < i} dim(a) dim(b) dim(c_i')).
 void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, Workspace& ws, double* out);
+/// List form with auxiliary shell columns packed in order, written into out[a*b][ld].
+void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, std::size_t ld, Workspace& ws, double* out);
 
 /// Default relative primitive-quartet screening threshold of coulomb_4c (see coulomb_4c.cpp): quartet
 /// (k, l) is skipped if bound_k bound_l sqrt(alpha_kl) < threshold * max over all (k, l).
@@ -137,6 +139,11 @@ inline constexpr double kQuartetThreshold = 1e-18;
 /// threshold: relative primitive-quartet screening threshold (0 = no quartet screening).
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
                 double threshold = kQuartetThreshold);
+/// Reduce a derivative quartet against the undifferentiated Cartesian or spherical pair weights [ab][cd].
+/// Exactly one pair has component-expanded rows: [component][ab] for the bra or [component][cd] for the ket.
+/// Writes one scalar per component, without copying the full quartet out of the kernel.
+void contract_coulomb_4c_deriv(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
+                              const double* weights, int ncomp, bool bra, double* out);
 /// Diagonal of (ab|ab) for a prebuilt pair (Schwarz factors):  diag[r] = (ab|ab)[r][r],  r < dim(a) dim(b)
 /// (coulomb_4c.cpp; exploits bra = ket: half the primitive quartets and no outer product; no primitive-
 /// quartet screening). Equal to the diagonal of coulomb_4c(ab, ab, omega, ws, out, 0.0) up to rounding.

@@ -170,7 +170,7 @@ differently: `int1e_rr` gives `xx xy xz yx yy yz zx zy zz` (9); bite order 2 has
 | `int1e_rrr`, `int1e_rrrr` | `multipole(basis, O, 3)`, `(..., 4)` | | 27 -> 10, 81 -> 15 components; bite orders 3 and 4 are verified by identities, not by libcint |
 | `int2c2e` | `coulomb_2c(aux)`, `coulomb_2c(bra, ket)` | `coulomb(a,b)` | |
 | `int3c2e` | `coulomb_3c(orb, aux)`, `*_packed`, `*_pairs` | `coulomb(a,b,c)` | `(ab\|P)`; layout `[mu][nu][P]` |
-| `int3c1e` | `overlap_3c(orb, aux)`, `*_packed`, `*_pairs` | `overlap(a,b,c)` | `int a b c d^3r` |
+| `int3c1e` | `overlap_3c(orb, aux)`, `*_packed`, `*_pairs` | `overlap_3c(a,b,c)` | `int a b c d^3r` |
 | `int2e` | `coulomb_4c(orb)` | `coulomb(a,b,c,d)` | `(ab\|cd)`; dense `n^4`: use `build_jk` for real work |
 | `int2c2e`, `int3c2e`, `int2e` with `PTR_RANGE_OMEGA = w` | `ExecOptions::omega = w` (C: `bite_exec_options::omega`) | `omega` argument | `w > 0` erf, `w < 0` erfc(`\|w\|`), as in libcint (`erf + erfc = 1/r`) |
 | (PySCF `get_jk`, `df.incore`, ...) | `build_jk`, `DensityFitter`, `coulomb_matrix_ri`, `contract_3c_*` | | not libcint calls; see the guide |
@@ -196,7 +196,7 @@ the slowest index in both) and the sign flip.
 | `int2c2e_ip1` | `coulomb_2c_deriv(aux) = -int2c2e_ip1` | `coulomb(a,b)` |
 | `int3c2e_ip1` | `coulomb_3c_deriv_orb(orb, aux) = -int3c2e_ip1` | `coulomb(a,b,c)` -> `[3][3][a][b][c]` |
 | `int3c2e_ip2` | `coulomb_3c_deriv_aux(orb, aux) = -int3c2e_ip2` | same block, centre C |
-| `int3c1e_ip1` | `overlap_3c_deriv_orb(orb, aux) = -int3c1e_ip1` | `overlap(a,b,c)` |
+| `int3c1e_ip1` | `overlap_3c_deriv_orb(orb, aux) = -int3c1e_ip1` | `overlap_3c(a,b,c)` |
 | (no `int3c1e_ip2`) | `overlap_3c_deriv_aux(orb, aux)` | same block, centre C |
 | `int2e_ip1` | `coulomb_4c_deriv(orb) = -int2e_ip1` | `coulomb(a,b,c,d)` -> `[4][3][a][b][c][d]` |
 | (multipole derivatives) | `multipole_deriv(basis, O, order)` | `multipole(a,b,O,order)` |

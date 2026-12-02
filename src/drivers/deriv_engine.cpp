@@ -4,6 +4,8 @@
 #include <vector>
 
 #include "bite/derivatives.hpp"
+#include "core/portability.hpp"
+#include "drivers/shell_pair_key.hpp"
 #include "integrals/deriv_kernels.hpp"
 
 namespace bite {
@@ -18,51 +20,31 @@ struct DerivEngine::Impl {
   Angular ang;
   kernel::Workspace ws;
   std::vector<double> buf;
-  std::vector<double> key_tmp;
 
   // derivative pair data of the last (a, b), reused while consecutive calls share the pair (key = copy of
   // everything the pair data depends on, compared by value; same rule as Engine)
   kernel::Workspace pair_ws;
   kernel::DerivPair pair{};
-  bool pair_valid = false;
-  std::vector<double> pair_key;
+  drv::ShellPairKey pair_key;
 
   kernel::Workspace ov_ws;
   kernel::DerivOverlapPair ov_pair{};
-  bool ov_valid = false;
-  std::vector<double> ov_key;
+  drv::ShellPairKey ov_key;
 
-  static void append_key(std::vector<double>& k, const ShellView& s) {
-    k.push_back(static_cast<double>(s.l));
-    k.push_back(static_cast<double>(s.nprim));
-    k.push_back(static_cast<double>(s.ncontr));
-    k.insert(k.end(), s.center, s.center + 3);
-    k.insert(k.end(), s.exps, s.exps + s.nprim);
-    k.insert(k.end(), s.coefs, s.coefs + static_cast<std::size_t>(s.nprim) * static_cast<std::size_t>(s.ncontr));
-  }
-  void make_key(const ShellView& a, const ShellView& b) {
-    key_tmp.clear();
-    append_key(key_tmp, a);
-    append_key(key_tmp, b);
-  }
   const kernel::DerivPair& pair_data(const ShellView& a, const ShellView& b) {
-    make_key(a, b);
-    if (pair_valid && key_tmp == pair_key) return pair;
-    pair_valid = false;
+    if (pair_key.matches(a, b)) return pair;
+    pair_key.clear();
     pair_ws.release(kernel::Workspace::Mark{});
     pair = kernel::make_deriv_pair(a, b, ang, kernel::kPairNeedAll, pair_ws);
-    pair_key.swap(key_tmp);
-    pair_valid = true;
+    pair_key.save(a, b);
     return pair;
   }
   const kernel::DerivOverlapPair& overlap_pair_data(const ShellView& a, const ShellView& b) {
-    make_key(a, b);
-    if (ov_valid && key_tmp == ov_key) return ov_pair;
-    ov_valid = false;
+    if (ov_key.matches(a, b)) return ov_pair;
+    ov_key.clear();
     ov_ws.release(kernel::Workspace::Mark{});
     ov_pair = kernel::make_deriv_overlap_pair(a, b, ang, kernel::kPairNeedAll, ov_ws);
-    ov_key.swap(key_tmp);
-    ov_valid = true;
+    ov_key.save(a, b);
     return ov_pair;
   }
 
@@ -77,6 +59,7 @@ struct DerivEngine::Impl {
   }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   double* prepare(std::size_t n) {
+    if (n > buf.size()) detail::guard_double_allocation(n);
     buf.resize(n);
     return buf.data();
   }
@@ -168,7 +151,7 @@ std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView
   return impl_->result();
 }
 
-std::span<const double> DerivEngine::overlap(const ShellView& a, const ShellView& b, const ShellView& c) {
+std::span<const double> DerivEngine::overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c) {
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");

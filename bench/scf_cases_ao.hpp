@@ -30,6 +30,10 @@ double ao_thread_cpu_s() {
   if (!GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u)) return 0.0;
   const auto t = [](FILETIME f) { return static_cast<double>((static_cast<unsigned long long>(f.dwHighDateTime) << 32) | f.dwLowDateTime); };
   return 1e-7 * (t(k) + t(u));
+#elif defined(__linux__)
+  timespec ts{};
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0.0;
+  return static_cast<double>(ts.tv_sec) + 1e-9 * static_cast<double>(ts.tv_nsec);
 #else
   return 0.0;
 #endif

@@ -44,6 +44,9 @@ target_include_directories(bite
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(bite PUBLIC cxx_std_20)
+if(BITE_HAVE_OPENBLAS)
+  target_include_directories(bite PRIVATE "${BITE_LAPACKE_INCLUDE_DIR}")
+endif()
 bite_apply_options(bite)
 
 # ---- optional libcint reference (another task provides this file) --------
@@ -176,6 +179,7 @@ install(DIRECTORY include/bite DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/bite/config.hpp"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/bite)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/licenses/bite)
 install(EXPORT biteTargets NAMESPACE bite:: FILE biteTargets.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bite)
 # BITE_OPENMP_RUNTIME_DLL (cmake/Options.cmake): in the package as bite_OPENMP_RUNTIME, for a parent project here
@@ -188,16 +192,30 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/biteConfigVersion.
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/biteConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/biteConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bite)
+if(BITE_HAVE_OPENBLAS)
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BiteOpenBLAS.cmake"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bite)
+endif()
 
 # ---- install consumer test: install, then build + run the examples against the installation ------
 # Registered after the install rules so that `cmake --install` of this tree is what is tested.
 if(BITE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/run_install_test.cmake")
+  # The Fortran example links with the C++ compiler, so it needs a Fortran compiler of the same toolchain.
+  # Only GNU and Intel are paired that way here: a gfortran next to clang++ or clang-cl brings another C++ runtime
+  # (system gfortran 11 with conda clang++ 22 linked the old libstdc++ and failed on AKL007).
+  set(_bite_fortran "")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|IntelLLVM)$")
+    include(CheckLanguage)
+    check_language(Fortran)
+    set(_bite_fortran "${CMAKE_Fortran_COMPILER}")
+  endif()
   add_test(NAME install.consumer
     COMMAND ${CMAKE_COMMAND}
       -DBUILD_DIR=${CMAKE_BINARY_DIR}
       -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
       -DINSTALL_DIR=${CMAKE_BINARY_DIR}/install-test
       -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+      -DFORTRAN_COMPILER=${_bite_fortran}
       -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
       -DGENERATOR=${CMAKE_GENERATOR}
       -DBUILD_TYPE=${CMAKE_BUILD_TYPE}

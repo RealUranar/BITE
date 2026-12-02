@@ -243,7 +243,7 @@ TEST_CASE("linalg: invert_lower times the factor is the identity (fallback and f
 }
 
 TEST_CASE("linalg: trmm_right_upper equals the general product with the upper triangle") {
-  for (int n : {1, 7, 64, 131}) {
+  for (int n : {1, 7, 64, 131, 769}) {
     const int m = 37;
     const std::size_t un = static_cast<std::size_t>(n);
     Vec U = random_matrix(n, n, 21u + static_cast<unsigned>(n)), Uz = U;
@@ -252,16 +252,19 @@ TEST_CASE("linalg: trmm_right_upper equals the general product with the upper tr
     const Vec B = random_matrix(m, n, 5u);
     Vec ref(B.size());
     la::fallback::gemm(false, false, m, n, n, 1.0, B.data(), n, Uz.data(), n, 0.0, ref.data(), n);
-    Vec b1 = B, b2 = B;
+    Vec b1 = B, b2 = B, b3 = B;
     la::fallback::trmm_right_upper(m, n, U.data(), b1.data());
     la::trmm_right_upper(m, n, U.data(), b2.data(), 1);
-    double d1 = 0.0, d2 = 0.0;
+    la::trmm_right_upper_tiled(m, n, U.data(), b3.data(), 256, 1);
+    double d1 = 0.0, d2 = 0.0, d3 = 0.0;
     for (std::size_t i = 0; i < ref.size(); ++i) {
       d1 = std::max(d1, std::fabs(b1[i] - ref[i]));
       d2 = std::max(d2, std::fabs(b2[i] - ref[i]));
+      d3 = std::max(d3, std::fabs(b3[i] - ref[i]));
     }
     CAPTURE(n);
     CHECK(d1 <= 1e-13 * n);
     CHECK(d2 <= 1e-13 * n);
+    CHECK(d3 <= 1e-13 * n);
   }
 }

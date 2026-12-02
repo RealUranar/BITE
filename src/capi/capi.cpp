@@ -28,20 +28,6 @@ bite::Normalization norm_of(int n) {
   }
 }
 
-std::vector<bite::ShellPair> pairs_of(const bite::Basis& orb, const int64_t* pairs, int64_t npair) {
-  const std::size_t np = count(npair, "npair");
-  if (np > 0) require(pairs != nullptr, "pairs is NULL");
-  std::vector<bite::ShellPair> v;
-  v.reserve(np);
-  for (std::size_t p = 0; p < np; ++p) {
-    const int64_t i = pairs[2 * p], j = pairs[2 * p + 1];
-    require(i >= 0 && j >= 0 && j <= i && static_cast<std::uint64_t>(i) < orb.nshell(),
-            "pair list entry needs 0 <= j <= i < nshell");
-    v.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
-  }
-  return v;
-}
-
 // ---- engine helpers ---------------------------------------------------------------------------------
 
 bite::ShellView shell_at(const bite::Basis& b, int64_t i) {
@@ -467,7 +453,7 @@ int bite_engine_overlap_3c(bite_engine* e, const bite_basis* ba, int64_t ia, con
   return guard([&] {
     const bite::ShellView a = shell_of(e, ba, ia), b = shell_of(e, bb, ib), c = shell_of(e, bc, ic);
     engine_block(mul(dim_of(e, a), dim_of(e, b), dim_of(e, c)), out, nout, nwritten,
-                 [&] { return e->engine.overlap(a, b, c); });
+                 [&] { return e->engine.overlap_3c(a, b, c); });
   });
 }
 int bite_engine_coulomb_4c(bite_engine* e, const bite_basis* ba, int64_t ia, const bite_basis* bb, int64_t ib,

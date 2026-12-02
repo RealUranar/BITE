@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+#include "bite/config.hpp"
+#include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
 #include "bite/density_fitting.hpp"
@@ -35,11 +37,21 @@ namespace bite {
 namespace {
 
 using std::size_t;
+constexpr int kTriangularTile = 256;
 
 int to_int(size_t n, const char* what) {
   if (n > static_cast<size_t>(std::numeric_limits<int>::max()))
     throw std::invalid_argument(std::string("bite: ") + what + " too large for the linear-algebra layer");
   return static_cast<int>(n);
+}
+
+// Eigenvectors are sorted by eigenvalue, so the discarded inverse-root modes are a zero prefix.
+void multiply_retained_modes(int nrow, int n, int ndropped, const double* T, const double* X, double* B) {
+  if (ndropped != 0)
+    for (int r = 0; r < nrow; ++r)
+      std::fill_n(B + static_cast<size_t>(r) * static_cast<size_t>(n), ndropped, 0.0);
+  if (ndropped < n)
+    la::gemm(false, false, nrow, n - ndropped, n, 1.0, T, n, X + ndropped, n, 0.0, B + ndropped, n, 1);
 }
 
 /// int x^i exp(-a x^2) dx over the real line
@@ -91,7 +103,7 @@ void function_integrals(const Basis& basis, double* out) {
 }
 
 std::vector<double> function_integrals(const Basis& basis) {
-  std::vector<double> r(basis.nbf());
+  auto r = detail::result_buffer({basis.nbf()});
   function_integrals(basis, r.data());
   return r;
 }
@@ -104,6 +116,7 @@ struct DensityFitter::Impl {
   Basis aux;
   FitOptions opt;
   FitInfo info;
+  int metric_threads;
   size_t n = 0;
   std::vector<double> M;     // metric
   std::vector<double> L;     // Cholesky factor (method Cholesky)
@@ -123,7 +136,7 @@ struct DensityFitter::Impl {
       if (info.method == FitInfo::Method::Cholesky) {
         // Y = L^-1 (LAPACK dtrtri with MKL, else forward substitution), X = Y^T
         std::vector<double> Y = L;
-        if (la::invert_lower(static_cast<int>(n), Y.data(), opt.exec.nthreads) != 0)
+        if (la::invert_lower(static_cast<int>(n), Y.data(), metric_threads) != 0)
           throw std::runtime_error("bite::DensityFitter: singular Cholesky factor");
         for (size_t P = 0; P < n; ++P)
           for (size_t Q = P; Q < n; ++Q) X[P * n + Q] = Y[Q * n + P];
@@ -138,10 +151,11 @@ struct DensityFitter::Impl {
     return X;
   }
 
-  Impl(const Basis& a, const FitOptions& o) : aux(a), opt(o), n(a.nbf()) {
+  Impl(const Basis& a, const FitOptions& o, int threads)
+      : aux(a), opt(o), metric_threads(threads == 0 ? o.exec.nthreads : threads), n(a.nbf()) {
+    if (threads < 0) throw std::invalid_argument("bite::DensityFitter: metric_threads must be nonnegative");
     if (!(opt.max_condition > 1.0)) throw std::invalid_argument("bite::DensityFitter: max_condition must be > 1");
     const int ni = to_int(n, "auxiliary basis");
-    const int nt = opt.exec.nthreads;
     M.resize(n * n);
     nP = function_integrals(aux);
     if (n == 0) return;
@@ -152,10 +166,10 @@ struct DensityFitter::Impl {
     bool done = false;
     if (opt.solver != FitOptions::Solver::Eigen) {
       L = M;
-      const int fail = la::cholesky(ni, L.data(), nt);
+      const int fail = la::cholesky(ni, L.data(), metric_threads);
       if (fail == 0) {
         info.method = FitInfo::Method::Cholesky;
-        info.condition = la::cholesky_condition(ni, L.data(), la::norm1(ni, M.data()), nt);
+        info.condition = la::cholesky_condition(ni, L.data(), la::norm1(ni, M.data()), metric_threads);
         if (opt.solver == FitOptions::Solver::Cholesky || info.condition <= opt.max_condition) {
           done = true;
         } else {
@@ -177,7 +191,7 @@ struct DensityFitter::Impl {
     if (!done) {
       V = M;
       std::vector<double> w(n);
-      if (la::eigh(ni, V.data(), w.data(), nt) != 0)
+      if (la::eigh(ni, V.data(), w.data(), metric_threads) != 0)
         throw std::runtime_error("bite::DensityFitter: eigen-decomposition of the metric did not converge");
       info.method = FitInfo::Method::EigenPseudoInverse;
       info.lambda_min = w.front();
@@ -249,7 +263,7 @@ struct DensityFitter::Impl {
       r = FitResult{};
       const double* cv = c + v * n;
       const double* gv = gamma + v * n;
-      if (n) la::gemv(false, ni, ni, 1.0, M.data(), ni, cv, 0.0, Mc.data(), opt.exec.nthreads);
+      if (n) la::gemv(false, ni, ni, 1.0, M.data(), ni, cv, 0.0, Mc.data(), metric_threads);
       double gmax = 0.0, rmax = 0.0;
       for (size_t P = 0; P < n; ++P) {
         r.projection += cv[P] * gv[P];
@@ -265,7 +279,9 @@ struct DensityFitter::Impl {
   }
 };
 
-DensityFitter::DensityFitter(const Basis& aux, const FitOptions& opt) : impl_(std::make_unique<Impl>(aux, opt)) {}
+DensityFitter::DensityFitter(const Basis& aux, const FitOptions& opt) : DensityFitter(aux, opt, 0) {}
+DensityFitter::DensityFitter(const Basis& aux, const FitOptions& opt, int metric_threads)
+    : impl_(std::make_unique<Impl>(aux, opt, metric_threads)) {}
 DensityFitter::~DensityFitter() = default;
 DensityFitter::DensityFitter(DensityFitter&&) noexcept = default;
 DensityFitter& DensityFitter::operator=(DensityFitter&&) noexcept = default;
@@ -308,7 +324,7 @@ std::vector<double> DensityFitter::fit(const Basis& orb, std::span<const double>
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
     throw std::invalid_argument("bite::DensityFitter::fit: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
-  std::vector<double> c(nd * impl_->n);
+  auto c = detail::result_buffer({nd, impl_->n});
   if (results) results->assign(nd, FitResult{});
   fit(orb, nd, D.data(), c.data(), results ? results->data() : nullptr);
   return c;
@@ -317,7 +333,7 @@ std::vector<double> DensityFitter::fit(const Basis& orb, std::span<const double>
 void DensityFitter::coulomb_matrix(const Basis& orb, std::size_t ndens, const double* D, double* J) const {
   const size_t nb = orb.nbf();
   drv::ctr::require_ptr(J, ndens * nb * nb, "J");
-  std::vector<double> c(ndens * impl_->n);
+  auto c = detail::result_buffer({ndens, impl_->n});
   fit(orb, ndens, D, c.data());
   contract_3c_coefficients(orb, impl_->aux, FitMetric::Coulomb, ndens, c.data(), J, impl_->opt.exec);
 }
@@ -334,9 +350,11 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
   // fixed blocks of rows, one single-threaded product each: the result does not depend on the thread count.
   // Cholesky path: X is upper triangular, so a triangular product in place (half the work, no copy).
   const bool tri = im.info.method == FitInfo::Method::Cholesky;
+  const int ndropped = static_cast<int>(im.info.ndropped);
   constexpr size_t bs = 64;
-  // shortcut: column tile of the triangular product fixed at 256 (measured on one CPU, MKL), upgrade to a per-machine choice if the quiet run says so
-  constexpr int kTile = 256;
+  // Keep the larger MKL transforms tiled. Plain dtrmm avoids call overhead for smaller
+  // MKL matrices and was consistently faster with OpenBLAS in the tile sweep.
+  const int tile = (BITE_HAVE_OPENBLAS || (BITE_HAVE_MKL && n < 3 * kTriangularTile)) ? 0 : kTriangularTile;
   // Rows that are exact zeros (screened orbital pairs) stay zeros (0 X = 0) and are skipped: blocks are bs
   // NONZERO rows, gathered into a contiguous buffer where they are not consecutive. The blocks depend only on
   // which rows are zero, so the result is the same for every thread count.
@@ -355,22 +373,22 @@ void DensityFitter::apply_inverse_root(std::size_t nrow, double* T) const {
     const int nri = static_cast<int>(nr);
     const bool run = rows[k0 + nr - 1] - rows[k0] == nr - 1;  // consecutive rows: in place
     if (tri && run) {
-      la::trmm_right_upper_tiled(nri, ni, X.data(), T + rows[k0] * n, kTile, 1);
+      la::trmm_right_upper_tiled(nri, ni, X.data(), T + rows[k0] * n, tile, 1);
       return;
     }
     st.tmp.resize(nr * n);
     for (size_t k = 0; k < nr; ++k) std::copy(T + rows[k0 + k] * n, T + (rows[k0 + k] + 1) * n, st.tmp.data() + k * n);
     if (tri) {
-      la::trmm_right_upper_tiled(nri, ni, X.data(), st.tmp.data(), kTile, 1);
+      la::trmm_right_upper_tiled(nri, ni, X.data(), st.tmp.data(), tile, 1);
       for (size_t k = 0; k < nr; ++k) std::copy(st.tmp.data() + k * n, st.tmp.data() + (k + 1) * n, T + rows[k0 + k] * n);
       return;
     }
     if (run) {
-      la::gemm(false, false, nri, ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, T + rows[k0] * n, ni, 1);
+      multiply_retained_modes(nri, ni, ndropped, st.tmp.data(), X.data(), T + rows[k0] * n);
       return;
     }
     std::vector<double> R(nr * n);
-    la::gemm(false, false, nri, ni, ni, 1.0, st.tmp.data(), ni, X.data(), ni, 0.0, R.data(), ni, 1);
+    multiply_retained_modes(nri, ni, ndropped, st.tmp.data(), X.data(), R.data());
     for (size_t k = 0; k < nr; ++k) std::copy(R.data() + k * n, R.data() + (k + 1) * n, T + rows[k0 + k] * n);
   });
 }
@@ -455,10 +473,10 @@ void run_batches(size_t nb, int nthreads, std::atomic<bool>& failed, F&& f) {
 }
 
 /// Integrals of batch b (single-threaded: the threads are the batches), transformed while in cache. Returns
-/// rows (function pairs of the batch) x naux of B, row stride naux. The whole row is always transformed (a column
-/// Q needs all P), so a Q slice is the same numbers as the full tensor, bit for bit.
+/// rows (function pairs of the batch) x naux of B, row stride naux. In the tiled Cholesky product each
+/// requested column uses the same tile shape and operations as a full-range call.
 const double* batch_transform(const DensityFitter& df, const Basis& orb, std::span<const ShellPair> pairs, const Plan& pl,
-                              size_t b, Bufs& bufs) {
+                              size_t b, Bufs& bufs, size_t q0, size_t q1) {
   const size_t n = df.naux();
   const size_t nr = pl.rowb[b + 1] - pl.rowb[b];
   ExecOptions ex = df.options().exec;
@@ -467,12 +485,16 @@ const double* batch_transform(const DensityFitter& df, const Basis& orb, std::sp
   coulomb_3c_pairs(orb, df.aux(), pairs.subspan(pl.pb[b], pl.pb[b + 1] - pl.pb[b]), bufs.T.data(), ex);
   const double* X = df.inverse_root().data();
   if (df.info().method == FitInfo::Method::Cholesky) {  // X upper triangular: in place, half the work
-    la::trmm_right_upper(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), 1);
+    if (BITE_HAVE_MKL && n >= 3 * kTriangularTile)
+      la::trmm_right_upper_tiled_range(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), kTriangularTile,
+                                      static_cast<int>(q0), static_cast<int>(q1), 1);
+    else
+      la::trmm_right_upper(static_cast<int>(nr), static_cast<int>(n), X, bufs.T.data(), 1);
     return bufs.T.data();
   }
   bufs.R.resize(nr * n);
-  la::gemm(false, false, static_cast<int>(nr), static_cast<int>(n), static_cast<int>(n), 1.0, bufs.T.data(),
-           static_cast<int>(n), X, static_cast<int>(n), 0.0, bufs.R.data(), static_cast<int>(n), 1);
+  multiply_retained_modes(static_cast<int>(nr), static_cast<int>(n), static_cast<int>(df.info().ndropped),
+                          bufs.T.data(), X, bufs.R.data());
   return bufs.R.data();
 }
 }  // namespace
@@ -487,7 +509,7 @@ void DensityFitter::b_tensor_packed(const Basis& orb, double* out) const {
 }
 
 std::vector<double> DensityFitter::b_tensor_packed(const Basis& orb) const {
-  std::vector<double> B(orb.nbf() * (orb.nbf() + 1) / 2 * impl_->n);
+  auto B = detail::result_buffer({detail::triangle_size(orb.nbf()), impl_->n});
   b_tensor_packed(orb, B.data());
   return B;
 }
@@ -602,7 +624,7 @@ void DensityFitter::b_tensor_pairs(const Basis& orb, std::span<const ShellPair> 
   const Plan pl = plan_batches(orb, pairs, n);
   std::atomic<bool> failed{false};
   run_batches(pl.pb.size() - 1, impl_->opt.exec.nthreads, failed, [&](size_t b, Bufs& bufs) {
-    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs);
+    const double* R = batch_transform(*this, orb, pairs, pl, b, bufs, q0, q1);
     const size_t nq = q1 - q0, nr = pl.rowb[b + 1] - pl.rowb[b];
     for (size_t r = 0; r < nr; ++r) {
       const double* src = R + r * n + q0;
@@ -629,7 +651,7 @@ std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::s
   if (n2 == 0 ? !D.empty() : D.size() % n2 != 0)
     throw std::invalid_argument("bite::coulomb_matrix_ri: D.size() is not a multiple of nbf^2");
   const size_t nd = n2 == 0 ? 0 : D.size() / n2;
-  std::vector<double> J(nd * n2);
+  auto J = detail::result_buffer({nd, n2});
   coulomb_matrix_ri(orb, aux, nd, D.data(), J.data(), opt);
   return J;
 }

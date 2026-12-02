@@ -17,6 +17,7 @@
 #include "common/portable_random.hpp"
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -92,8 +93,8 @@ TEST_CASE("boys_erfc: batch lanes are bit-identical to the scalar call (mixed re
   const auto ref = load_ref();
   std::vector<std::size_t> idx(ref.size());
   std::iota(idx.begin(), idx.end(), std::size_t{0});
-  std::mt19937 rng(7);
-  std::shuffle(idx.begin(), idx.end(), rng);
+  std::mt19937_64 rng(7);
+  bite::testing::shuffle(idx.begin(), idx.end(), rng);
   for (int mmax : {0, 5, 13, 40}) {
     for (std::size_t n : {std::size_t{1}, std::size_t{3}, std::size_t{16}, std::size_t{37}, ref.size()}) {
       std::vector<double> T(n), u(n), w(n);
@@ -112,6 +113,22 @@ TEST_CASE("boys_erfc: batch lanes are bit-identical to the scalar call (mixed re
       }
       for (int m = 0; m <= mmax; ++m)
         for (std::size_t i = n; i < ldg; ++i) REQUIRE(Gb[m * ldg + i] == -7.0);  // padding untouched
+    }
+  }
+}
+
+TEST_CASE("boys_erfc: fixed-window batches agree bit for bit with lane-specific windows") {
+  const std::vector<double> T{0.0, 0.12, 0.25, 0.5, 0.7, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 6.0,
+                              10.0, 15.0, 40.0, 80.0, 150.0, 400.0, 1e4};
+  const std::size_t ldg = T.size() + 2;
+  for (const auto& [u, w] : {std::pair{0.0, 1.0}, std::pair{0.25, 0.75}, std::pair{0.8, 0.2},
+                            std::pair{1.0, 1e-20}}) {
+    const std::vector<double> uu(T.size(), u), ww(T.size(), w);
+    for (int mmax : {0, 5, 40}) {
+      std::vector<double> expected((mmax + 1) * ldg, -7.0), actual(expected);
+      bite::math::boys_erfc_batch(mmax, T.data(), uu.data(), ww.data(), T.size(), expected.data(), ldg);
+      bite::math::boys_erfc_batch_fixed(mmax, T.data(), u, w, T.size(), actual.data(), ldg);
+      CHECK(std::memcmp(expected.data(), actual.data(), expected.size() * sizeof(double)) == 0);
     }
   }
 }
@@ -136,8 +153,8 @@ TEST_CASE("boys_erfc: limits u -> 0 (plain Boys) and T = 0 (closed form)") {
 
 TEST_CASE("erfc Hermite seeds: direct values, scalar == batch, erf + erfc = 1/r") {
   using namespace bite::md;
-  std::mt19937 rng(11);
-  std::uniform_real_distribution<double> U(0.0, 1.0);  // 32-bit engine: std's, any data will do here
+  std::mt19937_64 rng(11);
+  bite::testing::uniform_real_distribution<double> U(0.0, 1.0);
   const int L = 8;
   const std::size_t n = 29;
   for (double omega : {-0.3, -5.0, -1000.0}) {

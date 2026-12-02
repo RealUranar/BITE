@@ -109,6 +109,37 @@ TEST_CASE("deriv drivers vs libcint: water def2-SVP / def2-universal-jkfit, 2c a
   }
 }
 
+TEST_CASE("local Gaussian ECP matrix and gradient vs libcint three-centre overlaps") {
+  const Basis orb = make_basis(water(), load("def2-svp"), Angular::Cartesian);
+  const std::size_t n = orb.nbf();
+  const Shell gaussian{.l = 0, .center = {0.4, -0.3, 0.7}, .exponents = {1.25, 0.27},
+                       .coefficients = {-0.75, 0.35}};
+  const Basis aux({gaussian}, Angular::Cartesian, Normalization::Raw);
+  const EcpCenter center{gaussian.center, 3, EcpPotential{0, 0, {{2, 1.25, -0.75}, {2, 0.27, 0.35}}, {}}};
+  const std::span<const EcpCenter> centers(&center, 1);
+  const ExecOptions opt{.nthreads = 3, .screening = Screening::off()};
+  const Vec D = random_matrix(n, 29);
+  check("local ECP matrix", ecp(orb, centers, opt), ref::overlap_3c(orb, aux));
+
+  std::vector<std::size_t> atom(n);
+  for (std::size_t i = 0; i < orb.nshell(); ++i) {
+    const auto shell = orb.shell(i);
+    std::fill_n(atom.begin() + shell.offset, shell.nfunc, static_cast<std::size_t>(shell.atom));
+  }
+  const Vec da = ref::overlap_3c_deriv_orb(orb, aux);
+  Vec expected(12, 0.0);
+  for (std::size_t x = 0; x < 3; ++x)
+    for (std::size_t mu = 0; mu < n; ++mu)
+      for (std::size_t nu = 0; nu < n; ++nu) {
+        const double a = D[mu * n + nu] * da[(x * n + mu) * n + nu];
+        const double b = D[mu * n + nu] * da[(x * n + nu) * n + mu];
+        expected[3 * atom[mu] + x] += a;
+        expected[3 * atom[nu] + x] += b;
+        expected[3 * static_cast<std::size_t>(center.atom) + x] -= a + b;
+      }
+  check("local ECP gradient", ecp_gradient(orb, centers, D, opt), expected);
+}
+
 TEST_CASE("deriv drivers vs libcint: three-centre overlap derivative (water def2-SVP / def2-SVP)") {
   // auxiliary = the orbital basis itself (l <= 2): total L <= 6 inside libcint's accurate range for int3c1e
   const auto atoms = water();

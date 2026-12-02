@@ -6,7 +6,7 @@ usage:  bite_stress --class C --seed S --case K --maxl L --dump case.txt
 Recomputes the CARTESIAN contracted block of the dumped case with the dumped (internal) coefficients and
 prints the error of the library and oracle blocks relative to the exact block (relative to the case scale
 and to max|exact|); spherical blocks are checked with the dumped cart->sph matrices. Classes: overlap,
-kinetic, nuclear, multipole, coulomb_2c, coulomb_3c, coulomb_4c (omega: 0 = 1/r, > 0 erf, < 0 erfc).
+kinetic, nuclear, multipole, pnucp, coulomb_2c, coulomb_3c, coulomb_4c (omega: 0 = 1/r, > 0 erf, < 0 erfc).
 Independent of the C++ code (only the Gaussian-product / Hermite / Boys mathematics is shared)."""
 import sys
 from decimal import Decimal as D, getcontext
@@ -159,7 +159,7 @@ def coulomb_hermite(L, p, q, PQ, omega):
     return {k: ps * v for k, v in er.items()}
 
 
-def pair_terms(la, lb, a, b, A, B):
+def pair_terms(la, lb, a, b, A, B, components_a=None, components_b=None):
     """For each cartesian pair (ca, cb): list of ((t,u,v), E) and p, P."""
     Ex = hermite_e(la, lb, a, b, A[0], B[0])
     Ey = hermite_e(la, lb, a, b, A[1], B[1])
@@ -167,8 +167,8 @@ def pair_terms(la, lb, a, b, A, B):
     p = a + b
     P = [(a * A[d] + b * B[d]) / p for d in range(3)]
     terms = []
-    for ca in cart_comp(la):
-        for cb in cart_comp(lb):
+    for ca in cart_comp(la) if components_a is None else components_a:
+        for cb in cart_comp(lb) if components_b is None else components_b:
             tl = []
             for t in range(ca[0] + cb[0] + 1):
                 ex = Ex[ca[0]][cb[0]][t]
@@ -262,6 +262,23 @@ def compute(case):
     sh = case["shells"]
     cls = case["cls"]
     om = case["omega"]
+    if cls == "pnucp":
+        # With both electron derivatives reversed in sign, W is the mixed derivative of nuclear
+        # attraction with respect to the two function centres. Keep the point charges fixed.
+        h = D("1e-12")
+        a, b = sh
+        total = None
+        for axis in range(3):
+            for sa, sb in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                A, B = list(a["C"]), list(b["C"])
+                A[axis] += sa * h
+                B[axis] += sb * h
+                part = compute({**case, "cls": "nuclear", "shells": [{**a, "C": A}, {**b, "C": B}]})
+                if total is None:
+                    total = [D(0)] * len(part)
+                for i, value in enumerate(part):
+                    total[i] += sa * sb * value
+        return [value / (4 * h * h) for value in total]
     if cls in ("coulomb_2c", "coulomb_3c", "coulomb_4c"):
         def prim(pr):
             s = [sh[d] for d in range(len(sh))]

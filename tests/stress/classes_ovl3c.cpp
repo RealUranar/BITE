@@ -109,10 +109,10 @@ void case_ovl3(Ctx& cx, Rng& r) {
   }
   {
     Engine eng(t.ang);
-    auto e = eng.overlap(a, b, c);
+    auto e = eng.overlap_3c(a, b, c);
     cx.check("engine", L, e.data(), got.data(), n, scale, 0.0);
-    (void)eng.overlap(b, c, a);
-    auto e2 = eng.overlap(a, b, c);
+    (void)eng.overlap_3c(b, c, a);
+    auto e2 = eng.overlap_3c(a, b, c);
     cx.check("engine-cache", L, e2.data(), got.data(), n, scale, 0.0);
   }
   // 5 non-trivial permutations

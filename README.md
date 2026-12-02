@@ -25,31 +25,37 @@ results for every thread count**.
 | area | functions (C++; most also in the C ABI) |
 |---|---|
 | one-electron | `overlap`, `kinetic`, `nuclear` (any list of point charges), `multipole` (order 0–4, any origin) |
-| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`; packed and shell-pair-list forms of the three-index tensors |
+| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`, direct AO-to-MO `mo_eri` (C++); packed and shell-pair-list forms of the three-index tensors |
 | range separation | `erf(ωr)/r` and `erfc(ωr)/r` for every Coulomb class (`ExecOptions::omega`) |
 | density-contracted (tensor never stored) | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter` (Coulomb or overlap metric, exact charge conservation), `coulomb_matrix_ri` (RI-J), `b_tensor_packed` / `b_tensor_pairs` (B = X (ab\|P)), integral-direct `build_jk`, stored-integral `StoredJK` |
 | first derivatives | all classes above as tensors (`*_deriv`) and as density-contracted gradients (`overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c/3c/4c_gradient`) |
-| more (C++ only) | semi-local ECPs and their gradient (`ecp`, `ecp_gradient`), basis functions and their derivatives on grid points (`ao_values`, `ao_shell_radii`), point potentials for COSX (`point_potential`, `contract_point_potential`), the X2C-1e integral `pnucp` |
+| grid and other integrals | semi-local ECPs and their gradient (`ecp`, `ecp_gradient`), basis functions and their derivatives on grid points (`ao_values`, `ao_shell_radii`), shell-pair bounds on grid blocks (`AOShellPairBounds`, C++), point potentials for COSX (`point_potential`, `contract_point_potential`), the X2C-1e integral `pnucp` |
+| Fourier overlap (C++) | `fourier_overlap` at a batch of wave vectors, with density contraction and its adjoint for structure factors |
 | your own loops | `Engine` / `DerivEngine`: one shell block at a time, one engine per thread |
 
-Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yukawa kernels, complex
-(periodic or Fourier) integrals.
+Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yukawa kernels, or periodic
+integrals.
 
 ## Platforms
 
 | platform | compiler, OpenMP, BLAS | tests |
 |---|---|---|
-| Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite (77 tests; 78 in the shared build) |
+| Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite, 80/80 static and 81/81 shared in the PR review |
 | Windows 11 x64 | the same with OpenMP off and no BLAS; shared library | full suite |
 | Windows 11 x64 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
-| Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 77/77 |
-| Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 77/77 |
-| macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 78/78 |
-| macOS, Apple M2 | the same with Homebrew `libomp` | full suite, 78/78 |
+| Windows 11 x64 | MSVC 19.51, portable scalar Release, OpenMP off, no BLAS | exploratory run, 24/24 unit tests |
+| Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 80/80 in the PR review |
+| Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 80/80 in the PR review |
+| Linux x86-64 (Ubuntu WSL) | GCC 13.3, libgomp, OpenBLAS, shared library | full suite including the Fortran install example and Python ctypes |
+| Linux x86-64 (Ubuntu WSL) | GCC 13.3, shared BITE in an OpenBLAS parent project | 81/81 tests, including the parent smoke test, installed Fortran and Python ctypes examples, and libcint references. The overlap benchmark also passed. |
+| Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, LLVM OpenMP, no BLAS (preset `linux-clang-release`) | 52/52, including the installation tests and overlap example |
+| Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, Intel OpenMP, static MKL from `Bootstrap.cmake` | 52/52, including the installed Fortran example (Clang builds now skip it, see `install.consumer` in the guide) |
+| Linux ARM64 (QEMU user mode) | GCC 13.3, two-lane NEON, OpenMP off, no BLAS | 11/11 targeted tests, including the PySCF ECP golden case |
+| Windows ARM64 | clang-cl 22.1.3, OpenMP off, no BLAS | static library cross-built from x64. Executable verification needs the ARM64 MSVC runtime libraries and an ARM64 Windows host. |
+| macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 80/80 in the PR review |
+| macOS, Apple M2 | Apple clang 21, Accelerate, Homebrew `libomp` | full suite, 80/80 in the PR review |
 
-Not run anywhere so far: `BITE_BLAS=OPENBLAS`, Homebrew GCC on macOS, the shared library on Linux or macOS,
-Windows on ARM. With `ACCELERATE` or `OPENBLAS` the library is linked, but the density fitter's linear algebra
-uses MKL or BITE's built-in routines only, so on macOS it runs the built-in ones.
+Homebrew GCC, macOS shared builds and Windows ARM64 execution still need verification.
 
 ## Building
 
@@ -108,9 +114,14 @@ micromamba create -p $HOME/envs/bite -f environment.yaml
 cmake --preset linux-clang-release -DBITE_OPENMP=IOMP -DBITE_BLAS=MKL -DBITE_ENV_PREFIX=$HOME/envs/bite
 ```
 
-That configuration was tested with conda-forge's clang 22; `cmake -P cmake/Bootstrap.cmake` also creates
-`.mambaenv/env` on Linux (then `BITE_ENV_PREFIX` is not needed), but that path has not been tried there.
+That configuration was tested with conda-forge's clang 22. On Linux, `cmake -P cmake/Bootstrap.cmake` can
+create the project's `.mambaenv/env` (then `BITE_ENV_PREFIX` is optional). Bootstrap completed in a clean
+Ubuntu WSL checkout, using the system compiler separately.
 GCC 11 vectorises only at `-O3`, which BITE adds itself for GCC release builds.
+
+For OpenBLAS, install an LP64 OpenBLAS development package and LAPACKE headers. Install the separate
+LAPACKE library if your OpenBLAS distribution ships it separately. Configure with
+`cmake --preset linux-gcc-release -DBITE_BLAS=OPENBLAS`. OpenBLAS uses the process's thread settings.
 
 ### macOS (Apple clang, Accelerate)
 
@@ -124,6 +135,10 @@ ctest --test-dir build/macos-clang-release
 The preset builds without OpenMP (drivers run serially). For threads install `libomp` and add
 `-DBITE_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp)` to the configure line; programs that use the
 installed BITE then need `-DOpenMP_ROOT` as well.
+
+The macOS preset uses Apple's compiler and Accelerate. The steps above need no
+micromamba environment. `cmake -P cmake/Bootstrap.cmake` prepares the Intel MKL environment
+used by the Windows and Linux MKL builds and has been verified on those systems.
 
 ### Build options
 
@@ -289,5 +304,6 @@ Development records (state of the work, measurements, open items): `docs/STATUS.
 
 ## Licence
 
-Not yet decided. Until a licence is added, ask the owner before using or redistributing the code. Bundled basis
-sets come from the Basis Set Exchange: cite the original basis-set papers (`data/basis/README.md`).
+BITE is licensed under the [BSD 2-Clause License](LICENSE). The vendored
+[doctest header](third_party/doctest/LICENSE.txt) uses the MIT License. See the [basis data notes](data/basis/README.md)
+for provenance and citation guidance.

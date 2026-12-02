@@ -190,6 +190,8 @@ TEST_CASE("StoredJK: difference densities") {
     const JKResult bx = run(s, dD, true, true, off);
     CHECK(max_diff(b.J, bx.J) <= bound(orb, tau, dD));
     CHECK(max_diff(b.K, bx.K) <= bound(orb, tau, dD));
+    CHECK(max_diff(run(s, dD, true, false, o).J, bx.J) <= bound(orb, tau, dD));
+    CHECK(max_diff(run(s, dD, false, true, o).K, bx.K) <= bound(orb, tau, dD));
     if (tau == 1e-11) CHECK(max_diff(b.J, bx.J) > 0.0);  // something really was skipped
   }
   const Vec Z(n2, 0.0);
@@ -318,4 +320,39 @@ TEST_CASE("StoredJK: symmetric input with nonsymmetric_k takes the default path;
   const JKResult ref = build_jk(orb, Dsym, true, true, opts());
   CHECK(rel_err(a.J, ref.J) <= 1e-12);
   CHECK(rel_err(a.K, ref.K) <= 1e-12);
+}
+
+TEST_CASE("direct and stored JK handle mixed symmetric and nonsymmetric densities") {
+  const Basis orb({{0, {0.0, 0.1, 0.0}, {0.7}, {1.0}},
+                   {1, {1.5, 0.0, 0.3}, {1.3}, {1.0}}}, Angular::Spherical);
+  const Vec D = cat(cat(random_density(orb, 71), random_density(orb, 72, false)),
+                    cat(random_density(orb, 73), random_density(orb, 74, false)));
+  const std::size_t n2 = orb.nbf() * orb.nbf();
+  ExecOptions one = opts(0.0, true);
+  one.screening = Screening::off();
+  one.nthreads = 1;
+  ExecOptions many = one;
+  many.nthreads = 4;
+  const StoredJK stored = make(orb, one);
+  const JKResult direct = build_jk(orb, D, true, true, one);
+  const JKResult direct_many = build_jk(orb, D, true, true, many);
+  const JKResult cached = run(stored, D, true, true, one);
+  const JKResult cached_many = run(stored, D, true, true, many);
+  CHECK(bit_equal(direct.J, direct_many.J));
+  CHECK(bit_equal(direct.K, direct_many.K));
+  CHECK(bit_equal(cached.J, cached_many.J));
+  CHECK(bit_equal(cached.K, cached_many.K));
+  CHECK(rel_err(direct.J, cached.J) <= 1e-12);
+  CHECK(rel_err(direct.K, cached.K) <= 1e-12);
+  for (std::size_t d = 0; d < 4; ++d) {
+    const Vec single(D.begin() + static_cast<std::ptrdiff_t>(d * n2),
+                     D.begin() + static_cast<std::ptrdiff_t>((d + 1) * n2));
+    const JKResult x = build_jk(orb, single, true, true, one);
+    const JKResult y = run(stored, single, true, true, one);
+    const auto offset = static_cast<std::ptrdiff_t>(d * n2);
+    CHECK(std::equal(x.J.begin(), x.J.end(), direct.J.begin() + offset));
+    CHECK(std::equal(x.K.begin(), x.K.end(), direct.K.begin() + offset));
+    CHECK(std::equal(y.J.begin(), y.J.end(), cached.J.begin() + offset));
+    CHECK(std::equal(y.K.begin(), y.K.end(), cached.K.begin() + offset));
+  }
 }

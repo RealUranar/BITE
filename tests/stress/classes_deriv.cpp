@@ -449,7 +449,7 @@ void case_dcoul(Ctx& cx, Rng& r) {
         return std::max(max_abs(x.data(), nn), ovl3_scale(v[0], v[1], v[2], g));
       };
       dc.engine = [](DerivEngine& e, const Views& v) {
-        auto s = e.overlap(v[0], v[1], v[2]);
+        auto s = e.overlap_3c(v[0], v[1], v[2]);
         return std::vector<double>(s.begin(), s.end());
       };
       break;

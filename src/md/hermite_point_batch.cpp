@@ -3,10 +3,13 @@
 // the seeds (common alpha and scale, PC formed here) and the sink (row box_index instead of herm_index) differ.
 #include "md/hermite_point_batch.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 #include <vector>
 
+#include "math/boys_erfc.hpp"
 #include "math/boys_simd.hpp"
 #include "math/simd.hpp"
 #include "md/hermite_box.hpp"
@@ -193,11 +196,28 @@ void run_blocks(int L, std::size_t nw, const Args& a) noexcept {  // nw: lanes r
 
 }  // namespace
 
-void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, const double* P, const double* rx,
+void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, double omega, const double* P, const double* rx,
                          const double* ry, const double* rz, double* R, std::size_t ldr, double* scratch) noexcept {
   if (n == 0) return;
   const std::size_t np = hermite_lanes_padded(n);
   const std::size_t nw = (n + sz(W) - 1) / sz(W) * sz(W);
+  double u = 0.0, w = 1.0;
+  if (omega != 0.0) {
+    const double ratio = std::abs(omega) / std::sqrt(alpha);
+    if (ratio > 1.0) {
+      const double r = 1.0 / ratio, s = r * r;
+      u = 1.0 / (1.0 + s);
+      w = s / (1.0 + s);
+    } else {
+      const double s = ratio * ratio;
+      u = s / (1.0 + s);
+      w = 1.0 / (1.0 + s);
+    }
+    if (omega > 0.0) {
+      alpha *= u;
+      scale *= std::sqrt(u);
+    }
+  }
   double* T = scratch;
   double* F = T + np;
   double* buf0 = F + sz(L + 1) * np;
@@ -207,7 +227,15 @@ void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, const
              z = set1(P[2]) - simd::load(rz + i);
     simd::store(T + i, set1(alpha) * (x * x + y * y + z * z));
   }
-  math::boys_batch_simd(L, T, nw, F, np);
+  if (omega < 0.0 && u > 0.0) {
+    if (w == 0.0) {
+      for (int h = 0; h < nherm(L); ++h) std::fill_n(R + sz(h) * ldr, nw, 0.0);
+      return;
+    }
+    math::boys_erfc_batch_fixed(L, T, u, w, nw, F, np);
+  } else {
+    math::boys_batch_simd(L, T, nw, F, np);
+  }
   if (L <= kMaxFixedL) {
     [&]<int... K>(std::integer_sequence<int, K...>) {
       ((K == L ? run_blocks<K>(L, nw, a) : void()), ...);

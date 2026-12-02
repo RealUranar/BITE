@@ -264,7 +264,7 @@ TEST_CASE("deriv blocks vs libcint: (ab|c) and int abc, la, lb <= 5, lc <= 7, al
         check("coulomb_3c", "(ab|c) " + l + " omega=" + std::to_string(omega), v,
               ref::coulomb_3c_deriv_block(env, {0, 0}, {0, 1}, {0, k}, omega), L, kLimit3c, arb);
         if (L <= 9) {
-          const Vec o = to_vec(eng.overlap(sa, sb, sc));
+          const Vec o = to_vec(eng.overlap_3c(sa, sb, sc));
           check("overlap_3c", "<abc> " + l, o, ref::overlap_3c_deriv_block(env, {0, 0}, {0, 1}, {0, k}), L, kLimit3c1e,
                 fd_arbiter(o, [&] { Vec r(n3); kernel::overlap_3c(sa, sb, sc, ang, ws, r.data()); return r; }, ABC));
         }
@@ -343,8 +343,8 @@ TEST_CASE("deriv blocks: shells above the supported l are rejected") {
   std::mt19937_64 rng(9006);
   const Basis b = random_basis(rng, {{10, 1, 1}, {0, 1, 1}}, Angular::Spherical);
   DerivEngine eng(Angular::Spherical);
-  CHECK_THROWS_AS(eng.overlap(b.shell(0), b.shell(1)), std::invalid_argument);
-  CHECK_THROWS_AS(eng.coulomb(b.shell(1), b.shell(1), b.shell(0)), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.overlap(b.shell(0), b.shell(1)), std::invalid_argument);
+  CHECK_THROWS_AS((void)eng.coulomb(b.shell(1), b.shell(1), b.shell(0)), std::invalid_argument);
 }
 
 TEST_CASE("deriv blocks: report worst deviations") {

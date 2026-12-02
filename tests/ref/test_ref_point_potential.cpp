@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <numeric>
 #include <random>
 #include "common/portable_random.hpp"
 #include <string>
@@ -49,20 +50,40 @@ struct Cint {
   bool sph() const { return b.angular() == Angular::Spherical; }
   // all (mu nu) with 1/|r-origin| of range-separation parameter zeta (0: plain Coulomb); layout [mu][nu]
   Vec rinv(const P3& origin, double zeta) {
+    return blocks(origin, zeta, 1, sph() ? int1e_rinv_sph : int1e_rinv_cart);
+  }
+  Vec hessian(const P3& origin, double zeta) {
+    const Vec aa = blocks(origin, zeta, 9, sph() ? int1e_ipiprinv_sph : int1e_ipiprinv_cart);
+    const Vec ab = blocks(origin, zeta, 9, sph() ? int1e_iprinvip_sph : int1e_iprinvip_cart);
+    const std::size_t n = b.nbf(), n2 = n * n;
+    Vec H(6 * n2);
+    const std::size_t components[] = {0, 1, 2, 4, 5, 8};
+    // d_C = -(d_A + d_B). AO transposition supplies BB and BA.
+    for (std::size_t c = 0; c < 6; ++c)
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+          const std::size_t a = components[c] * n2 + i * n + j, t = components[c] * n2 + j * n + i;
+          H[c * n2 + i * n + j] = aa[a] + aa[t] + ab[a] + ab[t];
+        }
+    return H;
+  }
+  Vec blocks(const P3& origin, double zeta, std::size_t ncomp, CINTIntegralFunction* integral) {
     for (int d = 0; d < 3; ++d) env[PTR_RINV_ORIG + d] = origin[static_cast<std::size_t>(d)];
     env[PTR_RINV_ZETA] = zeta;
     const std::size_t n = b.nbf();
-    Vec A(n * n), raw;
+    Vec A(ncomp * n * n), raw;
     for (std::size_t i = 0; i < b.nshell(); ++i)
       for (std::size_t j = 0; j < b.nshell(); ++j) {
         const ShellView si = b.shell(i), sj = b.shell(j);
         const std::size_t da = static_cast<std::size_t>(si.nfunc), db = static_cast<std::size_t>(sj.nfunc);
-        raw.assign(da * db, 0.0);
+        raw.assign(ncomp * da * db, 0.0);
         int shls[2] = {static_cast<int>(i), static_cast<int>(j)};
-        (sph() ? int1e_rinv_sph : int1e_rinv_cart)(raw.data(), nullptr, shls, atmv.data(), static_cast<int>(atmv.size() / 6),
-                                                    basv.data(), static_cast<int>(basv.size() / 8), env.data(), nullptr, nullptr);
-        for (std::size_t x = 0; x < da; ++x)
-          for (std::size_t y = 0; y < db; ++y) A[(si.offset + x) * n + sj.offset + y] = raw[x + da * y];
+        integral(raw.data(), nullptr, shls, atmv.data(), static_cast<int>(atmv.size() / 6),
+                 basv.data(), static_cast<int>(basv.size() / 8), env.data(), nullptr, nullptr);
+        for (std::size_t c = 0; c < ncomp; ++c)
+          for (std::size_t x = 0; x < da; ++x)
+            for (std::size_t y = 0; y < db; ++y)
+              A[(c * n + si.offset + x) * n + sj.offset + y] = raw[(c * db + y) * da + x];
       }
     return A;
   }
@@ -179,6 +200,103 @@ void run(const Sys& S, const char* tag) {
 }
 
 }  // namespace
+
+TEST_CASE("point_potential_hessian vs libcint centre derivatives for Coulomb, erf and erfc") {
+  for (Angular angular : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis = make_basis(water(), load("cc-pvtz"), angular);
+    const ref::CintEnv env({&basis});
+    Cint ref(env);
+    const std::array<P3, 3> samples = {{{0.0, 0.0, 0.0}, {0.35, -0.5, 0.8}, {12.0, 8.0, 9.0}}};
+    Vec points;
+    for (std::size_t g = 0; g < 129; ++g)
+      points.insert(points.end(), samples[g % samples.size()].begin(), samples[g % samples.size()].end());
+    const std::size_t nb = basis.nbf(), stride = 6 * nb * nb;
+    Vec density(nb * nb);
+    for (std::size_t i = 0; i < density.size(); ++i) density[i] = std::sin(0.37 * static_cast<double>(i));
+    for (const double omega : {0.0, 0.4, -0.4}) {
+      const auto got = point_potential_hessian(basis, points, opts(1, omega, {}));
+      REQUIRE(got.size() == 129 * stride);
+      CHECK(got == point_potential_hessian(basis, points, opts(4, omega, {})));
+      const auto field = contract_point_potential_hessian(basis, points, density, opts(1, omega, {}));
+      REQUIRE(field.size() == 129 * 6);
+      CHECK(field == contract_point_potential_hessian(basis, points, density, opts(4, omega, {})));
+      for (std::size_t g : {0, 1, 128}) {
+        CAPTURE(g);
+        CAPTURE(omega);
+        auto expected = ref.hessian(samples[g % samples.size()], omega < 0.0 ? 0.0 : omega * omega);
+        if (omega < 0.0) {
+          const auto erf = ref.hessian(samples[g % samples.size()], omega * omega);
+          for (std::size_t i = 0; i < stride; ++i) expected[i] -= erf[i];
+        }
+        double error = 0.0;
+        for (std::size_t i = 0; i < stride; ++i) {
+          const double actual = got[g * stride + i];
+          error = std::max(error, std::abs(actual - expected[i]) / (1e-11 + 1e-10 * std::abs(expected[i])));
+        }
+        CHECK(error < 1.0);
+        for (std::size_t c = 0; c < 6; ++c) {
+          const double value = std::inner_product(density.begin(), density.end(), expected.data() + c * nb * nb, 0.0);
+          CHECK(std::abs(field[g * 6 + c] - value) <= 1e-11 + 1e-10 * std::abs(value));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("COSX point-potential contraction gradient vs libcint centre derivatives") {
+  const auto atoms = water();
+  constexpr std::size_t np = 137;
+  for (const Angular ang : {Angular::Cartesian, Angular::Spherical}) {
+    const Basis basis = make_basis(atoms, load("def2-svp"), ang);
+    const std::size_t n = basis.nbf();
+    Cint ref(ref::CintEnv({&basis}));
+    std::vector<std::size_t> atom(n);
+    for (std::size_t s = 0; s < basis.nshell(); ++s) {
+      const auto shell = basis.shell(s);
+      std::fill_n(atom.begin() + shell.offset, shell.nfunc, static_cast<std::size_t>(shell.atom));
+    }
+    Vec points(np * 3), left(np * n), right(np * n);
+    for (std::size_t g = 0; g < np; ++g) {
+      for (std::size_t x = 0; x < 3; ++x)
+        points[3 * g + x] = std::sin(0.13 * static_cast<double>(3 * g + x)) + atoms[g % atoms.size()].position[x];
+      for (std::size_t i = 0; i < n; ++i) {
+        left[g * n + i] = 0.1 * std::cos(static_cast<double>(g + 3 * i));
+        right[g * n + i] = 0.2 * std::sin(static_cast<double>(2 * g + i));
+      }
+    }
+    for (double omega : {0.0, 0.4, -0.4}) {
+      Vec atom_ref(3 * atoms.size(), 0.0), point_ref(points.size(), 0.0);
+      auto ip = ang == Angular::Spherical ? int1e_iprinv_sph : int1e_iprinv_cart;
+      for (std::size_t g = 0; g < np; ++g) {
+        const P3 point{points[3 * g], points[3 * g + 1], points[3 * g + 2]};
+        Vec first = ref.blocks(point, omega > 0 ? omega * omega : 0.0, 3, ip);
+        if (omega < 0) {
+          const Vec erf = ref.blocks(point, omega * omega, 3, ip);
+          for (std::size_t k = 0; k < first.size(); ++k) first[k] -= erf[k];
+        }
+        for (std::size_t x = 0; x < 3; ++x)
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+              const double w = (left[g * n + i] * right[g * n + j] + right[g * n + i] * left[g * n + j]);
+              // libcint differentiates the electron coordinate, opposite to the AO centre.
+              const double centre = -w * first[(x * n + i) * n + j];
+              atom_ref[3 * atom[i] + x] += centre;
+              point_ref[3 * g + x] -= centre;
+            }
+      }
+      Vec ga(atom_ref.size(), 1.0), gp(point_ref.size(), 1.0), ga_mt(ga.size()), gp_mt(gp.size());
+      ExecOptions opt{.nthreads = 1, .omega = omega};
+      contract_point_potential_gradient(basis, points, left, right, ga, gp, opt);
+      opt.nthreads = 4;
+      contract_point_potential_gradient(basis, points, left, right, ga_mt, gp_mt, opt);
+      CAPTURE(omega);
+      CHECK(compare(ga, atom_ref, 1e-11, 1e-10).ok);
+      CHECK(compare(gp, point_ref, 1e-11, 1e-10).ok);
+      CHECK(ga == ga_mt);
+      CHECK(gp == gp_mt);
+    }
+  }
+}
 
 TEST_CASE("libcint rinv with zeta = omega^2 is erf(omega r)/r (closed form, s primitives)") {
   const Basis b({s_prim(0.9, {0.1, -0.3, 0.2}), s_prim(0.35, {1.0, 0.4, -0.5})}, Angular::Spherical, Normalization::Raw);

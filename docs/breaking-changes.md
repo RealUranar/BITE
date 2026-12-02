@@ -22,7 +22,17 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
-- No existing function changed its interface or its results beyond rounding (wave of 2026-11-29: B tensor,
+- The C++ shell-block methods `Engine::overlap(a, b, c)` and `DerivEngine::overlap(a, b, c)` are now
+  named `overlap_3c(a, b, c)`, matching the tensor driver and C API. Rename three-argument engine calls.
+  The two-argument methods keep their names. Both engines mark their returned integral spans
+  `[[nodiscard]]`. Use the span or cast the call to `void` if warming a cache intentionally.
+- The C API rejects a NaN or infinite threshold in rigorous or estimated screening mode. Use
+  `BITE_SCREEN_OFF` to disable screening, or pass a finite cutoff. A zero-initialised options struct
+  selects `BITE_SCREEN_OFF`.
+- On large MKL Cholesky problems the Q-range `b_tensor_pairs` overload uses tiled multiplication.
+  The result may differ from earlier builds in the last bits. Slices still match an explicit
+  `[0, naux)` call bit for bit. Callers need no source changes.
+- The tuning work of 2026-11-29 did not change results beyond rounding (B tensor,
   `pnucp`, `point_potential`, `coulomb_4c_gradient`, `StoredJK::contract`, `ao_values`; largest difference
   from the previous code 1.1e-13 at max|B| 1.87 in the B tensor, 1e-14 or less elsewhere).
   What to change on your side: nothing.
@@ -33,6 +43,20 @@ How to find the commit you built against: the commit hash of the BITE checkout y
   half transform yourself with one `dgemm` per batch (what DUSK does).
 
 Additions:
+- `AOShellPairBounds` supplies grid-block bounds for Cartesian or spherical shell pairs.
+  `ao_shells_in_block` selects shells from precomputed radii for the subset form of `ao_values`.
+- `mo_eri` computes four-centre integrals in an MO basis directly from four sets of AO coefficients.
+- `fourier_overlap`, `contract_fourier_overlap` and `contract_fourier_overlap_adjoint` expose the
+  Fourier overlap and its density contractions through `bite/fourier.hpp`.
+- `point_potential_hessian` and `contract_point_potential_hessian` return six field-gradient components
+  in the C++ and C APIs.
+- `contract_point_potential_gradient` provides the AO-centre and grid-point contributions to a
+  grid-weighted point-potential contraction for COSX.
+- The C ABI also exposes AO grid values and radii, `pnucp`, point potentials, ECPs and their gradients,
+  four-centre gradients, fitting B tensors and StoredJK.
+- `DensityFitter(aux, opts, metric_threads)` and `bite_fitter_create_with_metric_threads` control metric
+  threads separately from integral threads. The existing constructor and C creation function remain available.
+- CMake accepts `BITE_BLAS=OPENBLAS` and `BITE_BLAS=ACCELERATE` for density fitting.
 - `ao_shell_radii(basis, threshold, deriv = 0)`: with `deriv` 1 or 2 the radius bounds the value and every
   derivative up to that order below the threshold (rigorous, conservative). The default is the old result,
   bit for bit. On your side (DUSK XC): pass the derivative order you evaluate (1 for GGA, 2 for meta-GGA or a
@@ -56,10 +80,9 @@ Additions:
 - `DensityFitter::half_transform_pairs(orb, pairs, nvec, C, Z)`: `Z[mu][i][Q] += sum_nu C[nu][i] B[mu nu][Q]`
   for both triangles of the listed pairs, without storing B. `Z` is accumulated into: zero it first.
 
-Planned or likely, not done: nothing decided. Candidates that would break source compatibility when they
-come (see `HANDOVER.md` section 8, item 6): `int natom` and atom indices to `std::size_t`; one name for the
-three-centre overlap (`Engine::overlap(a,b,c)` versus driver `overlap_3c`); argument order of `fit_density`;
-`ShellPair` members as `std::size_t`; a size or version field in the C options struct.
+Atom labels use a signed type for the absent-atom sentinel. `ShellPair` uses compact, bounded indexes
+for pair lists. `fit_density(orb, aux, D, opt)` follows the basis order used by the other fitting drivers
+and by the C API.
 
 ---
 

@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <limits>
 #include <random>
 #include "common/portable_random.hpp"
 #include <vector>
@@ -17,6 +19,7 @@
 #include "common/contracted.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
+#include "bite/grid.hpp"
 #include "bite/point_potential.hpp"
 
 using namespace bite;
@@ -107,6 +110,23 @@ TEST_CASE("point_potential at high angular momentum (l = 7, 10)") {
   }
 }
 
+TEST_CASE("point_potential: attenuated s pair at its centre for extreme omega") {
+  const Basis basis({{0, {}, {1.0}, {1.0}}}, Angular::Cartesian, Normalization::Raw);
+  const Vec points{0.0, 0.0, 0.0};
+  const double coulomb = point_potential(basis, points, with(0.0))[0];
+  for (double omega : {1e-10, 0.4, 1e10, 1e155}) {
+    const double denom = std::hypot(omega, std::sqrt(2.0));
+    const double theta = omega / denom;
+    const double w = (std::sqrt(2.0) / denom) * (std::sqrt(2.0) / denom);
+    const double erf = point_potential(basis, points, with(omega))[0];
+    const double erfc = point_potential(basis, points, with(-omega))[0];
+    const double erf_ref = coulomb * theta, erfc_ref = coulomb * w / (1.0 + theta);
+    CAPTURE(omega);
+    CHECK(std::abs(erf - erf_ref) <= 1e-14 * erf_ref);
+    CHECK(std::abs(erfc - erfc_ref) <= 1e-14 * erfc_ref + 8.0 * std::numeric_limits<double>::denorm_min());
+  }
+}
+
 TEST_CASE("contract_point_potential equals the dense contraction") {
   for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
     std::mt19937_64 rng(31);
@@ -185,4 +205,88 @@ TEST_CASE("point potentials are bit-identical for 1, 2, 3 and 8 threads") {
       CHECK(bit_equal(A1, point_potential(b, few, with(omega, true, nt))));
     }
   }
+}
+
+TEST_CASE("COSX assembly with moving grid points and changing weights matches finite differences") {
+  const auto atoms = h2();
+  const auto set = load_gaussian94(std::filesystem::path(BITE_SOURCE_DIR) / "data/basis/sto-3g.gbs");
+  const std::size_t owner[] = {0, 1, 0};
+  const Vec offsets{0.35, 0.17, 0.10, -0.15, 0.75, 0.1, 0.30, -0.33, -0.40};
+  const Vec density{0.6, -0.15, -0.15, 0.9};
+  constexpr std::size_t np = 3, n = 2;
+  for (const double omega : {0.0, -0.35}) {
+    const ExecOptions opt{.nthreads = 1, .omega = omega, .screening = Screening::off()};
+    auto evaluate = [&](const std::vector<Atom>& geometry, Vec* grad) {
+      const Basis basis = make_basis(geometry, set, Angular::Spherical);
+      REQUIRE(basis.nbf() == n);
+      REQUIRE(basis.nshell() == n);
+      Vec pts(offsets), weight(np), chi(4 * np * n), F(np * n, 0.0), weighted(np * n);
+      for (std::size_t g = 0; g < np; ++g) {
+        for (std::size_t x = 0; x < 3; ++x) pts[3 * g + x] += geometry[owner[g]].position[x];
+        weight[g] = (g == 0 ? -0.15 : 0.35) + 0.05 * geometry[owner[g]].position[0];
+      }
+      ao_values(basis, np, pts.data(), grad ? 1 : 0, chi.data());
+      for (std::size_t g = 0; g < np; ++g)
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          for (std::size_t nu = 0; nu < n; ++nu) F[g * n + mu] += density[mu * n + nu] * chi[g * n + nu];
+          weighted[g * n + mu] = weight[g] * F[g * n + mu];
+        }
+      const Vec G = contract_point_potential(basis, pts, F, opt);
+      double energy = 0.0;
+      for (std::size_t g = 0; g < np; ++g)
+        for (std::size_t mu = 0; mu < n; ++mu) energy += weighted[g * n + mu] * G[g * n + mu];
+      if (!grad) return energy;
+      Vec point_gradient(3 * np);
+      contract_point_potential_gradient(basis, pts, weighted, F, *grad, point_gradient, opt);
+      for (std::size_t g = 0; g < np; ++g) {
+        const auto host = owner[g];
+        for (std::size_t x = 0; x < 3; ++x) (*grad)[3 * host + x] += point_gradient[3 * g + x];
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          (*grad)[3 * host] += 0.05 * F[g * n + mu] * G[g * n + mu];
+          for (std::size_t nu = 0; nu < n; ++nu)
+            for (std::size_t x = 0; x < 3; ++x) {
+              const double response = 2.0 * weight[g] * density[mu * n + nu] * G[g * n + mu] *
+                                      chi[((x + 1) * np + g) * n + nu];
+              (*grad)[3 * host + x] += response;
+              (*grad)[3 * static_cast<std::size_t>(basis.shell(nu).atom) + x] -= response;
+            }
+        }
+      }
+      return energy;
+    };
+    Vec grad(6);
+    evaluate(atoms, &grad);
+    constexpr double h = 2e-5;
+    for (std::size_t a = 0; a < atoms.size(); ++a)
+      for (std::size_t x = 0; x < 3; ++x) {
+        auto plus = atoms, minus = atoms;
+        plus[a].position[x] += h;
+        minus[a].position[x] -= h;
+        const double fd = (evaluate(plus, nullptr) - evaluate(minus, nullptr)) / (2 * h);
+        CHECK(std::abs(grad[3 * a + x] - fd) < 3e-10);
+      }
+  }
+}
+
+TEST_CASE("COSX point-potential gradient validates the block and handles an empty basis") {
+  const Basis empty({}, Angular::Cartesian);
+  const Vec points{0.1, 0.2, 0.3};
+  Vec atoms(6, 1.0), grid(3, 1.0);
+  contract_point_potential_gradient(empty, points, {}, {}, atoms, grid);
+  CHECK(atoms == Vec(6, 0.0));
+  CHECK(grid == Vec(3, 0.0));
+  CHECK_THROWS_AS(contract_point_potential_gradient(empty, points, {}, {}, atoms, {}), std::invalid_argument);
+  const Basis untagged({{0, {}, {1.0}, {1.0}}}, Angular::Cartesian);
+  CHECK_THROWS_AS(contract_point_potential_gradient(untagged, points, Vec{1.0}, Vec{1.0}, atoms, grid),
+                  std::invalid_argument);
+}
+
+TEST_CASE("density-contracted point Hessian handles empty bases and antisymmetric densities") {
+  const Vec points{0.25, 0.5, 0.75};
+  const Vec zero(6, 0.0);
+  const Basis empty({}, Angular::Cartesian);
+  CHECK(contract_point_potential_hessian(empty, points, {}) == zero);
+  const Basis basis({{1, {}, {0.8}, {1.0}}}, Angular::Cartesian);
+  const Vec antisymmetric{0.0, 0.25, -0.5, -0.25, 0.0, 1.0, 0.5, -1.0, 0.0};
+  CHECK(contract_point_potential_hessian(basis, points, antisymmetric) == zero);
 }

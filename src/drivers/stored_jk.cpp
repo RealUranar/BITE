@@ -265,16 +265,9 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   const double tau = screen_threshold(opt);
   const bool scr = tau > 0.0;
 
-  // symmetrised densities (+ antisymmetric parts for nonsymmetric_k) and shell-block maxima, as build_jk
-  const bool nsk = wantK && opt.nonsymmetric_k && any_nonsymmetric(D, ndens, n);
-  const size_t ndk = nsk ? 2 * ndens : ndens;
-  std::vector<double> Ds(ndk * n2);
-  for (size_t d = 0; d < ndens; ++d)
-    for (size_t a = 0; a < n; ++a)
-      for (size_t b = 0; b < n; ++b) {
-        Ds[d * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] + D[d * n2 + b * n + a]);
-        if (nsk) Ds[(ndens + d) * n2 + a * n + b] = 0.5 * (D[d * n2 + a * n + b] - D[d * n2 + b * n + a]);
-      }
+  const JKDensityParts densities(D, ndens, n, wantK && opt.nonsymmetric_k);
+  const size_t ndk = densities.count;
+  const auto& Ds = densities.values;
   const size_t ns = O.size();
   std::vector<double> Dmax(scr ? ns * ns : 0, 0.0);
   if (scr)
@@ -291,10 +284,28 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     });
   // screening lookups: per bra row Mp[k] = max(Dmax[i][k], Dmax[j][k]) and per pair Dpair[q] = Dmax[k.i][k.j]
   std::vector<double> Dpair;
-  if (scr) {
+  if (scr && wantJ) {
     Dpair.resize(m.pairs.size());
     for (size_t q = 0; q < m.pairs.size(); ++q) Dpair[q] = Dmax[m.pairs[q].i * ns + m.pairs[q].j];
   }
+  const double density_bound = scr ? std::min(1.0, *std::max_element(Dmax.begin(), Dmax.end())) : 1.0;
+  const bool shorten_prefix = scr && (density_bound < 1.0 || tau > m.tau_b);
+
+  // Keep the Schwarz order and group adjacent ket blocks of the same shape. Every bra row is
+  // a prefix of this list, so the boundaries need to be found only once per contraction.
+  struct KetRun {
+    size_t end, rows, cols;
+  };
+  std::vector<KetRun> ket_runs;
+  if (wantK)
+    for (size_t q = 0; q < m.pairs.size(); ++q) {
+      const auto pair = m.pairs[q];
+      const size_t rows = O.dim[pair.i], cols = O.dim[pair.j];
+      if (!ket_runs.empty() && ket_runs.back().rows == rows && ket_runs.back().cols == cols)
+        ket_runs.back().end = q + 1;
+      else
+        ket_runs.push_back({q + 1, rows, cols});
+    }
 
   // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
   // shortcut: a chunk is at least one bra row (coarse balance if a few rows dominate), split rows if needed
@@ -330,25 +341,35 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   bool aborted = false;
   auto chunk_body = [&](size_t c) {
     double* buf = fold.acquire();
-    std::vector<double> Mp(scr ? ns : 0);
+    std::vector<double> Mp(scr && wantK ? ns : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
       double wb = 0.0;
+      size_t end = static_cast<size_t>(m.nq[p]);
       if (scr) {
-        wb = Dmax[I * ns + Jn];
-        for (size_t k = 0; k < ns; ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
+        if (wantJ) wb = Dmax[I * ns + Jn];
+        for (size_t k = 0; k < Mp.size(); ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
       }
-      for (size_t q = 0; q < m.nq[p]; ++q) {
+      if (shorten_prefix && end != 0) {
+        // The ket factors are decreasing. Even with the largest possible density weight for
+        // any quartet, the tail beyond this prefix fails the exact screening test below.
+        auto possible = [&](double qk) { return !(m.q[p] * qk * density_bound < tau); };
+        if (!possible(m.q[end - 1])) {
+          const auto it = std::partition_point(m.q.begin(), m.q.begin() + static_cast<std::ptrdiff_t>(end), possible);
+          end = static_cast<size_t>(it - m.q.begin());
+        }
+      }
+      auto quartet = [&]<size_t fixed_cols>(size_t q) {
         const PairIJ ket = m.pairs[q];
         if (scr) {
           double w = 0.0;
           if (wantJ) w = std::max(wb, Dpair[q]);
           if (wantK) w = std::max(std::max(w, Mp[ket.i]), Mp[ket.j]);
-          if (m.q[p] * m.q[q] * std::min(1.0, w) < tau) continue;
+          if (m.q[p] * m.q[q] * std::min(1.0, w) < tau) return;
         }
-        const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = O.dim[Ln];
+        const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = fixed_cols ? fixed_cols : O.dim[Ln];
         const size_t ok = O.v[Kn].offset, ol = O.v[Ln].offset, skl = dk * dl;
         const double* v = m.val.get() + m.rowoff[p] + fp * m.cum[q];
         // build_jk's update (jk_direct.cpp), on deg * (ab|cd) as stored
@@ -366,9 +387,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
               Jb[ab] += s;
             }
           }
-        if (!wantK) continue;
-        // shortcut: scalar loop per density as in build_jk (short inner loops over dl); a blocked kernel with
-        // expanded density vectors was measured slower, see AGENT_REPORT, upgrade only with a different formulation
+        if (!wantK) return;
         for (size_t d = 0; d < ndk; ++d) {
           const double* Dd = Ds.data() + d * n2;
           double* Ka = buf + lenJ + d * n2;
@@ -397,6 +416,31 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
                 Krb[kc] += sbc;
               }
             }
+          }
+        }
+      };
+      size_t q = 0;
+      if (!wantK) {
+        for (; q < end; ++q) quartet.template operator()<0>(q);
+      } else {
+        for (const KetRun& run : ket_runs) {
+          if (q == end) break;
+          const size_t last = std::min(run.end, end);
+          // A fixed last dimension lets the compiler unroll the short exchange sum without
+          // changing its accumulation order. Larger and general-contracted shells use the general loop.
+          switch (run.cols) {
+            case 1:
+              for (; q < last; ++q) quartet.template operator()<1>(q);
+              break;
+            case 3:
+              for (; q < last; ++q) quartet.template operator()<3>(q);
+              break;
+            case 5:
+              for (; q < last; ++q) quartet.template operator()<5>(q);
+              break;
+            default:
+              for (; q < last; ++q) quartet.template operator()<0>(q);
+              break;
           }
         }
       }
@@ -438,7 +482,9 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
             Afull[d * n2 + (O.v[m.pairs[p].i].offset + a) * n + O.v[m.pairs[p].j].offset + b] = acc[d * S + m.cum[p] + a * dj + b];
       }
   }
-  for (size_t d = 0; d < ndens; ++d)
+  for (size_t d = 0; d < ndens; ++d) {
+    const size_t plane = densities.antisymmetric_plane(d);
+    const double* anti = plane == JKDensityParts::symmetric_only ? nullptr : acc.data() + lenJ + plane * n2;
     for (size_t a = 0; a < n; ++a)
       for (size_t b = 0; b < n; ++b) {
         if (wantJ) {
@@ -448,12 +494,10 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
         if (wantK) {
           const double* A = acc.data() + lenJ + d * n2;
           K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
-          if (nsk) {
-            const double* B = A + ndens * n2;
-            K[d * n2 + a * n + b] += 0.125 * (B[a * n + b] - B[b * n + a]);
-          }
+          if (anti) K[d * n2 + a * n + b] += 0.125 * (anti[a * n + b] - anti[b * n + a]);
         }
       }
+  }
 }
 
 void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
@@ -536,7 +580,8 @@ std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const 
     return fail(reason, "file truncated (payload)");
   if (stored != h) return fail(reason, "checksum mismatch (corrupted file)");
   for (uint64_t p = 0; p < np; ++p)
-    if (m->pairs[p].i >= ns || m->pairs[p].j > m->pairs[p].i || m->nq[p] > p + 1 || !std::isfinite(m->q[p]))
+    if (m->pairs[p].i >= ns || m->pairs[p].j > m->pairs[p].i || m->nq[p] > p + 1 || !std::isfinite(m->q[p]) ||
+        m->q[p] < 0.0 || (p > 0 && m->q[p] > m->q[p - 1]))
       return fail(reason, "inconsistent payload");
   const Shells O(m->basis);
   m->finish(O);

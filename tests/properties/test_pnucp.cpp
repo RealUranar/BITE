@@ -58,6 +58,11 @@ TEST_CASE("pnucp: exact symmetry, bit-identical for every thread count, l = 0 ..
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t j = 0; j < n; ++j) CHECK(w1[i * n + j] == w1[j * n + i]);
     for (int nt : {2, 3, 8}) CHECK(pnucp(b, q, ExecOptions{.nthreads = nt}) == w1);
+    std::vector<double> out(n * n, 123.0);
+    pnucp(b, q, out.data(), ExecOptions{.nthreads = 4});
+    CHECK(out == w1);
+    pnucp(b, {}, out.data(), ExecOptions{.nthreads = 4});
+    CHECK(out == std::vector<double>(n * n, 0.0));
   }
 }
 

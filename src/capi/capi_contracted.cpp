@@ -117,11 +117,16 @@ int bite_function_integrals(const bite_basis* basis, double* out, int64_t nout) 
 }
 
 int bite_fitter_create(bite_fitter** out, const bite_basis* aux, const bite_fit_options* opts) {
+  return bite_fitter_create_with_metric_threads(out, aux, opts, 0);
+}
+
+int bite_fitter_create_with_metric_threads(bite_fitter** out, const bite_basis* aux, const bite_fit_options* opts,
+                                           int metric_threads) {
   if (out) *out = nullptr;
   return guard([&] {
     require(out != nullptr, "output handle pointer is NULL");
     const bite::Basis& x = B(aux, "aux");
-    *out = new bite_fitter{bite::DensityFitter(x, fit_of(opts))};
+    *out = new bite_fitter{bite::DensityFitter(x, fit_of(opts), metric_threads)};
   });
 }
 
@@ -181,6 +186,42 @@ int bite_fitter_coulomb_matrix(const bite_fitter* f, const bite_basis* orb, int6
     check_in(D, nD, mul(nd, n2), "D");
     check_out(J, nJ, mul(nd, n2), "J buffer");
     ft.coulomb_matrix(o, nd, D, J);
+  });
+}
+
+int bite_fitter_b_tensor_packed(const bite_fitter* fitter, const bite_basis* orb, double* out, int64_t nout) {
+  return guard([&] {
+    const bite::DensityFitter& f = F(fitter);
+    const bite::Basis& o = B(orb, "orb");
+    const std::size_t n = o.nbf();
+    check_out(out, nout, mul(mul(n, n + 1) / 2, f.naux()));
+    f.b_tensor_packed(o, out);
+  });
+}
+
+int bite_fitter_b_tensor_pairs(const bite_fitter* fitter, const bite_basis* orb, const int64_t* pairs,
+                              int64_t npair, double* out, int64_t nout) {
+  return guard([&] {
+    const bite::DensityFitter& f = F(fitter);
+    const bite::Basis& o = B(orb, "orb");
+    const auto list = pairs_of(o, pairs, npair);
+    check_out(out, nout, bite::pair_blocks_size(o, f.aux(), list));
+    f.b_tensor_pairs(o, list, out);
+  });
+}
+
+int bite_fitter_b_tensor_pairs_range(const bite_fitter* fitter, const bite_basis* orb, const int64_t* pairs,
+                                    int64_t npair, int64_t q0, int64_t q1, double* out, int64_t nout) {
+  return guard([&] {
+    const bite::DensityFitter& f = F(fitter);
+    const bite::Basis& o = B(orb, "orb");
+    const std::size_t first = count(q0, "q0"), last = count(q1, "q1");
+    const std::size_t naux = f.naux();
+    require(first <= last && last <= naux, "expected q0 <= q1 <= naux");
+    const auto list = pairs_of(o, pairs, npair);
+    const std::size_t len = bite::pair_blocks_size(o, f.aux(), list);
+    check_out(out, nout, naux == 0 ? 0 : mul(len / naux, last - first));
+    f.b_tensor_pairs(o, list, first, last, out);
   });
 }
 

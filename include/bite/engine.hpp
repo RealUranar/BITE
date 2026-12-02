@@ -20,7 +20,7 @@
 //   multipole(a,b,O,order)                                     -> [ncomp][dim a][dim b],
 //                                       ncomp = (order+1)(order+2)/2, components x^i y^j z^k with
 //                                       i+j+k = order in lexicographic order (xx xy xz yy yz zz)
-//   coulomb(a,b,c)  = (ab|c),   overlap(a,b,c)  = <a b c>      -> [dim a][dim b][dim c]
+//   coulomb(a,b,c) = (ab|c), overlap_3c(a,b,c) = <a b c>        -> [dim a][dim b][dim c]
 //   coulomb(a,b,c,d) = (ab|cd)                                 -> [dim a][dim b][dim c][dim d]
 //
 // Conventions of the integrals: kinetic = <a|-1/2 nabla^2|b>; nuclear = <a| -sum_C q_C/|r-R_C| |b>
@@ -57,23 +57,23 @@ class Engine {
   /// Extent of one shell index of a block: ncontr * (2l+1) or ncontr * (l+1)(l+2)/2.
   int dim(const ShellView& s) const noexcept;
 
-  std::span<const double> overlap(const ShellView& a, const ShellView& b);
-  std::span<const double> kinetic(const ShellView& a, const ShellView& b);
-  std::span<const double> nuclear(const ShellView& a, const ShellView& b,
-                                  std::span<const PointCharge> charges);
-  std::span<const double> multipole(const ShellView& a, const ShellView& b,
-                                    const std::array<double, 3>& origin, int order);
+  [[nodiscard]] std::span<const double> overlap(const ShellView& a, const ShellView& b);
+  [[nodiscard]] std::span<const double> kinetic(const ShellView& a, const ShellView& b);
+  [[nodiscard]] std::span<const double> nuclear(const ShellView& a, const ShellView& b,
+                                                 std::span<const PointCharge> charges);
+  [[nodiscard]] std::span<const double> multipole(const ShellView& a, const ShellView& b,
+                                                   const std::array<double, 3>& origin, int order);
 
   /// (a|b)
-  std::span<const double> coulomb(const ShellView& a, const ShellView& b, double omega = 0.0);
+  [[nodiscard]] std::span<const double> coulomb(const ShellView& a, const ShellView& b, double omega = 0.0);
   /// (ab|c)
-  std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
-                                  double omega = 0.0);
+  [[nodiscard]] std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
+                                                 double omega = 0.0);
   /// (ab|cd)
-  std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
-                                  const ShellView& d, double omega = 0.0);
+  [[nodiscard]] std::span<const double> coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
+                                                 const ShellView& d, double omega = 0.0);
   /// three-centre overlap <a b c>
-  std::span<const double> overlap(const ShellView& a, const ShellView& b, const ShellView& c);
+  [[nodiscard]] std::span<const double> overlap_3c(const ShellView& a, const ShellView& b, const ShellView& c);
 
  private:
   struct Impl;

@@ -280,7 +280,9 @@ TEST_CASE("ecp: purely local power-2 potential equals c times the three-centre o
     const Basis b(sh, ang);
     // one-, two- and three-centre: ECP at A, at C (one function centre each) and elsewhere; tight and diffuse zeta
     const std::vector<std::pair<Vec3, double>> cases = {{kA, 0.7}, {kC, 4000.0}, {{0.5, 0.1, 2.0}, 0.05}, {kB, 33.0}};
-    for (const auto& [pos, zeta] : cases) {
+    for (const auto& entry : cases) {
+      const auto& pos = entry.first;
+      const double zeta = entry.second;
       const double coef = -1.7;
       const EcpCenter c = center(pos, -1, 2, {{2, zeta, coef}}, {{}, {}});
       const DVec u = ecp(b, std::span<const EcpCenter>(&c, 1));
@@ -416,6 +418,37 @@ TEST_CASE("ecp: hermiticity, rotation and translation invariance, threads") {
     MESSAGE("rotation: Tr(S^-1 U) " << t1 << " vs " << t1r << ", Tr((S^-1 U)^2) " << t2 << " vs " << t2r);
     CHECK(std::abs(t1 - t1r) < 1e-12 * maxabs(u) * n);
     CHECK(std::abs(t2 - t2r) < 1e-11 * std::abs(t2));
+  }
+}
+
+TEST_CASE("ecp: fused derivative shell blocks agree with separate quadratures") {
+  const Basis basis({shell(3, {0.0, 0.0, 0.0}, {0.2, 12.0}, {0.75, -0.5, 0.1, 0.25}, 2),
+                     shell(2, {0.7, -0.15, 0.25}, {0.35, 18.0}, {0.8, 0.2})}, Angular::Cartesian);
+  const auto entries = [](const ShellView& a, const ShellView& b) {
+    return static_cast<std::size_t>(ncart(a.l) * a.ncontr) * static_cast<std::size_t>(ncart(b.l) * b.ncontr);
+  };
+  ecpk::Scratch fused, separate;
+  for (Vec3 position : {Vec3{0.0, 0.0, 0.0}, Vec3{0.7, -0.15, 0.25}, Vec3{1.25, 0.45, -0.35}}) {
+    const EcpCenter c = mixed_center(position, -1, 4);
+    for (int side : {0, 1}) {
+      auto a = basis.shell(0), b = basis.shell(1);
+      auto& raised = side == 0 ? a : b;
+      auto lowered = raised;
+      ++raised.l;
+      --lowered.l;
+      DVec coeff(raised.coefs, raised.coefs + raised.nprim * raised.ncontr);
+      for (std::size_t p = 0; p < coeff.size(); ++p) coeff[p] *= 2.0 * raised.exps[p % raised.nprim];
+      raised.coefs = coeff.data();
+      const auto& al = side == 0 ? lowered : a;
+      const auto& bl = side == 1 ? lowered : b;
+      DVec high(entries(a, b)), low(entries(al, bl)), ref_high(high.size()), ref_low(low.size());
+      ecpk::cart_block(a, b, c.potential, c.position.data(), ref_high.data(), separate);
+      ecpk::cart_block(al, bl, c.potential, c.position.data(), ref_low.data(), separate);
+      ecpk::cart_block_shifted(a, b, lowered, side, c.potential, c.position.data(), high.data(), low.data(), fused);
+      CAPTURE(side);
+      CHECK(maxdiff(high, ref_high) <= 1e-14 + 2e-12 * maxabs(ref_high));
+      CHECK(maxdiff(low, ref_low) <= 1e-14 + 2e-12 * maxabs(ref_low));
+    }
   }
 }
 
@@ -640,7 +673,8 @@ TEST_CASE("ecp: real def2 ECPs at formerly failing and extreme distances") {
 TEST_CASE("ecp: real def2 ECPs, long scan" * doctest::skip()) {
   const Def2& d = def2();
   double worst_cont = 0.0;
-  for (const auto& [z1, z2] : kPairs) {
+  for (const auto& entry : kPairs) {
+    const int z1 = entry.first, z2 = entry.second;
     const std::size_t n = make_basis(diatomic(z1, z2, 1.0), d.basis, Angular::Spherical).nbf();
     const BondScan s{z1, z2, d.basis, d.ecps, random_density(n, 11)};
     double sumD = 0.0;

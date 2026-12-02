@@ -524,8 +524,8 @@ machine facts and disk use: notes vault, `Setup/AKL-Mac-Access-and-BITE-Build.md
   - M2: the tests draw from `tests/common/portable_random.hpp` (`bite::testing::uniform_int_distribution`,
     `uniform_real_distribution`, `normal_distribution`), which reproduce libstdc++'s algorithms for
     `std::mt19937_64`: Linux keeps its cases bit for bit, macOS gets the same cases, Windows reals can move in
-    the last digit. `unit.test_random_order` pins the draws on every platform. Not covered: `std::shuffle`
-    (two uses that only need some permutation) and one use with the 32-bit `std::mt19937`.
+    the last digit. `unit.test_random_order` pins the draws on every platform. The two Boys batch tests
+    use the portable Fisher-Yates shuffle and the 64-bit engine for their permutations and real draws.
   - M3: three of the four tests pass with the shared cases (`properties.test_pnucp`, `ref.test_deriv_blocks`,
     `ref.test_one_electron_fast`), so those failures came from the other draws.
   - M7 (the fourth, `ref.test_deriv_fast_misc`, multipole order 2, la = 1, lb = 4, 2.03e-10 of S against 1e-10):
@@ -569,7 +569,8 @@ the libcint reference were on, and an MKL found by BITE was not visible where th
   `docs/pitfalls.md` (usage mistakes; numeric claims confirmed by runs against a shared build).
 - Found while writing them, not fixed (design decisions): a zero-initialised `bite_exec_options` is accepted and
   means screening off (`BITE_SCREEN_OFF = 0`), any positive threshold is accepted unchecked;
-  `BITE_BLAS=OPENBLAS|ACCELERATE` link the library but `src/drivers/linalg.cpp` uses only MKL or the built-in code.
+  `BITE_BLAS=OPENBLAS|ACCELERATE` linked the library but `src/drivers/linalg.cpp` used only MKL or the built-in
+  code (fixed in PR 32: `linalg.cpp` now has OpenBLAS and Accelerate paths).
 - Stale comments fixed (derivative screening in `bite.h`/`guide.md`, J-engine in `density_fitting.hpp`, others).
 
 ## Technical follow-ups (for the fix round)

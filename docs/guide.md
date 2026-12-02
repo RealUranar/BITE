@@ -32,10 +32,10 @@ builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [v
 | option (cache variable) | values, default | what it implies for you |
 |---|---|---|
 | `BITE_OPENMP` | `OFF` / `SYSTEM` / `LLVM` / `IOMP`; default `IOMP` on Windows, `SYSTEM` on Linux, `OFF` on macOS | `SYSTEM`: the compiler's own runtime (`find_package(OpenMP)`; libgomp with GCC, Homebrew `libomp` on macOS with `-DOpenMP_ROOT`). `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `bite_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
-| `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` on Windows, `ACCELERATE` on macOS, else `NONE` | Used by the density fitter (Cholesky, eigen-decomposition, matrix products). `MKL` is linked **statically** (no MKL DLLs at run time; the MKL package directory of the build is recorded in the CMake package, the consumer's configure step needs it). `NONE`: built-in routines (same API; slower for large auxiliary bases). `ACCELERATE` / `OPENBLAS`: the library is linked, but the fitter uses the built-in routines for now. |
+| `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` on Windows, `ACCELERATE` on macOS, else `NONE` | Selects the backend for Cholesky, eigen-decomposition and matrix products. `MKL` links statically, and its CMake package must be available to consumers. `OPENBLAS` needs LP64 CBLAS and LAPACKE. `NONE` uses BITE's built-in routines. |
 | `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
-| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples against it. |
+| `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples (and the Fortran one, when the C++ compiler is GCC or Intel and CMake finds a Fortran compiler; it links with the C++ compiler, so the two must share a toolchain) against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
 | `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, `OFF` elsewhere and as a subproject; `LIBCINT_SOURCE_DIR`: a libcint checkout | builds libcint **for the tests and benchmarks only** (`cint_ref`, the `ref.*` tests); the library never links or calls libcint. Without a checkout the configure step downloads the libcint version the tests were written against (github.com/RealUranar/libcint at a fixed commit: libcint 6.1.3 with a header that compiles with clang-cl; needs git and network). Set `OFF` to skip the reference tests. |
 | `BITE_ENV_PREFIX` | `<source>/.mambaenv/env`; empty as a subproject | prefix of MKL / Intel OpenMP. Empty: both are taken from the parent project (section 2). |
@@ -89,7 +89,7 @@ inherits is C++20, the include directories and the OpenMP compile flag.
 * **C++:** `#include <bite/bite.hpp>` (namespace `bite`).
 * **C:** `#include <bite/bite.h>`; see section 2.1.
 * **Fortran:** `iso_c_binding` interfaces to the C ABI, see `examples/fortran_overlap/main.f90`
-  (not compiled here: no Fortran compiler was available). Arrays are row-major: a Fortran array
+  (built and run by `install.consumer` with GCC or Intel C++ when CMake finds a Fortran compiler). Arrays are row-major: a Fortran array
   `T(nk,nj,ni)` receives the C tensor `[i][j][k]`.
 * **Python:** `ctypes` against a shared build (section 1.1), `examples/python_ctypes/bite_water.py`
   (run by ctest in the shared configuration).
@@ -386,11 +386,12 @@ Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
   kernel call that does not depend on scheduling, so **results are bit-identical for every thread count**. For
   the density-contracted drivers (`contract_3c_*`, `build_jk`, derivative gradients) the chunk boundaries and
   the order in which partial sums are folded do not depend on the thread count, so these are bit-identical
-  too. The one exception is the factorisation of the fitting metric in `DensityFitter`: `gamma` is bit-identical,
-  but with MKL the Cholesky / solve results may differ in the last bits between thread counts
-  (`c` agrees to about `1e-16 x condition`); the solve is done vector by vector, so it does not depend on how
-  many densities are fitted together. Identical results between *different builds* (compiler, `BITE_ARCH`,
-  OpenMP on/off) are not claimed.
+  too. MKL metric factorisation and triangular inversion may vary in the last bits when the MKL thread
+  count changes. Use `DensityFitter(aux, opts, 1)` or
+  `bite_fitter_create_with_metric_threads(&fitter, aux, &opts, 1)` to run the metric operations on one
+  MKL thread while the integrals and B-tensor transforms use `opts.exec.nthreads`. This trades some
+  factorisation and inverse-root setup time for repeatability across integral thread counts. Solves
+  run one vector at a time, so batching densities gives the same coefficients.
 * **Your OpenMP.** The drivers open their own `omp parallel num_threads(nt)` region. Called from inside
   one of your parallel regions they follow the ordinary OpenMP nesting rules (by default a nested region is
   executed by a single thread), so call them from serial code or pass `nthreads = 1` when you parallelise
@@ -401,6 +402,12 @@ Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
   call (and restores it); with `nthreads <= 0` MKL keeps its own default (`MKL_NUM_THREADS`/`OMP_NUM_THREADS`).
   With `BITE_OPENMP` = `LLVM` or `OFF`, MKL is the sequential variant. MKL threading is `intel_thread`,
   i.e. Intel OpenMP: the same runtime as the drivers.
+* **OpenBLAS threads** follow the caller's configuration, including `OPENBLAS_NUM_THREADS` for the
+  pthread build. Use one BLAS thread when BITE's OpenMP team runs many small matrix products in parallel.
+  Accelerate uses its thread-local single-threaded setting on macOS 15 and later for calls that request one thread.
+* **Large results.** The engines and vector-returning tensor drivers reject a single allocation above
+  installed RAM or the accessible Linux cgroup memory limit at first use. Multiple allocations share the
+  same budget, including the driver's work buffers and other processes in the cgroup.
 
 ## 8. Derivatives
 
@@ -481,7 +488,7 @@ have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for
 
 **C ABI.** No exception crosses it. Every function returns an `int`: `BITE_OK` (0),
 `BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `BITE_ERR_BUFFER_TOO_SMALL` (2),
-`BITE_ERR_IO` (3: basis file unreadable/malformed, element missing), `BITE_ERR_OUT_OF_MEMORY` (4),
+`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4),
 `BITE_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `bite_last_error()` returns the message
 of the **calling thread** (valid until the next bite call on that thread; never NULL). It is the only
 error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
@@ -509,7 +516,7 @@ Use `build_jk` instead of `coulomb_4c` beyond very small systems, and `contract_
 `coulomb_matrix_ri` instead of dense `coulomb_3c`. The driver's own workspace (per thread) is small
 compared to these outputs. Size limits: C ABI counts, sizes and indices are `int64_t` (`nbf`, `nout`, shell counts,
 `ndens`, `nvec`); `Basis` itself uses `std::size_t`; max `l` 10 (derivatives 9). `(10,10|10,10)` four-centre blocks
-(L = 40, a 150 MB block) are not tested.
+(L = 40, a 150 MB block) are tested only at eight sampled elements against 50-digit references (docs/verification.md).
 
 ### 11.1 Memory held between calls
 
@@ -571,29 +578,56 @@ unless you convert the coefficients (migration guide).
 * **Derivatives.** Hermite method for Coulomb classes and the nuclear gradient helpers, cartesian
   `l+1` / `l-1` shell combinations for the one-electron and three-centre-overlap derivatives.
 
-## 14. Further integral classes (C++ only)
+## 14. Grid evaluation and further integral drivers
 
-These have no C ABI yet. Each header starts with a comment that defines the result exactly (layout, signs,
-screening, threads, limits); read it before use.
+The C ABI in `bite.h` covers the grid values and radii, point potentials, ECPs, `pnucp`, B tensors,
+stored J/K and the four-centre gradient. The C++ headers describe layouts, signs, screening and limits.
 
 | header | functions | computes |
 |---|---|---|
-| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_ncomp`, `ao_nbf` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; a cutoff radius per shell. Serial and re-entrant: call it from your own threads, one grid block per call |
+| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_shells_in_block`, `ao_ncomp`, `ao_nbf`, `AOShellPairBounds` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; shell selection and shell-pair product bounds on each grid block. Serial and re-entrant. |
 | `point_potential.hpp` | `point_potential`, `contract_point_potential` | `(mu nu \| 1/\|r - r_g\|)` for grid points `r_g`, as tensor or contracted with `F[g][nu]` (semi-numerical exchange, COSX); `omega` as for every Coulomb class |
+| `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. For Coulomb the trace is the contact term, -4π times the density at the point, not zero; subtract a third of it from the diagonal for the traceless tensor. The derivative evaluates every shell pair and supports the same `omega` values. |
+| `point_potential.hpp` | `contract_point_potential_hessian` | Electronic electric-field gradient for a single AO density. Output is `[point][xx,xy,xz,yy,yz,zz]`. Projects the density once per shell pair and contracts directly in the Hermite basis. |
+| `point_potential.hpp` | `contract_point_potential_gradient` | Analytic integral contribution to the COSX gradient for two grid-by-AO factors. Returns the basis-centre response by atom and the operator response by point. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds |
 | `density_fitting.hpp` | `DensityFitter::b_tensor_packed`, `b_tensor_pairs` | `B = X (ab\|P)` with `X` the inverse square root of the metric, for RI-MP2 / RI-K style codes |
 | `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |
+| `drivers.hpp` | `mo_eri` (C++) | four-centre MO integrals in `out[p][q][r][s]`, from up to four different `[AO][MO]` coefficient matrices, without a dense AO tensor. Pack a subset of columns in a coefficient matrix to compute a slice of the output. |
+| `fourier.hpp` | `fourier_overlap`, `contract_fourier_overlap`, `contract_fourier_overlap_adjoint` (C++) | products of real AOs integrated against `exp(+i k·r)`, as complex shell blocks or contracted structure factors. Pass wave vectors in inverse bohr, including any crystallographic factor of `2π`. The real adjoint maps complex weights back to a real symmetric AO matrix. |
 
-All of them in one program (water / def2-SVP, `n = 24` functions):
+### Combining the COSX gradient contributions
+
+For a plain COSX contraction, let `f[g] = D * chi[g]` and `G[g] = A[g] * f[g]`, where `D` is the
+symmetric density and `chi[g]` contains the AO values on the exchange grid. The energy before
+its spin and exchange prefactor is `sum_g w[g] * f[g]^T * G[g]`. Use `contract_point_potential`
+for `G` and pass `left[g] = w[g] * f[g]` and `right[g] = f[g]` to the gradient call.
+[COSX integral and grid definitions](https://doi.org/10.1063/5.0058766)
+
+Add the returned basis derivative by atom. For an atom-centred grid, also add the returned point
+derivative to the atom that owns each point. Complete the response with
+`sum_g (2*w[g] * (df[g])^T * G[g] + dw[g] * f[g]^T * G[g])`. At fixed density, `df[g]` is
+`D * dchi[g]`. The AO spatial gradients from `ao_values` with `deriv = 1` contribute with a
+positive sign for motion of the grid point and a negative sign for motion of the AO centre.
+The grid weight response and any overlap-fitting response belong to the caller's quadrature
+and choice of factors. Apply the exchange prefactor once to the complete result.
+
+Examples for water / def2-SVP with `n = 24` basis functions.
 
 ```cpp
     // basis functions and their gradients at grid points: out[comp][point][mu], comp = value, d/dx, d/dy, d/dz
     const std::vector<double> pts = {0.0, 0.0, 0.0,   0.0, 0.5, -0.5};  // x y z per point, bohr
-    std::vector<double> chi(bite::ao_ncomp(1) * 2 * n);
-    bite::ao_values(orb, 2, pts.data(), /*deriv=*/1, chi.data());
     const std::vector<double> radius = bite::ao_shell_radii(orb, 1e-10, /*deriv=*/1);  // per shell, bohr
+    const auto shells = bite::ao_shells_in_block(orb, radius, pts);
+    std::vector<double> chi(bite::ao_ncomp(1) * 2 * bite::ao_nbf(orb, shells));
+    bite::ao_values(orb, shells, 2, pts.data(), /*deriv=*/1, chi.data());
+
+    // Shell-pair products on the block in packed lower-triangular shell order.
+    const bite::AOShellPairBounds grid_bounds(orb);
+    std::vector<double> bounds(grid_bounds.size());
+    grid_bounds.evaluate(pts, bounds);
 
     // potential integrals (mu nu | 1/|r - r_g|) contracted with F[g][nu]: G[g][mu] (COSX)
     const std::vector<double> F(2 * n, 1.0);

@@ -166,7 +166,7 @@ TEST_CASE("deriv_fast: C ABI of the derivative engine and unified error reportin
   CHECK(bite_deriv_engine_coulomb_3c(de, hb, 0, hb, 1, hb, 2, 0.3, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.coulomb(s0, s1, s2, 0.3)));
   CHECK(bite_deriv_engine_overlap_3c(de, hb, 2, hb, 3, hb, 1, out.data(), 20000, &nw) == BITE_OK);
-  CHECK(same(eng.overlap(s2, s3, s1)));
+  CHECK(same(eng.overlap_3c(s2, s3, s1)));
   CHECK(bite_deriv_engine_coulomb_4c(de, hb, 0, hb, 1, hb, 3, hb, 2, 0.0, out.data(), 20000, &nw) == BITE_OK);
   CHECK(same(eng.coulomb(s0, s1, s3, s2, 0.0)));
   // buffer too small: nothing written, required size reported, message through bite_last_error

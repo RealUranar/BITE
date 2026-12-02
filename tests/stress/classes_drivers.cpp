@@ -352,7 +352,7 @@ void case_drv3c(Ctx& cx, Rng& r) {
       for (std::size_t j = 0; j < Bo.nshell(); ++j)
         for (std::size_t k = 0; k < Ba.nshell(); ++k) {
           const ShellView a = Bo.shell(i), b = Bo.shell(j), c = Ba.shell(k);
-          auto blk = cls == 0 ? eng.coulomb(a, b, c, ww) : eng.overlap(a, b, c);
+          auto blk = cls == 0 ? eng.coulomb(a, b, c, ww) : eng.overlap_3c(a, b, c);
           const int na = ndim(a, ang), nb = ndim(b, ang), nc = ndim(c, ang);
           for (int x = 0; x < na; ++x)
             for (int y = 0; y < nb; ++y)
