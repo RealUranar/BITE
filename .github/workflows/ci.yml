@@ -65,7 +65,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: libcint-src
-          key: libcint-${{ env.LIBCINT_SHA }}
+          key: libcint-src-${{ env.LIBCINT_SHA }}
 
       - name: Fetch libcint
         if: steps.libcint.outputs.cache-hit != 'true'
@@ -74,6 +74,7 @@ jobs:
           git init -q libcint-src
           git -C libcint-src fetch -q --depth 1 "$LIBCINT_REPO" "$LIBCINT_SHA"
           git -C libcint-src checkout -q FETCH_HEAD
+          rm -rf libcint-src/.git   # the cache needs only the sources
 
       - name: Configure
         shell: bash
@@ -99,8 +100,7 @@ jobs:
           b=build/${{ matrix.preset }}
           lib=$(find $b -maxdepth 2 \( -name 'libbite*.a' -o -name 'libbite*.dylib' \) | head -1)
           exe=$(find $b -maxdepth 2 -type f -name bite_tests_unit | head -1)
-          lipo -verify_arch arm64 x86_64 "$lib" "$exe"
-          lipo -info "$lib" "$exe"
+          for f in "$lib" "$exe"; do lipo -info "$f"; lipo "$f" -verify_arch arm64 x86_64; done
           softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
           arch -x86_64 "$exe"
 
