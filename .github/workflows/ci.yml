@@ -38,10 +38,11 @@ jobs:
             preset: win-clang-release
             # the preset points at the project-local .mambaenv; CI uses the runner's LLVM instead, no MKL
             extra: -DBITE_OPENMP=LLVM -DBITE_BLAS=NONE -DBITE_ENV_PREFIX= -DBITE_WITH_LIBCINT_REF=ON -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-          - name: macos-appleclang (Accelerate, libcint ref)
-            os: macos-14
+          - name: macos-appleclang universal (Accelerate, libcint ref)
+            os: macos-15
             preset: macos-clang-release
-            extra: -DBITE_WITH_LIBCINT_REF=ON
+            # universal binary (arm64 + x86_64); BITE_ARCH stays portable on Apple, so no -march per slice
+            extra: -DBITE_WITH_LIBCINT_REF=ON -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64
 
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +90,29 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j 4
+
+      - name: Universal binary check (x86_64 slice under Rosetta)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          b=build/${{ matrix.preset }}
+          lib=$(find $b -maxdepth 2 \( -name 'libbite*.a' -o -name 'libbite*.dylib' \) | head -1)
+          exe=$(find $b -maxdepth 2 -type f -name bite_tests_unit | head -1)
+          lipo -verify_arch arm64 x86_64 "$lib" "$exe"
+          lipo -info "$lib" "$exe"
+          softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          arch -x86_64 "$exe"
+
+      - name: Install universal package
+        if: runner.os == 'macOS'
+        run: cmake --install build/${{ matrix.preset }} --prefix bite-macos-universal
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: bite-macos-universal
+          path: bite-macos-universal
+          retention-days: 14
 
       - name: ccache stats
         if: always()
