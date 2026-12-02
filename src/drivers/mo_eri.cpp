@@ -1,6 +1,7 @@
 #include "bite/drivers.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 
@@ -70,28 +71,29 @@ void transform_fourth(const Shells& shells, const std::vector<drv::ctr::PairIJ>&
   }
 }
 
+void check_coefficients(size_t n, MOCoefficients c) {
+  if (c.values.size() != product(n, c.nmo))
+    throw std::invalid_argument("bite::mo_eri: coefficient matrix size must be nbf * nmo");
+}
+
 }  // namespace
 
-void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
-            std::span<double> out, const ExecOptions& opt) {
+void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
+                 const std::function<void(size_t, size_t, std::span<const double>)>& sink,
+                 const ExecOptions& opt) {
   const size_t n = orb.nbf();
-  for (const MOCoefficients& c : {c1, c2, c3, c4})
-    if (c.values.size() != product(n, c.nmo))
-      throw std::invalid_argument("bite::mo_eri: coefficient matrix size must be nbf * nmo");
-  const bool empty = c1.nmo == 0 || c2.nmo == 0 || c3.nmo == 0 || c4.nmo == 0;
-  const size_t n34 = empty ? 0 : product(c3.nmo, c4.nmo), n234 = product(c2.nmo, n34);
-  if (out.size() != product(c1.nmo, n234))
-    throw std::invalid_argument("bite::mo_eri: output size must equal the product of MO dimensions");
-  if (out.empty()) return;
-  if (n == 0) {
-    std::fill(out.begin(), out.end(), 0.0);
+  for (const MOCoefficients& c : {c2, c3, c4}) check_coefficients(n, c);
+  const Shells shells(orb);
+  const bool empty = c2.nmo == 0 || c3.nmo == 0 || c4.nmo == 0;
+  if (empty) {
+    for (size_t a = 0; a < shells.size(); ++a) sink(shells.v[a].offset, shells.dim[a], {});
     return;
   }
+  const size_t n34 = product(c3.nmo, c4.nmo), n234 = product(c2.nmo, n34);
 
   const int ao = blas_size(n);
-  const int m1 = blas_size(c1.nmo), m2 = blas_size(c2.nmo), m3 = blas_size(c3.nmo), m4 = blas_size(c4.nmo);
-  const int m34 = blas_size(n34), m234 = blas_size(n234);
-  const Shells shells(orb);
+  const int m2 = blas_size(c2.nmo), m3 = blas_size(c3.nmo), m4 = blas_size(c4.nmo);
+  const int m34 = blas_size(n34);
   std::vector<drv::ctr::PairIJ> pairs;
   for (size_t i = 0; i < shells.size(); ++i)
     for (size_t j = 0; j <= i; ++j) pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
@@ -102,7 +104,6 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
   // per-thread fourth-index scratch of transform_fourth, maxdim^2 * nbf * nmo4 doubles per thread
   detail::guard_double_allocation(product(product(product(shells.maxdim, shells.maxdim), product(n, c4.nmo)),
                                          static_cast<size_t>(drv::resolve_threads(opt.nthreads))));
-  std::fill(out.begin(), out.end(), 0.0);
   // shortcut: every ordered bra pair (a,b) runs against every canonical ket pair, so each canonical quartet is
   // computed about 4 times; use the bra and bra-ket symmetry if mo_eri shows up in a profile.
   for (size_t a = 0; a < shells.size(); ++a) {
@@ -122,15 +123,33 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
       double* dst = transformed_second.data() + ia * n234;
       la::gemm(true, false, m2, m34, ao, 1.0, c2.values.data(), m2, src, m34, 0.0, dst, m34, 1);
     });
+    sink(shells.v[a].offset, na, std::span<const double>(transformed_second.data(), na * n234));
+  }
+}
+
+void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
+            std::span<double> out, const ExecOptions& opt) {
+  const size_t n = orb.nbf();
+  for (const MOCoefficients& c : {c1, c2, c3, c4}) check_coefficients(n, c);
+  const bool empty = c1.nmo == 0 || c2.nmo == 0 || c3.nmo == 0 || c4.nmo == 0;
+  const size_t n34 = empty ? 0 : product(c3.nmo, c4.nmo), n234 = product(c2.nmo, n34);
+  if (out.size() != product(c1.nmo, n234))
+    throw std::invalid_argument("bite::mo_eri: output size must equal the product of MO dimensions");
+  if (out.empty()) return;
+  std::fill(out.begin(), out.end(), 0.0);
+  if (n == 0) return;
+
+  const int m1 = blas_size(c1.nmo), m234 = blas_size(n234);
+  mo_eri_half(orb, c2, c3, c4, [&](size_t a0, size_t na, std::span<const double> block) {
     // Each group owns disjoint MO rows. AO shells enter every row in the same order, independent of the team.
     constexpr size_t rows = 8;
-    drv::parallel_tasks((c1.nmo + rows - 1) / rows, opt.nthreads, [&](size_t block, ThreadState&) {
-      const size_t start = block * rows;
-      const double* src = c1.values.data() + shells.v[a].offset * c1.nmo + start;
+    drv::parallel_tasks((c1.nmo + rows - 1) / rows, opt.nthreads, [&](size_t group, ThreadState&) {
+      const size_t start = group * rows;
+      const double* src = c1.values.data() + a0 * c1.nmo + start;
       la::gemm(true, false, static_cast<int>(std::min(rows, c1.nmo - start)), m234, static_cast<int>(na),
-               1.0, src, m1, transformed_second.data(), m234, 1.0, out.data() + start * n234, m234, 1);
+               1.0, src, m1, block.data(), m234, 1.0, out.data() + start * n234, m234, 1);
     });
-  }
+  }, opt);
 }
 
 }  // namespace bite
