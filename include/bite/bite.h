@@ -536,6 +536,15 @@ BITE_API int bite_stored_jk_save(const bite_stored_jk* stored, const char* path)
  * one that exceeds budget_bytes, returns BITE_ERR_IO with the reason in bite_last_error(). */
 BITE_API int bite_stored_jk_load(bite_stored_jk** out, const char* path, const bite_basis* orb, int64_t budget_bytes,
                                 const bite_exec_options* opts);
+/* Streaming forms (StoredJK::open_streaming / create_streaming): the stored values stay in the file and
+ * every contract reads them back, at most buffer_bytes of them in memory at once; bit-identical results.
+ * open_streaming returns BITE_ERR_IO for a rejected file or a buffer smaller than the largest
+ * shell-quartet block; create_streaming writes the file (as bite_stored_jk_save would) and returns
+ * BITE_ERR_INVALID_ARGUMENT for such a buffer and BITE_ERR_IO for a write failure. */
+BITE_API int bite_stored_jk_open_streaming(bite_stored_jk** out, const char* path, const bite_basis* orb,
+                                          int64_t buffer_bytes, const bite_exec_options* opts);
+BITE_API int bite_stored_jk_create_streaming(bite_stored_jk** out, const char* path, const bite_basis* orb,
+                                            int64_t buffer_bytes, const bite_exec_options* opts);
 
 #ifdef __cplusplus
 }

@@ -593,7 +593,7 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 | `point_potential.hpp` | `contract_point_potential_gradient` | Analytic integral contribution to the COSX gradient for two grid-by-AO factors. Returns the basis-centre response by atom and the operator response by point. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
-| `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds |
+| `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load`; `min_stream_buffer_bytes`, `open_streaming`, `create_streaming` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds. The streaming forms keep the values in a file and read them back on every `contract` with at most `buffer_bytes` in memory (bit-identical results), for tensors larger than RAM |
 | `density_fitting.hpp` | `DensityFitter::b_tensor_packed`, `b_tensor_pairs` | `B = X (ab\|P)` with `X` the inverse square root of the metric, for RI-MP2 / RI-K style codes |
 | `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |
 | `drivers.hpp` | `mo_eri` (C++) | four-centre MO integrals in `out[p][q][r][s]`, from up to four different `[AO][MO]` coefficient matrices, without a dense AO tensor. Pack a subset of columns in a coefficient matrix to compute a slice of the output. |
@@ -654,5 +654,9 @@ Examples for water / def2-SVP with `n = 24` basis functions.
 ```
 
 Here the stored integrals take 429 032 bytes, and `J`, `K` from `StoredJK` agree with `build_jk` to 2.2e-16 and
-1.1e-16 (largest element difference). The snippet was compiled against an installed BITE with the
+1.1e-16 (largest element difference). If the tensor does not fit, `StoredJK::create_streaming(path, orb, {},
+buffer_bytes)` writes it to `path` block by block and returns an object that reads it back on every `contract`,
+holding at most `buffer_bytes` of stored values (at least `StoredJK::min_stream_buffer_bytes(orb)`, the largest
+shell-quartet block); `open_streaming` does the same for a file written earlier by `save` or `create_streaming`.
+The results are bit-identical to the in-memory object. The snippet was compiled against an installed BITE with the
 toolchain of section 1 and run (0 warnings).

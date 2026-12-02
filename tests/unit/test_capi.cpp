@@ -277,6 +277,25 @@ TEST_CASE("capi: density-fitting B tensors and stored JK match C++ bit for bit")
                                   K.data(), len(K), 1, nullptr) == BITE_OK);
   CHECK(same(J, wantJ));
   CHECK(same(K, wantK));
+
+  // streaming forms: same bits; a buffer below one shell-quartet block is rejected
+  const auto blk = static_cast<int64_t>(StoredJK::min_stream_buffer_bytes(basis));
+  CHECK(bite_stored_jk_open_streaming(&raw, path.c_str(), cb.h, blk - 1, nullptr) == BITE_ERR_IO);
+  REQUIRE(raw == nullptr);
+  REQUIRE(bite_stored_jk_open_streaming(&raw, path.c_str(), cb.h, blk, nullptr) == BITE_OK);
+  const std::unique_ptr<bite_stored_jk, decltype(&bite_stored_jk_destroy)> streamed(raw, bite_stored_jk_destroy);
+  const TestFile created_file;
+  const std::string created = created_file.path.string();
+  CHECK(bite_stored_jk_create_streaming(&raw, created.c_str(), cb.h, blk - 1, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  REQUIRE(bite_stored_jk_create_streaming(&raw, created.c_str(), cb.h, blk, nullptr) == BITE_OK);
+  const std::unique_ptr<bite_stored_jk, decltype(&bite_stored_jk_destroy)> made(raw, bite_stored_jk_destroy);
+  for (const bite_stored_jk* h : {streamed.get(), made.get()}) {
+    J.assign(D.size(), 0.0);
+    K.assign(D.size(), 0.0);
+    REQUIRE(bite_stored_jk_contract(h, 1, D.data(), len(D), J.data(), len(J), K.data(), len(K), 1, nullptr) == BITE_OK);
+    CHECK(same(J, wantJ));
+    CHECK(same(K, wantK));
+  }
 }
 
 TEST_CASE("capi: version and build info") {

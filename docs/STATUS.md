@@ -220,6 +220,10 @@ Lukas decided that integrals the SCF library needs are implemented here. Agreed 
    file whose header rejects a stale file (basis, geometry, threshold, omega); difference-density skipping on by
    default. The SCF library has its own `StoredJK` on Engine quartets and deletes it when this exists. Model:
    NoSpherA2 `stored_eri` (see `docs/optimization-backlog.md`, X5).
+   Streaming (issue 37, for DUSK's memory limit): `open_streaming` / `create_streaming` keep the values in the
+   file and read them per `contract` in windows of whole quartet blocks, at most `buffer_bytes` in memory
+   (counter `peak_buffer_bytes`, tested); bit-identical to the in-memory form; `create_streaming` writes
+   `save`'s file byte for byte. Not measured against integral-direct `build_jk`: DUSK decides that per run.
 
 pnucp, COSX and the J/K gradient together: default 62/62, shared 63/63, OpenMP-off/BLAS-none 62/62, 0 warning
 lines (second machine, coordinator run). None of the three has been benchmarked.

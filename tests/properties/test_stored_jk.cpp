@@ -356,3 +356,71 @@ TEST_CASE("direct and stored JK handle mixed symmetric and nonsymmetric densitie
     CHECK(std::equal(y.K.begin(), y.K.end(), cached.K.begin() + offset));
   }
 }
+
+TEST_CASE("StoredJK streaming: bit-identical to the in-memory form, values in memory bounded by the buffer") {
+  const Basis orb = load_basis(ammonia(), "def2-svp");
+  const ExecOptions o = opts(0.4);
+  const StoredJK mem = make(orb, o);
+  const auto path = temp_file("bite_stored_jk_stream");
+  mem.save(path);
+  const std::size_t fsize = std::filesystem::file_size(path);
+  const std::size_t blk = StoredJK::min_stream_buffer_bytes(orb, o);
+  REQUIRE(blk > 0);
+  std::string why;
+  CHECK(!StoredJK::open_streaming(path, orb, o, blk - 1, &why).has_value());  // smaller than one block
+  CHECK(why.find(std::to_string(blk)) != std::string::npos);
+  CHECK(!StoredJK::create_streaming(path.string() + ".c", orb, o, blk - 1, &why).has_value());
+
+  const Vec D = cat(random_density(orb, 81, false), random_density(orb, 82));
+  Vec dD = random_density(orb, 83);
+  for (double& x : dD) x *= 1e-9;
+  ExecOptions o1 = opts(0.4), o4 = opts(0.4, true), tight = opts(0.4);
+  o1.nthreads = 1;
+  o4.nthreads = 4;
+  tight.screening.threshold = 1e-11;  // skips most quartets of dD: windows start inside chunks
+  struct Call {
+    const Vec* D;
+    bool j, k;
+    ExecOptions op;
+  };
+  const std::vector<Call> calls = {{&D, true, true, o1}, {&D, true, true, o4}, {&D, true, false, o4},
+                                   {&D, false, true, o1}, {&dD, true, true, tight}};
+  // one block exactly, a few blocks (less than the largest bra row), more than the whole file
+  for (std::size_t buffer : {blk, 3 * blk, 2 * fsize}) {
+    INFO("buffer " << buffer << ", block " << blk << ", file " << fsize);
+    auto s = StoredJK::open_streaming(path, orb, o, buffer, &why);
+    REQUIRE_MESSAGE(s.has_value(), why);
+    CHECK(s->streaming());
+    CHECK(s->bytes() < mem.bytes());
+    for (const Call& c : calls) {
+      const JKResult a = run(mem, *c.D, c.j, c.k, c.op), b = run(*s, *c.D, c.j, c.k, c.op);
+      CHECK(bit_equal(a.J, b.J));
+      CHECK(bit_equal(a.K, b.K));
+      CHECK(s->peak_buffer_bytes() > 0);
+      CHECK(s->peak_buffer_bytes() <= buffer);
+    }
+    CHECK(mem.peak_buffer_bytes() == 0);
+  }
+
+  // create_streaming writes save()'s file byte for byte, through a one-block window
+  const auto cpath = temp_file("bite_stored_jk_create");
+  {
+    ExecOptions c4 = o;
+    c4.nthreads = 4;
+    auto c = StoredJK::create_streaming(cpath, orb, c4, blk, &why);
+    REQUIRE_MESSAGE(c.has_value(), why);
+    const JKResult a = run(mem, D, true, true, o4), b = run(*c, D, true, true, o4);
+    CHECK(bit_equal(a.J, b.J));
+    CHECK(bit_equal(a.K, b.K));
+    CHECK(c->peak_buffer_bytes() <= blk);
+  }
+  auto slurp = [](const std::filesystem::path& p) {
+    std::vector<char> v(std::filesystem::file_size(p));
+    std::ifstream f(p, std::ios::binary);
+    f.read(v.data(), static_cast<std::streamsize>(v.size()));
+    return v;
+  };
+  CHECK(slurp(cpath) == slurp(path));
+  std::filesystem::remove(cpath);
+  std::filesystem::remove(path);
+}
