@@ -102,6 +102,8 @@ jobs:
           exe=$(find $b -maxdepth 2 -type f -name bite_tests_unit | head -1)
           for f in "$lib" "$exe"; do lipo -info "$f"; lipo "$f" -verify_arch arm64 x86_64; done
           softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          arch -x86_64 "$exe" '-tc=screening: Screening::off*' -s || true  # DIAG-TEMP: case alone
+          arch -arm64 "$exe" '-tc=screening: Screening::off*' -s || true   # DIAG-TEMP
           arch -x86_64 "$exe"
 
       - name: Install universal package

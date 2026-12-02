@@ -443,5 +443,26 @@ TEST_CASE("screening: Screening::off() and default options") {
   ExecOptions z;
   z.screening.threshold = 0.0;
   const Vec a = coulomb_4c(o, z), b = coulomb_4c(o, opts_off(0.0));
+  {  // DIAG-TEMP
+    const Vec a2 = coulomb_4c(o, z), b2 = coulomb_4c(o, opts_off(0.0));
+    auto cmp = [&](const char* name, const Vec& x, const Vec& y) {
+      std::size_t nd = 0, first = SIZE_MAX, nnan = 0;
+      double mx = 0.0;
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        if (std::isnan(x[i]) || std::isnan(y[i])) ++nnan;
+        if (!(x[i] == y[i])) {
+          ++nd;
+          if (first == SIZE_MAX) first = i;
+          mx = std::max(mx, std::abs(x[i] - y[i]));
+        }
+      }
+      MESSAGE(std::string(name) << ": n=" << x.size() << " ndiff=" << nd << " nnan=" << nnan << " maxabs=" << mx << " first=" << first
+                   << " x=" << (first != SIZE_MAX ? x[first] : 0.0) << " y=" << (first != SIZE_MAX ? y[first] : 0.0));
+    };
+    cmp("a vs b", a, b);
+    cmp("a vs a2", a, a2);
+    cmp("b vs b2", b, b2);
+    cmp("a2 vs b2", a2, b2);
+  }
   CHECK(a == b);
 }
