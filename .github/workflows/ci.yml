@@ -102,9 +102,6 @@ jobs:
           exe=$(find $b -maxdepth 2 -type f -name bite_tests_unit | head -1)
           for f in "$lib" "$exe"; do lipo -info "$f"; lipo "$f" -verify_arch arm64 x86_64; done
           softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
-          fails=0; for i in $(seq 1 40); do arch -x86_64 "$exe" '-tc=screening: Screening::off*' > diag_$i.txt 2>&1 || { fails=$((fails+1)); grep -E " vs " diag_$i.txt | grep -v "ndiff=0 nnan=0"; }; done; echo "DIAG x86_64 alone: $fails of 40 failed"  # DIAG-TEMP
-          fails=0; for i in $(seq 1 40); do arch -arm64 "$exe" '-tc=screening: Screening::off*' > diag_$i.txt 2>&1 || fails=$((fails+1)); done; echo "DIAG arm64 alone: $fails of 40 failed"  # DIAG-TEMP
-          fails=0; for i in 1 2 3; do arch -x86_64 "$exe" -tce='*timing*' > diag_full_$i.txt 2>&1 || { fails=$((fails+1)); grep -B3 -A3 ": ERROR:" diag_full_$i.txt; grep " vs .*ndiff" diag_full_$i.txt; }; done; echo "DIAG x86_64 full: $fails of 3 failed"  # DIAG-TEMP
           arch -x86_64 "$exe"
 
       - name: Install universal package
