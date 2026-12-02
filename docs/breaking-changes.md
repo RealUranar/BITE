@@ -54,6 +54,11 @@ Additions:
   grid-weighted point-potential contraction for COSX.
 - The C ABI also exposes AO grid values and radii, `pnucp`, point potentials, ECPs and their gradients,
   four-centre gradients, fitting B tensors and StoredJK.
+- `StoredJK::open_streaming` and `StoredJK::create_streaming` (C: `bite_stored_jk_open_streaming`,
+  `bite_stored_jk_create_streaming`) keep the stored values in the file and read them back on every
+  `contract`, with at most `buffer_bytes` of them in memory; results are bit-identical to the in-memory form.
+  `min_stream_buffer_bytes`, `streaming()` and `peak_buffer_bytes()` go with them. Existing calls and the file
+  format are unchanged.
 - `DensityFitter(aux, opts, metric_threads)` and `bite_fitter_create_with_metric_threads` control metric
   threads separately from integral threads. The existing constructor and C creation function remain available.
 - CMake accepts `BITE_BLAS=OPENBLAS` and `BITE_BLAS=ACCELERATE` for density fitting.

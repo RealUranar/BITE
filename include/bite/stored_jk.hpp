@@ -45,6 +45,11 @@
 // load() accepts a file only if every header field equals what the given basis and options give and the
 // checksum and length match. save() writes "<path>.tmp" and renames it, so an interrupted save never
 // leaves a complete-looking file under <path>.
+//
+// STREAMING (open_streaming / create_streaming). For a tensor larger than the memory budget the values stay
+// in the file and each contract() reads them back, in windows of whole shell-quartet blocks in file order
+// (= the order of the in-memory contraction), at most buffer_bytes in memory at once. Quartets that the
+// difference-density screening skips are not read. Same accumulation order, so the same bits as in memory.
 #pragma once
 
 #include <cstddef>
@@ -85,8 +90,36 @@ class StoredJK {
   static std::optional<StoredJK> load(const std::filesystem::path& path, const Basis& orb, const ExecOptions& opt,
                                       std::size_t budget_bytes, std::string* reason = nullptr);
 
-  std::size_t bytes() const noexcept;  ///< bytes held (== bytes_needed of the basis and options)
+  /// Like load(), but the stored values stay in `path` and every contract() reads them back from it, holding
+  /// at most buffer_bytes of them in memory at once (spread over the threads; fewer threads read if the
+  /// buffer is small). Results are BIT-IDENTICAL to the in-memory object. The whole file is read once here
+  /// to verify the checksum. Returns std::nullopt with *reason for every file load() rejects and if
+  /// buffer_bytes is smaller than the largest single shell-quartet block (the reason gives that size).
+  /// The file must not change while the object exists; contract() throws std::runtime_error on a read error.
+  static std::optional<StoredJK> open_streaming(const std::filesystem::path& path, const Basis& orb,
+                                                const ExecOptions& opt, std::size_t buffer_bytes,
+                                                std::string* reason = nullptr);
+
+  /// Smallest buffer_bytes open_streaming / create_streaming accept: the bytes of the largest shell-quartet
+  /// block. Computes only the Schwarz factors, like bytes_needed.
+  static std::size_t min_stream_buffer_bytes(const Basis& orb, const ExecOptions& opt = {});
+
+  /// create() + save() + open_streaming() without ever holding the tensor: computes the quartets in windows
+  /// of at most buffer_bytes and writes them to `path` (via "<path>.tmp" and a rename; the file equals
+  /// save()'s byte for byte), so a tensor larger than RAM can be built. std::nullopt with *reason if
+  /// buffer_bytes is smaller than the largest shell-quartet block; throws std::runtime_error on I/O failure.
+  static std::optional<StoredJK> create_streaming(const std::filesystem::path& path, const Basis& orb,
+                                                  const ExecOptions& opt, std::size_t buffer_bytes,
+                                                  std::string* reason = nullptr);
+
+  /// Bytes held in RAM: stored integrals + index; for a streaming object the index only (each contract()
+  /// adds at most its buffer_bytes).
+  std::size_t bytes() const noexcept;
   std::size_t nbf() const noexcept;
+  bool streaming() const noexcept;  ///< opened with open_streaming / create_streaming
+  /// Largest number of stored-value bytes held at once during the last contract() of a streaming object
+  /// (<= buffer_bytes; 0 for an in-memory object). Meaningless if contract() runs concurrently on one object.
+  std::size_t peak_buffer_bytes() const noexcept;
 
   StoredJK(StoredJK&&) noexcept;
   StoredJK& operator=(StoredJK&&) noexcept;
@@ -96,6 +129,8 @@ class StoredJK {
 
  private:
   explicit StoredJK(std::unique_ptr<Impl> p);
+  static std::optional<StoredJK> open_file(const std::filesystem::path& path, const Basis& orb, const ExecOptions& opt,
+                                           std::size_t bytes, bool stream, std::string* reason);
   std::unique_ptr<Impl> p_;
 };
 

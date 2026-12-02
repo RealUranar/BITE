@@ -1,5 +1,7 @@
 #include "capi/capi_common.hpp"
 
+#include <optional>
+
 struct bite_stored_jk {
   bite::StoredJK stored;
 };
@@ -85,6 +87,42 @@ int bite_stored_jk_load(bite_stored_jk** out, const char* path, const bite_basis
     std::string reason;
     auto stored = bite::StoredJK::load(path, B(orb), exec_of(opts), count(budget_bytes, "budget_bytes"), &reason);
     if (!stored) fail(BITE_ERR_IO, std::move(reason));
+    *out = new bite_stored_jk{std::move(*stored)};
+  });
+}
+
+int bite_stored_jk_open_streaming(bite_stored_jk** out, const char* path, const bite_basis* orb, int64_t buffer_bytes,
+                                  const bite_exec_options* opts) {
+  if (out) *out = nullptr;
+  return guard([&] {
+    require(out != nullptr, "out is NULL");
+    require(path != nullptr, "path is NULL");
+    std::string reason;
+    auto stored =
+        bite::StoredJK::open_streaming(path, B(orb), exec_of(opts), count(buffer_bytes, "buffer_bytes"), &reason);
+    if (!stored) fail(BITE_ERR_IO, std::move(reason));
+    *out = new bite_stored_jk{std::move(*stored)};
+  });
+}
+
+int bite_stored_jk_create_streaming(bite_stored_jk** out, const char* path, const bite_basis* orb,
+                                    int64_t buffer_bytes, const bite_exec_options* opts) {
+  if (out) *out = nullptr;
+  return guard([&] {
+    require(out != nullptr, "out is NULL");
+    require(path != nullptr, "path is NULL");
+    const std::size_t nbuf = count(buffer_bytes, "buffer_bytes");
+    const bite::Basis& basis = B(orb);
+    const bite::ExecOptions op = exec_of(opts);
+    std::string reason, message;
+    std::optional<bite::StoredJK> stored;
+    try {  // I/O failures only; argument errors above keep their codes
+      stored = bite::StoredJK::create_streaming(path, basis, op, nbuf, &reason);
+    } catch (const std::runtime_error& e) {
+      message = e.what();
+    }
+    if (!message.empty()) fail(BITE_ERR_IO, std::move(message));
+    if (!stored) fail(BITE_ERR_INVALID_ARGUMENT, std::move(reason));
     *out = new bite_stored_jk{std::move(*stored)};
   });
 }

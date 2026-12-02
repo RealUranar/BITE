@@ -8,6 +8,7 @@
 #include "bite/stored_jk.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -42,10 +43,43 @@ struct StoredJK::Impl {
   std::vector<uint64_t> nq;       // stored kets of bra row p: 0 .. nq[p]-1
   std::vector<uint64_t> rowoff;   // np + 1, offset of row p in val
   std::vector<uint64_t> cum;      // np + 1, prefix sums of f_p
-  std::unique_ptr<double[]> val;  // nval doubles
+  std::unique_ptr<double[]> val;  // nval doubles (null when streaming)
   uint64_t nval = 0;
+  // streaming: values at byte val_off of `file`, at most buffer_bytes of them in memory per contract
+  std::filesystem::path file;
+  uint64_t val_off = 0;
+  size_t buffer_bytes = 0;
+  mutable std::atomic<size_t> held{0}, peak{0};  // stored-value bytes in memory during contract
 
   explicit Impl(const Basis& b) : basis(b) {}
+
+  size_t block(size_t p, size_t q) const { return (cum[p + 1] - cum[p]) * (cum[q + 1] - cum[q]); }
+  size_t max_block() const {
+    std::vector<uint64_t> pm(pairs.size() + 1, 0);  // pm[k] = max f_q over q < k (stored kets: a prefix)
+    for (size_t k = 0; k < pairs.size(); ++k) pm[k + 1] = std::max<uint64_t>(pm[k], cum[k + 1] - cum[k]);
+    size_t b = 0;
+    for (size_t p = 0; p < pairs.size(); ++p) b = std::max<size_t>(b, (cum[p + 1] - cum[p]) * pm[nq[p]]);
+    return b;
+  }
+  /// Whole blocks from (p, q) on in file order, before row pe, together at most cap doubles; advances
+  /// (p, q) past them and returns their doubles. `out` (if given) receives the blocks.
+  uint64_t take_blocks(size_t& p, size_t& q, size_t pe, uint64_t cap,
+                       std::vector<std::pair<size_t, size_t>>* out = nullptr) const {
+    uint64_t n = 0;
+    while (p < pe) {
+      if (q >= nq[p]) {
+        ++p;
+        q = 0;
+        continue;
+      }
+      const uint64_t b = block(p, q);
+      if (n + b > cap) break;
+      if (out) out->push_back({p, q});
+      n += b;
+      ++q;
+    }
+    return n;
+  }
 
   /// cum, rowoff and nval from pairs and nq
   void finish(const Shells& O) {
@@ -59,7 +93,9 @@ struct StoredJK::Impl {
   static size_t index_bytes(size_t np) {
     return np * (sizeof(PairIJ) + sizeof(double) + sizeof(uint64_t)) + 2 * (np + 1) * sizeof(uint64_t);
   }
-  size_t bytes() const { return index_bytes(pairs.size()) + static_cast<size_t>(nval) * sizeof(double); }
+  size_t bytes() const {
+    return index_bytes(pairs.size()) + (file.empty() ? static_cast<size_t>(nval) * sizeof(double) : 0);
+  }
 };
 
 namespace {
@@ -179,7 +215,62 @@ std::nullopt_t fail(std::string* reason, const std::string& why) {
   return std::nullopt;
 }
 
+std::optional<std::string> buffer_too_small(const StoredJK::Impl& m, size_t buffer_bytes) {
+  const size_t need = m.max_block() * sizeof(double);
+  if (buffer_bytes >= need) return std::nullopt;
+  return "streaming buffer of " + std::to_string(buffer_bytes) + " bytes is smaller than the largest shell-quartet block (" +
+         std::to_string(need) + " bytes)";
+}
+
+/// Writes header, index, the values (values(w) calls w(data, bytes) in file order) and the checksum to
+/// "<path>.tmp", renames it to path and returns the byte offset of the values.
+template <class Values>
+uint64_t write_file(const std::filesystem::path& path, const StoredJK::Impl& m, Values&& values) {
+  const auto hdr = expected_header(m.basis, m.omega, m.tau_b);
+  const uint64_t np = m.pairs.size();
+  uint64_t val_off = 0;
+  std::filesystem::path tmp = path;
+  tmp += ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) throw std::runtime_error("bite::StoredJK: cannot open " + tmp.string());
+    std::uint64_t h = kSeed;
+    auto w = [&](const void* data, size_t len) {
+      h = mix(h, data, len);
+      f.write(static_cast<const char*>(data), static_cast<std::streamsize>(len));
+    };
+    // shortcut: checksum and write are single-threaded (~GB/s); fine for the small systems this is for
+    for (const auto& seg : hdr) w(seg.second.data(), seg.second.size());  // same pieces as load() hashes
+    w(&np, sizeof(np));
+    w(&m.nval, sizeof(m.nval));
+    w(m.pairs.data(), m.pairs.size() * sizeof(PairIJ));
+    w(m.q.data(), m.q.size() * sizeof(double));
+    w(m.nq.data(), m.nq.size() * sizeof(uint64_t));
+    val_off = static_cast<uint64_t>(f.tellp());
+    values(w);  // pieces of whole doubles: the checksum does not depend on how the values are split
+    f.write(reinterpret_cast<const char*>(&h), sizeof(h));
+    f.close();
+    if (!f) {
+      std::error_code ec;
+      std::filesystem::remove(tmp, ec);
+      throw std::runtime_error("bite::StoredJK: write failed: " + tmp.string());
+    }
+  }
+  std::filesystem::rename(tmp, path);  // throws std::filesystem_error (a std::runtime_error)
+  return val_off;
+}
+
 }  // namespace
+
+/// Block (p, q) = deg * (ab|cd) into dst.
+static void compute_block(const StoredJK::Impl& c, const PairTable& tab, const std::vector<std::uint32_t>& orig,
+                          size_t p, size_t q, kernel::Workspace& ws, double* dst) {
+  kernel::coulomb_4c(tab.d[orig[p]], tab.d[orig[q]], c.omega, ws, dst);
+  const PairIJ bra = c.pairs[p], ket = c.pairs[q];
+  const double deg = (bra.i != bra.j ? 2.0 : 1.0) * (ket.i != ket.j ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
+  if (deg != 1.0)
+    for (size_t e = 0, nel = c.block(p, q); e < nel; ++e) dst[e] *= deg;
+}
 
 StoredJK::StoredJK(std::unique_ptr<Impl> p) : p_(std::move(p)) {}
 StoredJK::StoredJK(StoredJK&&) noexcept = default;
@@ -188,6 +279,8 @@ StoredJK::~StoredJK() = default;
 
 size_t StoredJK::bytes() const noexcept { return p_->bytes(); }
 size_t StoredJK::nbf() const noexcept { return p_->basis.nbf(); }
+bool StoredJK::streaming() const noexcept { return !p_->file.empty(); }
+size_t StoredJK::peak_buffer_bytes() const noexcept { return p_->peak.load(); }
 
 size_t StoredJK::bytes_needed(const Basis& orb, const ExecOptions& opt) {
   Impl m(orb);
@@ -198,6 +291,17 @@ size_t StoredJK::bytes_needed(const Basis& orb, const ExecOptions& opt) {
   std::vector<std::uint32_t> orig;
   plan_storage(m, O, opt.nthreads, all, orig);
   return m.bytes();
+}
+
+size_t StoredJK::min_stream_buffer_bytes(const Basis& orb, const ExecOptions& opt) {
+  Impl m(orb);
+  m.omega = effective_omega(opt);
+  m.tau_b = screen_threshold(opt);
+  const Shells O(orb);
+  std::vector<PairIJ> all;
+  std::vector<std::uint32_t> orig;
+  plan_storage(m, O, opt.nthreads, all, orig);
+  return m.max_block() * sizeof(double);
 }
 
 std::optional<StoredJK> StoredJK::create(const Basis& orb, const ExecOptions& opt, size_t budget_bytes,
@@ -224,17 +328,44 @@ std::optional<StoredJK> StoredJK::create(const Basis& orb, const ExecOptions& op
   double* val = m->val.get();
   parallel_tasks(tasks.size(), opt.nthreads, [&](size_t t, ThreadState& st) {
     const drv::Task tk = tasks[t];
-    const size_t p = tk.row;
-    const size_t fp = c.cum[p + 1] - c.cum[p];
-    for (size_t q = tk.begin; q < tk.end; ++q) {
-      double* dst = val + c.rowoff[p] + fp * c.cum[q];
-      kernel::coulomb_4c(tab->d[orig[p]], tab->d[orig[q]], c.omega, st.ws, dst);
-      const PairIJ bra = c.pairs[p], ket = c.pairs[q];
-      const double deg = (bra.i != bra.j ? 2.0 : 1.0) * (ket.i != ket.j ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
-      if (deg != 1.0)
-        for (size_t e = 0, nel = fp * (c.cum[q + 1] - c.cum[q]); e < nel; ++e) dst[e] *= deg;
+    for (size_t q = tk.begin; q < tk.end; ++q)
+      compute_block(c, *tab, orig, tk.row, q, st.ws, val + c.rowoff[tk.row] + (c.cum[tk.row + 1] - c.cum[tk.row]) * c.cum[q]);
+  });
+  return StoredJK(std::move(m));
+}
+
+std::optional<StoredJK> StoredJK::create_streaming(const std::filesystem::path& path, const Basis& orb,
+                                                   const ExecOptions& opt, size_t buffer_bytes, std::string* reason) {
+  auto m = std::make_unique<Impl>(orb);
+  m->omega = effective_omega(opt);
+  m->tau_b = screen_threshold(opt);
+  const Shells O(m->basis);
+  std::vector<PairIJ> all;
+  std::vector<std::uint32_t> orig;
+  const auto tab = plan_storage(*m, O, opt.nthreads, all, orig);
+  if (auto why = buffer_too_small(*m, buffer_bytes)) return fail(reason, *why);
+  const Impl& c = *m;
+  const uint64_t cap = std::min<uint64_t>(buffer_bytes / sizeof(double), c.nval);
+  std::vector<double> buf(static_cast<size_t>(cap));
+  std::vector<std::pair<size_t, size_t>> blocks;
+  m->val_off = write_file(path, c, [&](const auto& w) {
+    size_t p = 0, q = 0;
+    uint64_t lo = 0;
+    while (p < c.pairs.size()) {
+      blocks.clear();
+      const uint64_t n = c.take_blocks(p, q, c.pairs.size(), cap, &blocks);
+      // shortcut: one parallel loop per window (threads idle at its end); fine unless the buffer is tiny
+      parallel_tasks(blocks.size(), opt.nthreads, [&](size_t t, ThreadState& st) {
+        const auto [bp, bq] = blocks[t];
+        compute_block(c, *tab, orig, bp, bq, st.ws,
+                      buf.data() + (c.rowoff[bp] + (c.cum[bp + 1] - c.cum[bp]) * c.cum[bq] - lo));
+      });
+      w(buf.data(), static_cast<size_t>(n) * sizeof(double));
+      lo += n;
     }
   });
+  m->file = path;
+  m->buffer_bytes = buffer_bytes;
   return StoredJK(std::move(m));
 }
 
@@ -251,6 +382,16 @@ inline double dot4(const double* x, const double* y, size_t n) {
   for (; i < n; ++i) s0 += x[i] * y[i];
   return (s0 + s1) + (s2 + s3);
 }
+
+/// Streamed values of one contraction chunk: values lo .. hi-1 are in buf (counted in m.held while alive).
+struct ValueWindow {
+  const StoredJK::Impl& m;
+  std::vector<double> buf;
+  uint64_t lo = 0, hi = 0;
+  std::ifstream f;
+  explicit ValueWindow(const StoredJK::Impl& impl) : m(impl) {}
+  ~ValueWindow() { m.held -= buf.size() * sizeof(double); }
+};
 }  // namespace
 
 // Fixed accumulation orders per mode: bit-identical per thread count.
@@ -339,7 +480,43 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   std::vector<char> finished(nch, 0);
   size_t folded = 0;
   bool aborted = false;
+  // streaming: each running chunk reads its blocks through a window of at most cap doubles, so at most
+  // nt_run * cap <= buffer_bytes of values are in memory; fewer threads if the buffer is small
+  const bool stream = !m.file.empty();
+  int nt_run = nt;
+  uint64_t cap = 0;
+  if (stream) {
+    const size_t per = m.buffer_bytes / sizeof(double), mb = std::max<size_t>(1, m.max_block());
+    nt_run = static_cast<int>(std::clamp<size_t>(per / mb, 1, static_cast<size_t>(drv::resolve_threads(nt))));
+    cap = per / static_cast<size_t>(nt_run);
+    m.held = 0;
+    m.peak = 0;
+  }
   auto chunk_body = [&](size_t c) {
+    ValueWindow win(m);
+    // block (p, q) of this chunk; streaming reads whole blocks from (p, q) on, in file order, when it is not in the window
+    auto values = [&](size_t p, size_t q) -> const double* {
+      const uint64_t off = m.rowoff[p] + (m.cum[p + 1] - m.cum[p]) * m.cum[q];
+      if (!stream) return m.val.get() + off;
+      if (off >= win.lo && off + m.block(p, q) <= win.hi) return win.buf.data() + (off - win.lo);
+      const size_t pe = bounds[c + 1];
+      if (win.buf.empty()) {
+        win.buf.resize(static_cast<size_t>(std::min<uint64_t>(cap, m.rowoff[pe] - off)));
+        const size_t now = m.held += win.buf.size() * sizeof(double);
+        size_t pk = m.peak.load();
+        while (pk < now && !m.peak.compare_exchange_weak(pk, now)) {
+        }
+        win.f.open(m.file, std::ios::binary);
+      }
+      size_t pp = p, qq = q;
+      const uint64_t n = m.take_blocks(pp, qq, pe, win.buf.size());
+      if (!win.f.seekg(static_cast<std::streamoff>(m.val_off + off * sizeof(double))) ||
+          !win.f.read(reinterpret_cast<char*>(win.buf.data()), static_cast<std::streamsize>(n * sizeof(double))))
+        throw std::runtime_error("bite::StoredJK::contract: read failed: " + m.file.string());
+      win.lo = off;
+      win.hi = off + n;
+      return win.buf.data();
+    };
     double* buf = fold.acquire();
     std::vector<double> Mp(scr && wantK ? ns : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
@@ -371,7 +548,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
         }
         const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = fixed_cols ? fixed_cols : O.dim[Ln];
         const size_t ok = O.v[Kn].offset, ol = O.v[Ln].offset, skl = dk * dl;
-        const double* v = m.val.get() + m.rowoff[p] + fp * m.cum[q];
+        const double* v = values(p, q);
         // build_jk's update (jk_direct.cpp), on deg * (ab|cd) as stored
         if (wantJ)
           for (size_t d = 0; d < ndens; ++d) {  // J as matrix-vector products over the stored block
@@ -447,7 +624,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     }
     fold.submit(c, buf);
   };
-  parallel_tasks(nch, nt, [&](size_t c, ThreadState&) {
+  parallel_tasks(nch, nt_run, [&](size_t c, ThreadState&) {
     {
       std::unique_lock<std::mutex> lk(wmtx);
       wcv.wait(lk, [&] { return aborted || c < folded + window; });
@@ -506,39 +683,39 @@ void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, con
 
 void StoredJK::save(const std::filesystem::path& path) const {
   const Impl& m = *p_;
-  const auto hdr = expected_header(m.basis, m.omega, m.tau_b);
-  const uint64_t np = m.pairs.size();
-  std::filesystem::path tmp = path;
-  tmp += ".tmp";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) throw std::runtime_error("bite::StoredJK::save: cannot open " + tmp.string());
-    std::uint64_t h = kSeed;
-    auto w = [&](const void* data, size_t len) {
-      h = mix(h, data, len);
-      f.write(static_cast<const char*>(data), static_cast<std::streamsize>(len));
-    };
-    // shortcut: checksum and write are single-threaded (~GB/s); fine for the small systems this is for
-    for (const auto& seg : hdr) w(seg.second.data(), seg.second.size());  // same pieces as load() hashes
-    w(&np, sizeof(np));
-    w(&m.nval, sizeof(m.nval));
-    w(m.pairs.data(), m.pairs.size() * sizeof(PairIJ));
-    w(m.q.data(), m.q.size() * sizeof(double));
-    w(m.nq.data(), m.nq.size() * sizeof(uint64_t));
-    w(m.val.get(), static_cast<size_t>(m.nval) * sizeof(double));
-    f.write(reinterpret_cast<const char*>(&h), sizeof(h));
-    f.close();
-    if (!f) {
-      std::error_code ec;
-      std::filesystem::remove(tmp, ec);
-      throw std::runtime_error("bite::StoredJK::save: write failed: " + tmp.string());
-    }
+  if (!m.file.empty()) {  // streaming: copy the values through a buffer of the object's size
+    std::ifstream in(m.file, std::ios::binary);
+    if (!in || !in.seekg(static_cast<std::streamoff>(m.val_off)))
+      throw std::runtime_error("bite::StoredJK::save: cannot read " + m.file.string());
+    std::vector<double> buf(static_cast<size_t>(std::min<uint64_t>(m.buffer_bytes / sizeof(double), m.nval)));
+    write_file(path, m, [&](const auto& w) {
+      for (uint64_t done = 0; done < m.nval;) {
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(buf.size(), m.nval - done));
+        if (!in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(n * sizeof(double))))
+          throw std::runtime_error("bite::StoredJK::save: read failed: " + m.file.string());
+        w(buf.data(), n * sizeof(double));
+        done += n;
+      }
+    });
+    return;
   }
-  std::filesystem::rename(tmp, path);  // throws std::filesystem_error (a std::runtime_error)
+  write_file(path, m, [&](const auto& w) { w(m.val.get(), static_cast<size_t>(m.nval) * sizeof(double)); });
 }
 
 std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const Basis& orb, const ExecOptions& opt,
                                        size_t budget_bytes, std::string* reason) {
+  return open_file(path, orb, opt, budget_bytes, false, reason);
+}
+
+std::optional<StoredJK> StoredJK::open_streaming(const std::filesystem::path& path, const Basis& orb,
+                                                 const ExecOptions& opt, size_t buffer_bytes, std::string* reason) {
+  return open_file(path, orb, opt, buffer_bytes, true, reason);
+}
+
+/// load (stream = false: `bytes` is the budget for everything) or open_streaming (`bytes` = value buffer)
+std::optional<StoredJK> StoredJK::open_file(const std::filesystem::path& path, const Basis& orb, const ExecOptions& opt,
+                                            size_t bytes, bool stream, std::string* reason) {
+  const size_t budget_bytes = stream ? SIZE_MAX : bytes;
   std::error_code ec;
   const uint64_t fsize = std::filesystem::file_size(path, ec);
   std::ifstream f(path, std::ios::binary);
@@ -572,12 +749,25 @@ std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const 
   m->pairs.resize(np);
   m->q.resize(np);
   m->nq.resize(np);
-  m->val = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(nval));
-  std::uint64_t stored = 0;
   if (!rd(m->pairs.data(), np * sizeof(PairIJ)) || !rd(m->q.data(), np * sizeof(double)) ||
-      !rd(m->nq.data(), np * sizeof(uint64_t)) || !rd(m->val.get(), nval * sizeof(double)) ||
-      !f.read(reinterpret_cast<char*>(&stored), sizeof(stored)))
+      !rd(m->nq.data(), np * sizeof(uint64_t)))
     return fail(reason, "file truncated (payload)");
+  if (stream) {  // checksum the values through a buffer of at most `bytes` (whole doubles, see write_file)
+    m->file = path;
+    m->val_off = static_cast<uint64_t>(f.tellg());
+    m->buffer_bytes = bytes;
+    std::vector<double> buf(static_cast<size_t>(std::min<uint64_t>(std::max<size_t>(1, bytes / sizeof(double)), nval)));
+    for (uint64_t done = 0; done < nval;) {
+      const size_t n = static_cast<size_t>(std::min<uint64_t>(buf.size(), nval - done));
+      if (!rd(buf.data(), n * sizeof(double))) return fail(reason, "file truncated (payload)");
+      done += n;
+    }
+  } else {
+    m->val = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(nval));
+    if (!rd(m->val.get(), nval * sizeof(double))) return fail(reason, "file truncated (payload)");
+  }
+  std::uint64_t stored = 0;
+  if (!f.read(reinterpret_cast<char*>(&stored), sizeof(stored))) return fail(reason, "file truncated (payload)");
   if (stored != h) return fail(reason, "checksum mismatch (corrupted file)");
   for (uint64_t p = 0; p < np; ++p)
     if (m->pairs[p].i >= ns || m->pairs[p].j > m->pairs[p].i || m->nq[p] > p + 1 || !std::isfinite(m->q[p]) ||
@@ -586,6 +776,8 @@ std::optional<StoredJK> StoredJK::load(const std::filesystem::path& path, const 
   const Shells O(m->basis);
   m->finish(O);
   if (m->nval != nval) return fail(reason, "inconsistent payload (value count)");
+  if (stream)
+    if (auto why = buffer_too_small(*m, bytes)) return fail(reason, *why);
   return StoredJK(std::move(m));
 }
 
