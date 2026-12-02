@@ -136,6 +136,9 @@ The preset builds without OpenMP (drivers run serially). For threads install `li
 `-DBITE_OPENMP=SYSTEM -DOpenMP_ROOT=$(brew --prefix libomp)` to the configure line; programs that use the
 installed BITE then need `-DOpenMP_ROOT` as well.
 
+Building the tests needs Xcode 26 or newer (Apple clang 21): they read reference tables with floating-point
+`std::from_chars`, which the libc++ of Xcode 16.4 (Apple clang 17) does not provide.
+
 The macOS preset uses Apple's compiler and Accelerate. The steps above need no
 micromamba environment. `cmake -P cmake/Bootstrap.cmake` prepares the Intel MKL environment
 used by the Windows and Linux MKL builds and has been verified on those systems.
