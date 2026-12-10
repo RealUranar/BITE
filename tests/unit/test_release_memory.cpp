@@ -2,10 +2,12 @@
 // workspaces with the scratch of ecp and ao_values, pair-data arena pool, 4c scratch buffer) is freed;
 // drivers work (bit-identically) afterwards;
 // calling it twice, before any driver, and from another thread while no driver runs is safe; the ao_values
-// scratch kept by other live threads (not the releasing one) is freed too, and a thread that exits takes its
+// and ecp scratch kept by other live threads (not the releasing one) is freed too, also while those threads run
+// ecp calls (a state in use is skipped), and a thread that exits takes its
 // kept state with it. Also: the coulomb_4c direct-scatter fallback (forced through drv::force_4c_fallback) equals the packed path.
 #include <doctest.h>
 
+#include <atomic>
 #include <cstdio>
 #include <latch>
 #include <thread>
@@ -161,4 +163,82 @@ TEST_CASE("release_memory from one thread frees the ao_values scratch kept by ot
     CHECK(same(v1[t], ref));
     CHECK(same(v2[t], ref));
   }
+}
+
+TEST_CASE("release_memory from one thread frees the ecp scratch kept by other live threads (also while they run)") {
+  const auto at = testing::water();
+  const Basis orb = testing::load_basis(at, "def2-svp");
+  EcpCenter c;  // a made-up semi-local potential on the first atom
+  c.position = at[0].position;
+  c.atom = 0;
+  c.potential.lmax = 2;
+  c.potential.local = {{2, 1.0, -0.5}};
+  c.potential.semilocal = {{{2, 2.0, 3.0}}, {{2, 1.5, -1.0}}};
+  const std::vector<EcpCenter> cs{c};
+  const std::size_t n = orb.nbf();
+  std::vector<double> D(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) D[i * n + j] = 1.0 / (1.0 + static_cast<double>(i + j));
+  ExecOptions o;
+  o.nthreads = 1;  // the work runs on the calling thread, so the scratch is kept in that thread's slot
+  release_memory();
+  REQUIRE(drv::retained_bytes() == 0);
+  const std::vector<double> u = ecp(orb, cs, o), g = ecp_gradient(orb, cs, D, o);
+  const std::size_t one = drv::retained_bytes();  // the scratch (angular cache, gradient vectors) of one thread
+  MESSAGE("ecp scratch of one thread: " << one << " bytes");
+  REQUIRE(one > 0);
+  release_memory();
+  REQUIRE(drv::retained_bytes() == 0);
+
+  constexpr int nth = 3;
+  std::vector<std::vector<double>> u1(nth), g1(nth), u2(nth), g2(nth);
+  std::latch filled(nth), released(1);
+  std::vector<std::thread> ths;
+  for (int t = 0; t < nth; ++t)
+    ths.emplace_back([&, t] {
+      u1[t] = ecp(orb, cs, o);
+      g1[t] = ecp_gradient(orb, cs, D, o);
+      filled.count_down();
+      released.wait();  // alive (its thread_local slot registered) while the main thread releases
+      u2[t] = ecp(orb, cs, o);
+      g2[t] = ecp_gradient(orb, cs, D, o);
+    });
+  filled.wait();
+  CHECK(drv::retained_bytes() == nth * one);  // kept by the workers, none by this thread
+  release_memory();                          // called on a thread that never held their scratch
+  CHECK(drv::retained_bytes() == 0);
+  released.count_down();
+  for (auto& th : ths) th.join();
+  CHECK(drv::retained_bytes() == 0);  // the workers re-allocated and then exited: their slots are gone
+  for (int t = 0; t < nth; ++t) {
+    CHECK(same(u1[t], u));
+    CHECK(same(g1[t], g));
+    CHECK(same(u2[t], u));
+    CHECK(same(g2[t], g));
+  }
+
+  // releases racing with running ecp calls: a state in use is skipped, never freed under the call
+  constexpr int rounds = 20;
+  std::atomic<int> bad{0};
+  std::atomic<bool> stop{false};
+  std::vector<std::thread> run;
+  for (int t = 0; t < nth; ++t)
+    run.emplace_back([&] {
+      for (int r = 0; r < rounds; ++r) {
+        if (!same(ecp(orb, cs, o), u)) bad.fetch_add(1);
+        if (!same(ecp_gradient(orb, cs, D, o), g)) bad.fetch_add(1);
+      }
+    });
+  std::thread rel([&] {
+    while (!stop.load()) {
+      release_memory();
+      std::this_thread::yield();
+    }
+  });
+  for (auto& th : run) th.join();
+  stop.store(true);
+  rel.join();
+  CHECK(bad.load() == 0);
+  release_memory();
+  CHECK(drv::retained_bytes() == 0);
 }
