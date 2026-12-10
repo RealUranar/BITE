@@ -163,9 +163,12 @@ struct MOCoefficients {
 /// by threshold times the product of the four corresponding coefficient-column 1-norms, up to rounding.
 /// The result is bit-identical across thread counts for a fixed choice of coefficient matrices.
 /// One integral pass over the bra shell pairs a >= b (bra and ket pair symmetry). Working memory, in
-/// doubles, with d and T as for mo_eri_half below and R = max(d, min(64, max(out.size() / 2, 2^22) /
-/// ((nmo1 + nmo2) * nmo3 * nmo4))) rows per update of out:
+/// doubles, with d and T as for mo_eri_half below and R = max(d, min(64, M / ((nmo1 + nmo2) * nmo3 * nmo4)))
+/// rows per update of out, M = max(out.size() / 2, 2^22):
 ///   d * nbf * nmo3 * nmo4 + R * (nmo1 + nmo2) * nmo3 * nmo4 + T * (d^2 * nbf * nmo4 + d^4).
+/// That pass is used when R * nmo1 * nmo3 * nmo4 <= max(d * nmo2 * nmo3 * nmo4, M) and nmo1 * nmo3 * nmo4
+/// fits an int. Otherwise (nmo1 much larger than nmo2) mo_eri is mo_eri_half followed by the first-index
+/// product, with the memory of mo_eri_half and about twice the integral work.
 void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
             std::span<double> out, const ExecOptions& opt = {});
 

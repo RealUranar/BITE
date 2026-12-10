@@ -8,6 +8,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
+#include "drivers/mo_eri_plan.hpp"
 
 namespace bite {
 namespace {
@@ -162,7 +163,8 @@ void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoeff
 //         (nu mu| = (mu nu|, i.e. the bra pair (b, a) of the full sum)
 // Both parts of shell a are final after step a. They are added to out for a batch of consecutive shells at once
 // (up to batch_rows AO rows), so that out is streamed once per batch and part, not once per shell: the update
-// is a rank-(rows) product and memory-bound for small rows.
+// is a rank-(rows) product and memory-bound for small rows. When the high buffer would be too large or exceed
+// the BLAS int range (drivers/mo_eri_plan.hpp), mo_eri is mo_eri_half plus the first-index product instead.
 void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
             std::span<double> out, const ExecOptions& opt) {
   const size_t n = orb.nbf();
@@ -177,12 +179,28 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
 
   const size_t n134 = product(c1.nmo, n34);
   const int m1 = blas_size(c1.nmo), m2 = blas_size(c2.nmo), m34 = blas_size(n34), m234 = blas_size(n234);
+  // Batch of AO rows for the update of out: at most 64, within max(out / 2, 2^22) doubles, at least one shell.
+  const drv::MoEriPlan plan = drv::mo_eri_plan(Shells(orb).maxdim, n234, n134, out.size());
+  if (!plan.symmetric) {
+    // shortcut: the high buffer of the symmetric pass would exceed its bound (nmo1 much larger than nmo2) or
+    // the BLAS int range, so this runs the shell-ordered pass of f3438fc, about 4 quartet evaluations per
+    // unique one. A symmetric pass with the high part in MO-row slices would keep the factor 2 here.
+    mo_eri_half(orb, c2, c3, c4, [&](size_t a0, size_t na, std::span<const double> block) {
+      // Each group owns disjoint MO rows. AO shells enter every row in the same order, independent of the team.
+      constexpr size_t rows = 8;
+      drv::parallel_tasks((c1.nmo + rows - 1) / rows, opt.nthreads, [&](size_t group, ThreadState&) {
+        const size_t start = group * rows;
+        const double* src = c1.values.data() + a0 * c1.nmo + start;
+        la::gemm(true, false, static_cast<int>(std::min(rows, c1.nmo - start)), m234, static_cast<int>(na),
+                 1.0, src, m1, block.data(), m234, 1.0, out.data() + start * n234, m234, 1);
+      });
+    }, opt);
+    return;
+  }
   const int ld_high = blas_size(n134);
   const Setup setup(orb, c4, opt);
   const Shells& shells = setup.shells;
-  // Batch of AO rows for the update of out: at most 64, within max(out / 2, 2^22) doubles, at least one shell.
-  const size_t budget = std::max(out.size() / 2, size_t{1} << 22);
-  const size_t batch_rows = std::max(shells.maxdim, std::min<size_t>(64, budget / (n234 + n134)));
+  const size_t batch_rows = plan.batch_rows;
   auto ket = detail::result_buffer({shells.maxdim, n, n34});
   auto low = detail::result_buffer({batch_rows, n234});   // [row][q][rs]
   auto high = detail::result_buffer({batch_rows, n134});  // [row][p][rs]
