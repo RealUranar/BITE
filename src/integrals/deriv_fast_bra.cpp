@@ -8,6 +8,7 @@
 // as in ShellPairData::E, and the primitive pairs are those of the ordinary pair data (same screening).
 // The Hermite -> AO step uses a cached sparse recipe per (Angular, la, lb, side) (like pair_data.cpp's
 // block plans): products of three 1-D factors, scattered with the non-zero cart->sph coefficients.
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -71,11 +72,15 @@ TableLayout layout(int la, int lb) {
 
 // Recipe of the derivative block of one primitive pair (side 0: d/dA, 1: d/dB):
 //   block[h'][x*nr0 + fa*nfb + fb] = sum coef * Tx[ix] Ty[iy] Tz[iz],  nr0 = nfa*nfb, row stride nrp = round4(3 nr0)
+// Points and updates are stored in Hermite-index order (hb[h] .. hb[h+1] are the updates of row h'): the block
+// is written one h'-row at a time, so every update hits the L1-resident current row. (In cartesian-pair order
+// each update landed in a different row of the whole block, 142 KB for (ff), and missed L1.)
 struct DerivPlan {
   int nh1 = 0, nr0 = 0, nrp = 0;
-  std::vector<int> pix, piy, piz;   // points
-  std::vector<int> udst, up;        // updates
+  std::vector<int> pix, piy, piz;   // points, sorted by h'
+  std::vector<int> ur, up;          // updates: column x*nr0 + r within the h'-row, point index
   std::vector<double> ucoef;
+  std::vector<int> hb;              // [nh1 + 1] update range of each h'-row
 };
 
 // Indexed by BOTH angular momenta: only the differentiated shell is limited to deriv_max_l, the other one
@@ -107,6 +112,13 @@ const DerivPlan& deriv_plan(Angular ang, int side, int la, int lb) {
   const double* Cb = sph ? math::cart2sph_matrix(lb) : nullptr;
   std::vector<int> rows;
   std::vector<double> coefs;
+  // raw points in cartesian-pair order; emitted below sorted (stably) by h'
+  struct RawPoint {
+    int h, ix, iy, iz, ubeg, uend;
+  };
+  std::vector<RawPoint> pts;
+  std::vector<int> rcol;
+  std::vector<double> rcoef;
   for (int ca = 0; ca < nca; ++ca) {
     int pa[3];
     cart_powers(la, ca, pa[0], pa[1], pa[2]);
@@ -136,20 +148,33 @@ const DerivPlan& deriv_plan(Angular ang, int side, int la, int lb) {
               int pi[3];
               for (int d = 0; d < 3; ++d)
                 pi[d] = static_cast<int>(d == dx ? T.der(side, pa[d], pb[d], idx[d]) : T.plain(pa[d], pb[d], idx[d]));
-              const int pidx = static_cast<int>(np->pix.size());
-              np->pix.push_back(pi[0]);
-              np->piy.push_back(pi[1]);
-              np->piz.push_back(pi[2]);
-              const int h = md::box_index(L1, t, u, v);
+              RawPoint rp{static_cast<int>(md::box_index(L1, t, u, v)), pi[0], pi[1], pi[2],
+                          static_cast<int>(rcol.size()), 0};
               for (std::size_t e = 0; e < rows.size(); ++e) {
-                np->udst.push_back(h * np->nrp + dx * np->nr0 + rows[e]);
-                np->up.push_back(pidx);
-                np->ucoef.push_back(coefs[e]);
+                rcol.push_back(dx * np->nr0 + rows[e]);
+                rcoef.push_back(coefs[e]);
               }
+              rp.uend = static_cast<int>(rcol.size());
+              pts.push_back(rp);
             }
       }
     }
   }
+  std::stable_sort(pts.begin(), pts.end(), [](const RawPoint& x, const RawPoint& y) { return x.h < y.h; });
+  np->hb.assign(sz(np->nh1) + 1, 0);
+  for (const RawPoint& rp : pts) {
+    const int pidx = static_cast<int>(np->pix.size());
+    np->pix.push_back(rp.ix);
+    np->piy.push_back(rp.iy);
+    np->piz.push_back(rp.iz);
+    for (int e = rp.ubeg; e < rp.uend; ++e) {
+      np->ur.push_back(rcol[sz(e)]);
+      np->up.push_back(pidx);
+      np->ucoef.push_back(rcoef[sz(e)]);
+    }
+    np->hb[sz(rp.h) + 1] = static_cast<int>(np->ur.size());
+  }
+  for (int h = 0; h < np->nh1; ++h) np->hb[sz(h) + 1] = std::max(np->hb[sz(h) + 1], np->hb[sz(h)]);
   slot.store(np, std::memory_order_release);
   return *np;
 }
@@ -157,18 +182,23 @@ const DerivPlan& deriv_plan(Angular ang, int side, int la, int lb) {
 // block[h'][r] (nh1 x nrp, fully written) for one primitive pair; val: scratch of plan.pix.size()
 void build_block(const DerivPlan& dp, const double* Tx, const double* Ty, const double* Tz, double scale,
                  double* __restrict block, double* __restrict val) {
-  const std::size_t nblk = sz(dp.nh1) * sz(dp.nrp);
-  for (std::size_t i = 0; i < nblk; ++i) block[i] = 0.0;
   const int np = static_cast<int>(dp.pix.size());
   const int* __restrict ix = dp.pix.data();
   const int* __restrict iy = dp.piy.data();
   const int* __restrict iz = dp.piz.data();
   for (int i = 0; i < np; ++i) val[i] = scale * Tx[ix[i]] * Ty[iy[i]] * Tz[iz[i]];
-  const int nu = static_cast<int>(dp.udst.size());
-  const int* __restrict ud = dp.udst.data();
+  const int nh1 = dp.nh1;
+  const std::size_t nrp = sz(dp.nrp);
+  const int* __restrict hb = dp.hb.data();
+  const int* __restrict ur = dp.ur.data();
   const int* __restrict upp = dp.up.data();
   const double* __restrict uc = dp.ucoef.data();
-  for (int i = 0; i < nu; ++i) block[ud[i]] += uc[i] * val[upp[i]];
+  for (int h = 0; h < nh1; ++h) {
+    double* __restrict row = block + sz(h) * nrp;
+    for (std::size_t r = 0; r < nrp; ++r) row[r] = 0.0;
+    const int e = hb[h + 1];
+    for (int i = hb[h]; i < e; ++i) row[ur[i]] += uc[i] * val[upp[i]];
+  }
 }
 
 }  // namespace
@@ -181,8 +211,9 @@ DerivPair make_deriv_pair(const ShellView& a, const ShellView& b, Angular ang, u
   p.ang = ang;
   p.a = a;
   p.b = b;
-  p.base = make_shell_pair_data(a, b, ang, ws);
-  p.built = kPairNeedBase | (nA ? kPairNeedA : 0u) | (nB ? kPairNeedB : 0u);
+  const bool base_e = (need & kPairNoBaseE) == 0 || (!nA && !nB);
+  p.base = make_shell_pair_data(a, b, ang, ws, kPairThreshold, base_e);
+  p.built = (base_e ? kPairNeedBase : 0u) | (nA ? kPairNeedA : 0u) | (nB ? kPairNeedB : 0u);
   if (!nA && !nB) return p;
 
   const ShellPairData& B = p.base;

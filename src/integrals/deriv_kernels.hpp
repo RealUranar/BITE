@@ -123,7 +123,9 @@ enum : unsigned {
   kPairNeedB = 2u,     ///< derivative w.r.t. B
   kPairNeedBase = 4u,  ///< the plain pair (derivative w.r.t. the other centres of the integral)
   kPairNeedAll = 7u,
-  kPairNeedCombined = 8u  ///< with A|B: build ONLY the combined view dab (no da / db): four-centre drivers
+  kPairNeedCombined = 8u,  ///< with A|B: build ONLY the combined view dab (no da / db): four-centre drivers
+  kPairNoBaseE = 16u       ///< leave base.E / Eu / wc null (base not in `built`): single-use A-only or
+                           ///< B-only (ab|c) derivative, which reads only the derivative view
 };
 
 /// Coulomb derivative pair (Hermite method). `base` (the ordinary pair data, output Angular) is always

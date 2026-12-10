@@ -1013,3 +1013,38 @@ this branch and f3438fc give the same maxima:
 | decane (250 functions) | 2.1e-14 | 1.8e-14 | 6.8e-13 of 1960.6 | 7.4e-13 of 306.9 |
 | water18 (432) | 7.0e-15 | 2.2e-14 | 9.1e-13 of 6577.1 | 6.8e-12 of 803.3 |
 | eicosane (490) | 2.2e-14 | 2.1e-14 | 0 of 4843.9 | 1.8e-11 of 606.1 |
+
+## AKL007, 2026-12-10: single-use `int3c2e_ip1` blocks (issue #21, backlog K2)
+
+Shared node AKL016 (Xeon Platinum 8160), one thread pinned, `ab.sh` against f3438fc, n = 10 paired rounds,
+`deriv` suite (`bench/20261210-201945-p3-k2`). A cold call builds the derivative pair (base pair plus the
+derivative block over the L+1 Hermite box) and uses it once: (ff|g) K=1 took 58 us cold against 20 us with a prebuilt
+bra (libcint 30.5 us). The profile (`prof.sh`) put the derivative block build (`build_block`, `deriv_fast_bra.cpp`)
+first among the BITE functions. Changes: the block is written one Hermite row at a time (plan points and updates
+sorted stably by h'; before, every scattered update landed in another row of the 142 KB (ff) block and missed L1),
+and the single-use entry with only A or only B selected skips the plain Hermite -> AO block of the base pair, which
+`core3` does not read then. Blocks are bit-identical to f3438fc (1008 blocks: all seven centre masks, cold and
+prebuilt pairs, l <= 5, K <= 3, general contractions, coincident centres, cartesian and spherical).
+
+| Case | new / old [95 %] | BITE / libcint before -> after |
+|---|---|---|
+| (ff\|g) K=1 `int3c2e_ip1` | 0.850 [0.822, 0.878] | 1.90 -> 1.64 |
+| (ff\|g) K=3 | 0.795 [0.782, 0.808] | 1.21 -> 0.97 |
+| (dd\|f) K=1 | 0.919 [0.898, 0.941] | 1.62 -> 1.51 |
+| (dd\|f) K=3 | 0.907 [0.893, 0.921] | 0.72 -> 0.67 |
+| (dp\|h) K=1 / K=3 | 0.972 [0.962, 0.982] / 0.959 [0.940, 0.979] | 0.40 -> 0.39 / 0.37 -> 0.35 |
+| prebuilt bra, warm `DerivEngine` (no pair build timed) | 0.977 to 1.023, except (dd\|f) warm 1.045 [1.026, 1.065] | unchanged code path (layout / shared-node noise) |
+| benzene/def2-SVP+jkfit `int3c2e_ip1` (driver) | 1.005 [0.988, 1.022], no difference | 0.55 |
+| benzene/def2-SVP+jkfit 3c derivative drivers (`coulomb_3c_deriv_orb`, `_aux`, `coulomb_3c_gradient` RI-J; `bench/20261210-211034-p3-k2-drv3c`, AKL011) | 0.998 [0.977, 1.018], 0.999 [0.989, 1.008], 1.001 [0.975, 1.028]: no difference (pair build amortised over the auxiliary shells) | 0.42, 0.56, 0.12 |
+
+The warm `DerivEngine` (dd|f) row was re-measured on AKL011 with n = 20 (`bench/20261210-211545-p3-warm-ddf`): 1.056
+[1.043, 1.068]. Its functions were instruction-identical to f3438fc (normalised `llvm-objdump` per function); only their
+placement moved by 16-32 bytes modulo 64 behind the grown cold entry. With the hot (ab|c) derivative functions of
+`deriv_fast_coulomb.cpp` aligned to 64 bytes (`BITE_HOT_ALIGN`), the same comparison (`bench/20261210-211745-p3-align64`,
+AKL011, n = 20, all `int3c2e_ip1` rows) gave warm (dd|f) 1.013 [1.002, 1.024] and warm (ff|g) 0.999 [0.992, 1.005]; the cold
+gains are unchanged ((ff|g) K=1 0.864 [0.854, 0.873], K=3 0.798 [0.793, 0.802], (dd|f) K=1 0.919 [0.913, 0.926]).
+
+Tried and not kept (`bench/20261210-203400-p3-k2-v2`): a single-use path that contracts the cartesian derivative
+terms with the ket weights first and applies cart->sph last, so no derivative block is formed. It was slower than the
+change above except for (ff|g) K=3 (new / f3438fc: (dd|f) K=1 1.37, (dp|h) 1.24-1.32, (ff|g) K=1 1.04, (ff|g) K=3
+0.76); its accumulator over the ket columns lives in memory, one read-modify-write per point and column.

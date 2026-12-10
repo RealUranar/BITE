@@ -406,7 +406,7 @@ The block of one primitive pair is built by `build_block` from a cached per-clas
 
 **Mathematics.** $P - A = -(b/p)(A-B)$ and $P - B = (a/p)(A-B)$ exactly zero when $A = B$. $P$ itself is taken from the centre of the tighter primitive, $P = A + (P-A)$ if $a \ge b$, else $B + (P-B)$, so $P = A$ exactly when $A = B$. The same rule is used in the single-pair (`coulomb_3c_sv1`) and $(ss|s)$ paths of `coulomb_2c3c.cpp` and in `nuclear_batch.cpp`.
 
-Source: `src/integrals/pair_data.cpp` lines 456–491
+Source: `src/integrals/pair_data.cpp` lines 457–492
 ```cpp
       for (int x = 0; x < 3; ++x) {
         // P - A, P - B from the centre difference (exact zeros for coincident centres; the absolute form
@@ -869,7 +869,7 @@ $$\partial_{C_x}(ab|c) = -\sum_{k,h}E[k][h][\mathrm{row}]\,W_1[f][k, h + e_x] .$
 
 The minus sign comes from the dependence of $R$ on $\mathbf P - \mathbf C$ (header of `deriv_fast_coulomb.cpp`). For $(a|b)$, every $R$ index is shifted by $e_x$ to give $\partial_{A_x}$, and $\partial_B = -\partial_A$.
 
-Source: `src/integrals/deriv_fast_coulomb.cpp` lines 329–347
+Source: `src/integrals/deriv_fast_coulomb.cpp` lines 340–358
 ```cpp
   if (outC) {
     const int* __restrict sh = shift_plan(Lb).sh.data();
@@ -899,7 +899,7 @@ $$D^A_t(i,j) = 2a\,E_t^{i+1,j} - i\,E_t^{i-1,j}, \qquad D^B_t(i,j) = 2b\,E_t^{i,
 
 times the plain $y$, $z$ factors. Contraction and cart→sph are folded in exactly as in `ShellPairData::E`, over the same screened primitive pairs.
 
-Source: `src/integrals/deriv_fast_bra.cpp` lines 224–234
+Source: `src/integrals/deriv_fast_bra.cpp` lines 255–265
 ```cpp
       md::hermite_e_1d_from(la + 1, lb + 1, B.inv_2p[k], -eb / p * XAB, ea / p * XAB, d == 0 ? B.Kab[k] : 1.0, Td);
       for (int i = 0; i <= la; ++i)
@@ -914,10 +914,13 @@ Source: `src/integrals/deriv_fast_bra.cpp` lines 224–234
           }
 ```
 
-The result is stored as `ShellPairData` views with $L = l_a+l_b+1$ and rows $[x][\mathrm{row}]$ ($3n_\mathrm{rows}$, or $6n_\mathrm{rows}$ for A and B together). The unmodified energy kernels consume these views, so one kernel call gives all three directions with one $R$ evaluation. $(ab|cd)$ derivatives are `coulomb_4c` over derivative views. Translational invariance supplies the remaining centre ($(ab|c)$: $\partial_B = -(\partial_A + \partial_C)$, computed as `B[e] = -(A[e] + C[e])` in `deriv_fast_coulomb.cpp` lines 495–503, where one `core3` call yields $\partial_A$ and $\partial_C$; $(ab|cd)$: $\partial_D = -(\partial_A+\partial_B+\partial_C)$).
+The result is stored as `ShellPairData` views with $L = l_a+l_b+1$ and rows $[x][\mathrm{row}]$ ($3n_\mathrm{rows}$, or $6n_\mathrm{rows}$ for A and B together). The unmodified energy kernels consume these views, so one kernel call gives all three directions with one $R$ evaluation. $(ab|cd)$ derivatives are `coulomb_4c` over derivative views. Translational invariance supplies the remaining centre ($(ab|c)$: $\partial_B = -(\partial_A + \partial_C)$, computed as `B[e] = -(A[e] + C[e])` in `deriv_fast_coulomb.cpp` lines 507–515, where one `core3` call yields $\partial_A$ and $\partial_C$; $(ab|cd)$: $\partial_D = -(\partial_A+\partial_B+\partial_C)$).
 
 #### Plan cache (defect D2)
-The recipe of the derivative block (`DerivPlan`) is cached per (Angular, side, $l_a$, $l_b$). D2 (`verification.md`): the cache was sized $[\texttt{deriv\_max\_l}+1]^2$, although only the differentiated shell is limited to $l \le 9$; an $l = 10$ partner read another class's plan or corrupted the heap. The table `g_dplans[2][2][kMaxL + 1][kMaxL + 1]` is now sized by `kMaxL = max_angular_momentum` (`deriv_fast_bra.cpp` lines 81–85).
+The recipe of the derivative block (`DerivPlan`) is cached per (Angular, side, $l_a$, $l_b$). D2 (`verification.md`): the cache was sized $[\texttt{deriv\_max\_l}+1]^2$, although only the differentiated shell is limited to $l \le 9$; an $l = 10$ partner read another class's plan or corrupted the heap. The table `g_dplans[2][2][kMaxL + 1][kMaxL + 1]` is now sized by `kMaxL = max_angular_momentum` (`deriv_fast_bra.cpp` lines 86–90).
+
+#### Block build order and the single-use pair
+`build_block` of `deriv_fast_bra.cpp` writes the derivative block one Hermite row $h'$ at a time: the plan stores its points and updates sorted (stably) by $h'$, with the update range of every row, so all updates of a row hit the row just zeroed in L1. In cartesian-pair order every update landed in another row of the whole block (nherm$(L+1)\times 3n_\mathrm{rows}$ doubles, 142 KB for $(ff)$) and missed L1. The per-destination summation order is unchanged, so the blocks are bit-identical to the old order. The single-use entry `coulomb_3c_deriv(a, b, c, ...)` with only A or only B selected passes `kPairNoBaseE`: `core3` then reads just the derivative view (no Hermite shift for C, no translational invariance), so the plain Hermite $\to$ AO block of the base pair is not built (`make_shell_pair_data(..., with_e = false)`).
 
 #### Overlap derivative as one quadrature pass
 
@@ -976,7 +979,7 @@ Kernels usually make one allocation and carve it into all buffers, each part rou
 - **D3** (`workspace.hpp`): requests above $2^{58}$ doubles (`kMaxDoubles`) throw `std::bad_alloc`. Before, $(n+7)\,\&\,\sim7$ and $n\cdot$`sizeof(double)` could wrap a huge request (for example a negative `int` cast to `size_t`) to a tiny block.
 - **D4**: huge general contractions overflowed `int` sizes. `Basis` now throws `std::invalid_argument` when `ncontr * ncart(l)` does not fit in `int`, and `make_shell_pair_data` throws `std::length_error` when the function-pair count exceeds `INT_MAX/8` (derivative views use $6\,n_\mathrm{rows}$):
 
-Source: `src/integrals/pair_data.cpp` lines 405–409
+Source: `src/integrals/pair_data.cpp` lines 406–410
 ```cpp
   // row counts are int (derivative views use 6 * nrows): refuse pairs whose function-pair count cannot be
   // represented instead of wrapping around (huge general contractions)

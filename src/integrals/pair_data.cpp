@@ -384,7 +384,8 @@ ShellPairData build_one(const ShellView& a, Angular ang, Workspace& ws, bool ful
 }
 
 // Two-centre builder.
-ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double threshold) {
+ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double threshold,
+                         bool with_e) {
   check_l(a);
   check_l(b);
   ShellPairData d;
@@ -514,6 +515,7 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   d.prim_a = pa;
   d.prim_b = pb;
   d.E1 = E1;
+  if (!with_e) return d;  // E, Eu, wc stay null
 
   // Hermite -> AO matrix with coefficients and cart->sph folded in
   const int nh = d.nherm;
@@ -720,8 +722,8 @@ struct KetTables {
 }  // namespace
 
 ShellPairData make_shell_pair_data(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws,
-                                   double threshold) {
-  return build_pair(a, b, ang, ws, threshold);
+                                   double threshold, bool with_e) {
+  return build_pair(a, b, ang, ws, threshold, with_e);
 }
 
 ShellPairData make_one_centre_data(const ShellView& a, Angular ang, Workspace& ws, bool with_hermite) {

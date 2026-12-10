@@ -147,9 +147,11 @@ struct ShellPairData {
 
 /// Builds the pair data of shells (a, b) for output type ang (see header). Arrays come from ws.
 /// threshold: relative primitive-pair screening threshold (0 = keep every non-zero pair).
+/// with_e = false leaves E, Eu and wc null (primitive arrays, bounds and E1 only): for single-use callers
+/// that never read the Hermite -> AO block (make_deriv_pair for an A-only or B-only derivative).
 /// Throws std::invalid_argument for l outside [0, 10].
 ShellPairData make_shell_pair_data(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws,
-                                   double threshold = kPairThreshold);
+                                   double threshold = kPairThreshold, bool with_e = true);
 
 /// One-centre variant for a single (auxiliary) shell (see header). Arrays come from ws.
 /// with_hermite = false (default) leaves E and E1 null: the 2c/3c kernels only need the primitive
