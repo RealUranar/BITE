@@ -20,8 +20,9 @@
 //  or Q_ab Q_cd * w < threshold,  w = max( max|D_ab|, max|D_cd| [J],  max|D_ac|,|D_ad|,|D_bc|,|D_bd| [K] )
 // (block maxima over all densities; only the requested matrices enter w). Each skipped quartet changes an
 // element of J or K by at most nfunc^2 * threshold * max(1, max|D|). Default threshold 1e-14; measured
-// deviation from the unscreened build <= 1e-15 relative to max|J|, max|K|; at 1e-12 / 1e-9 the absolute
-// error is <= 8e-13 / 8e-10 (tests/ref/test_contracted_jk.cpp, water dimer 10 A apart).
+// deviation from the unscreened build (screening plus the rounding of the other summation order) up to
+// 2.2e-14 relative to max|J|, max|K| (def2-SVP core densities of decane, water18, eicosane, 2026-12-10); at
+// 1e-12 / 1e-9 the absolute error is <= 8e-13 / 8e-10 (tests/ref/test_contracted_jk.cpp, water dimer 10 A apart).
 // Screening::off() computes every unique quartet.
 //
 // REPRODUCIBILITY. Quartets are split into chunks independent of the thread count; every chunk
