@@ -402,7 +402,7 @@ Quiet run, i9-13900, 22:00 to 06:30, load 4 to 9 %, 63 jobs, 0 failed. Tables wi
   28 agent worktrees and branches removed afterwards; two kept (libecpint reference, fused gradient kernel).
 - Deleted 2026-11-30 with their benchmark sides and new-against-old tests: `drv::ao_values_v0`, `pnucp_v0`,
   `coulomb_4c_gradient_v0`, `StoredJK` `contract_v0`, `point_potential_v0` / `_v1`, `contract_point_potential_v0` /
-  `_v1`, `b_tensor_pairs_v0` / `_v1`. KEPT: `b_tensor_packed_v0` / `_v1` with bench sides and test, until row 16 is settled.
+  `_v1`, `b_tensor_pairs_v0` / `_v1`. KEPT: `b_tensor_packed_v0` / `_v1` with bench sides and test, until row 16 is settled. Deleted 2026-12-10 (row 16 settled).
 
 ## Linux and macOS, as reported by the DUSK session (2026-11-28; nothing of this was run in this repository)
 

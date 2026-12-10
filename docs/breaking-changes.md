@@ -22,6 +22,12 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- The internal comparison paths `bite::drv::b_tensor_packed_v0` and `bite::drv::b_tensor_packed_v1` (not in a
+  public header; declared only by the benchmark and one test) are deleted, with their benchmark sides and test.
+  Backlog row 16 is settled: on AKL007 the benzene case shows no difference against `_v0` at 1 to 24 threads.
+  Use `DensityFitter::b_tensor_packed`; neither DUSK nor NoSpherA2 calls them. `apply_inverse_root` now uses
+  128-row blocks when naux > 2048, so B tensors of such fits change in the last bits (largest relative
+  deviation 9.5e-14 of max|B|).
 - The C++ shell-block methods `Engine::overlap(a, b, c)` and `DerivEngine::overlap(a, b, c)` are now
   named `overlap_3c(a, b, c)`, matching the tensor driver and C API. Rename three-argument engine calls.
   The two-argument methods keep their names. Both engines mark their returned integral spans

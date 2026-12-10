@@ -20,10 +20,6 @@
 using namespace bite;
 using namespace bite::testing;
 
-namespace bite::drv {  // the previous transformation (src/drivers/density_fit.cpp)
-void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
-}  // namespace bite::drv
-
 namespace {
 
 bool same_bits(const Vec& a, const Vec& b) {
@@ -248,17 +244,4 @@ TEST_CASE("fixed metric threading reproduces the inverse root, B tensor and fit 
     CHECK(same_bits(f1.fit(s.orb, D), f4.fit(s.orb, D)));
   }
   CHECK_THROWS_AS(DensityFitter(s.aux, {}, -1), std::invalid_argument);
-}
-
-TEST_CASE("b_tensor: packed transform agrees with the 64-row dtrmm version (v1)") {
-  const Sys s;
-  for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
-    const DensityFitter fit(s.aux, fit_opts(2, solver));
-    const Vec B = fit.b_tensor_packed(s.orb);
-    Vec V(B.size());
-    drv::b_tensor_packed_v1(fit, s.orb, V.data());
-    const double rel = max_diff(B, V) / max_abs_of(B);
-    MESSAGE("packed: max |new - v1| / max |new| = " << rel);
-    CHECK(rel <= 1e-12);
-  }
 }
