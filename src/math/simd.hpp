@@ -63,6 +63,35 @@
 #define BITE_SIMD_INLINE inline
 #endif
 
+// Lambdas called in hot loops: GCC does not always inline them (large unrolled bodies exceed its growth limits),
+// and the out-of-line copy reloads every by-reference capture after each store. Placed after `noexcept`.
+// Empty for clang, which inlines them already (its code stays as it was).
+#if defined(__GNUC__) && !defined(__clang__)
+#define BITE_LAMBDA_INLINE __attribute__((always_inline))
+#else
+#define BITE_LAMBDA_INLINE
+#endif
+
+// Register tiles (accumulator arrays indexed by compile-time loop bounds): GCC 11 keeps such arrays in memory
+// and stores every accumulator in each iteration of the reduction loop unless the constant-bound loops are
+// unrolled early. Placed before those `for` statements. Empty for clang (its code stays as it was).
+#if defined(__GNUC__) && !defined(__clang__)
+#define BITE_UNROLL_FULL _Pragma("GCC unroll 16")
+#else
+#define BITE_UNROLL_FULL
+#endif
+
+// GCC fallbacks below (no __builtin_elementwise_*): AVX intrinsics with the same per-lane result, so a GCC build
+// does not split vectors into scalar lanes. BITE_SIMD_GCC_AVX selects them; clang never takes these branches.
+// shortcut: GCC 11 builds are still about 1.1-1.2x slower than clang for Boys mmax=0, the four-centre kernel on
+// small molecules and a few small three-centre classes (not looked at; docs/optimization-backlog.md row 17, #31).
+#if BITE_SIMD_WIDTH == 4 && defined(__AVX__) && !defined(__clang__)
+#include <immintrin.h>
+#define BITE_SIMD_GCC_AVX 1
+#else
+#define BITE_SIMD_GCC_AVX 0
+#endif
+
 #ifdef __has_builtin
 #define BITE_SIMD_HAS_BUILTIN(x) __has_builtin(x)
 #else
@@ -86,7 +115,9 @@ using vmask = bool;
 
 // ---- construction / memory ----------------------------------------------------------------
 BITE_SIMD_INLINE vd set1(double x) noexcept {
-#if BITE_SIMD_WIDTH > 1
+#if BITE_SIMD_GCC_AVX
+  return vd{x, x, x, x};  // vbroadcastsd (the lane loop below gives an unpack + permute with GCC)
+#elif BITE_SIMD_WIDTH > 1
   vd r;
   for (int l = 0; l < width; ++l) r[l] = x;
   return r;
@@ -167,6 +198,8 @@ BITE_SIMD_INLINE vd floor(vd a) noexcept {
 #if BITE_SIMD_WIDTH > 1
 #if BITE_SIMD_HAS_BUILTIN(__builtin_elementwise_floor)
   return __builtin_elementwise_floor(a);
+#elif BITE_SIMD_GCC_AVX
+  return _mm256_round_pd(a, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);  // the lane loop gives 4 vroundsd with GCC
 #else
   vd r;
   for (int l = 0; l < width; ++l) r[l] = __builtin_floor(a[l]);
@@ -216,7 +249,9 @@ BITE_SIMD_INLINE vmask mask_not(vmask m) noexcept {
 BITE_SIMD_INLINE vd min(vd a, vd b) noexcept { return select(lt(b, a), b, a); }
 BITE_SIMD_INLINE vd max(vd a, vd b) noexcept { return select(lt(a, b), b, a); }
 BITE_SIMD_INLINE bool any(vmask m) noexcept {
-#if BITE_SIMD_WIDTH > 1
+#if BITE_SIMD_GCC_AVX
+  return !_mm256_testz_si256((__m256i)m, (__m256i)m);  // some bit set == OR of the lanes != 0
+#elif BITE_SIMD_WIDTH > 1
   std::int64_t r = 0;
   for (int l = 0; l < width; ++l) r |= m[l];
   return r != 0;
@@ -225,7 +260,10 @@ BITE_SIMD_INLINE bool any(vmask m) noexcept {
 #endif
 }
 BITE_SIMD_INLINE bool all(vmask m) noexcept {
-#if BITE_SIMD_WIDTH > 1
+#if BITE_SIMD_GCC_AVX
+  // comparison masks (lanes all-ones or zero): every lane set == every bit set
+  return _mm256_testc_si256((__m256i)m, _mm256_set1_epi64x(-1));
+#elif BITE_SIMD_WIDTH > 1
   std::int64_t r = -1;
   for (int l = 0; l < width; ++l) r &= m[l];
   return r != 0;
@@ -258,8 +296,8 @@ BITE_SIMD_INLINE vd pow2i(vi k) noexcept { return as_vd((k + set1i(1023)) << 52)
 #define BITE_SHUF2(a, b, i0, i1) __builtin_shufflevector(a, b, i0, i1)
 #define BITE_SHUF4(a, b, i0, i1, i2, i3) __builtin_shufflevector(a, b, i0, i1, i2, i3)
 #else
-#define BITE_SHUF2(a, b, i0, i1) __builtin_shuffle(a, b, (vi){i0, i1})
-#define BITE_SHUF4(a, b, i0, i1, i2, i3) __builtin_shuffle(a, b, (vi){i0, i1, i2, i3})
+#define BITE_SHUF2(a, b, i0, i1) __builtin_shuffle(a, b, (::bite::simd::vi){i0, i1})
+#define BITE_SHUF4(a, b, i0, i1, i2, i3) __builtin_shuffle(a, b, (::bite::simd::vi){i0, i1, i2, i3})
 #endif
 #endif
 
@@ -288,7 +326,14 @@ BITE_SIMD_INLINE vd gather(const double* base, vi idx) noexcept {
 /// Loads 2 consecutive doubles from each of W row pointers and transposes:
 ///   out[c] lane l = rows[l][c],  c = 0, 1.
 BITE_SIMD_INLINE void load2_transpose(const double* const* rows, vd* out) noexcept {
-#if BITE_SIMD_WIDTH == 4
+#if BITE_SIMD_GCC_AVX
+  // two 128-bit loads per register (GCC compiles the memcpy halves below into stack stores and a 256-bit
+  // reload, which stalls on store forwarding)
+  const vd u0 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(rows[0])), _mm_loadu_pd(rows[2]), 1);
+  const vd u1 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(rows[1])), _mm_loadu_pd(rows[3]), 1);
+  out[0] = BITE_SHUF4(u0, u1, 0, 4, 2, 6);
+  out[1] = BITE_SHUF4(u0, u1, 1, 5, 3, 7);
+#elif BITE_SIMD_WIDTH == 4
   vd u0, u1;  // u0 = r0[0] r0[1] r2[0] r2[1], u1 = r1[0] r1[1] r3[0] r3[1]
   std::memcpy(reinterpret_cast<char*>(&u0), rows[0], 16);
   std::memcpy(reinterpret_cast<char*>(&u0) + 16, rows[2], 16);

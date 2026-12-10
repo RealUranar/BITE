@@ -40,6 +40,7 @@
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 #include "math/boys.hpp"
+#include "math/simd.hpp"
 #include "md/hermite.hpp"
 #include "md/hermite_box.hpp"
 
@@ -71,6 +72,8 @@ inline v4d v4_fma(v4d a, v4d b, v4d c) noexcept {
 #else
   return a * b + c;
 #endif
+#elif BITE_SIMD_WIDTH == 4 && BITE_SIMD_HW_FMA
+  return simd::fma_exact(a, b, c);  // GCC: fused like the clang branch (was a * b + c: other results, two ops)
 #else
   return a * b + c;
 #endif
@@ -94,18 +97,18 @@ template <int CW, int RW>
 inline void gemm_block(int ktot, const double* __restrict W, std::size_t wst, const double* __restrict E,
                        std::size_t est, double* __restrict X, std::size_t xst) noexcept {
   v4d acc[CW][RW];
-  for (int c = 0; c < CW; ++c)
-    for (int r = 0; r < RW; ++r) acc[c][r] = v4_zero();
+  BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) acc[c][r] = v4_zero();
   for (int k = 0; k < ktot; ++k) {
     v4d e[RW];
-    for (int r = 0; r < RW; ++r) e[r] = v4_load(E + sz(k) * est + 4 * sz(r));
-    for (int c = 0; c < CW; ++c) {
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) e[r] = v4_load(E + sz(k) * est + 4 * sz(r));
+    BITE_UNROLL_FULL for (int c = 0; c < CW; ++c) {
       const v4d w = v4_set1(W[sz(c) * wst + sz(k)]);
-      for (int r = 0; r < RW; ++r) acc[c][r] = v4_fma(w, e[r], acc[c][r]);
+      BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) acc[c][r] = v4_fma(w, e[r], acc[c][r]);
     }
   }
-  for (int c = 0; c < CW; ++c)
-    for (int r = 0; r < RW; ++r) v4_store(X + sz(c) * xst + 4 * sz(r), acc[c][r]);
+  BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) v4_store(X + sz(c) * xst + 4 * sz(r), acc[c][r]);
 }
 
 template <int CW>

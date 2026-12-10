@@ -905,3 +905,49 @@ All outputs in these comparisons were bit-identical.
 
 The high-order (ii|ii) cases are omitted from this table because the Clang-built libcint reported
 Rys quadrature warnings. The original GCC 11.5 versus Clang 22 cluster timing remains a separate comparison.
+
+## AKL007: GCC 11.5 against clang 22 (issue #31)
+
+Release `bite_bench`, `x86-64-v3`, MKL + Intel OpenMP, 1 thread, both compilers from the same tree
+(f3438fc), suites `3c,4c,micro,batch`, one Slurm job on a shared node (AKL008, 2 cpus, pinned to cpu 0; a
+second benchmark job ran on the same node, so the intervals are wide), 5 rounds with the binaries in
+rotating order, 2026-12-10. Ratio = GCC / clang of the bite time (geometric mean of the per-round ratios,
+95 % t interval). "Before": GCC build of f3438fc; "after": with the GCC paths of this change. The clang
+objects are unchanged by the change (identical disassembly of all 54 library objects). The GCC outputs are
+bit-identical to the GCC build before the change and to the clang build for water/cc-pVTZ (ab|cd) and
+benzene def2-SVP / def2-universal-jkfit (ab|P) (dumped through the C++ API, 1 thread).
+
+| Case | GCC / clang before | GCC / clang after |
+|---|---:|---:|
+| all 42 cases, geometric mean | 1.494 | 1.032 |
+| 4c water/cc-pVTZ (ab\|cd) | 1.780 [1.511, 2.096] | 1.135 [1.103, 1.167] |
+| 4c water/def2-SVP (ab\|cd) | 1.504 [1.307, 1.730] | 1.105 [1.053, 1.159] |
+| 4c benzene/def2-SVP (ab\|cd) | 1.443 [1.191, 1.748] | 1.019 [0.893, 1.163] |
+| 3c water/def2-svp+jkfit (ab\|P) | 1.219 [1.192, 1.247] | 1.077 [1.011, 1.148] |
+| 3c benzene/def2-svp+jkfit (ab\|P) | 1.180 [1.156, 1.204] | 1.016 [0.976, 1.057] |
+| 3c benzene/def2-tzvp+jkfit (ab\|P) a>=b | 1.149 [1.125, 1.174] | 1.016 [0.985, 1.048] |
+| micro (dd\|dd) to (ii\|ii), K=1 and 3 (8 cases) | 2.18–2.55 | 0.95–1.08 (no difference) |
+| micro (dd\|f) K=3 / (ss\|s) K=3 | 1.308 / 1.117 | 1.143 [1.010, 1.293] / 1.121 [1.055, 1.191] |
+| batch Boys mmax=0 | 2.276 [2.102, 2.464] | 1.219 [1.092, 1.360] |
+| batch Boys mmax=4 to 24 | 1.71–2.26 | 1.00–1.09 (no difference) |
+| `unit.test_pair_data` (whole test, 1 thread) | 1.806 [1.750, 1.864] | 1.081 [0.928, 1.260] |
+
+Causes found in the GCC objects (GCC 11 has none of clang's `__builtin_elementwise_*`):
+- register tiles (`gemm_tile`, `gemm1_tile`, `gemm_block`, the 3c batch and derivative tiles): GCC kept the
+  accumulator arrays in memory and stored every accumulator in each iteration of the reduction loop (8 extra
+  stores per 8 FMAs). Early full unrolling of the constant-bound loops (`BITE_UNROLL_FULL`) lets it keep them
+  in registers;
+- `simd::floor` became four `vroundsd` plus shuffles (Boys grid index);
+- `load2_transpose` assembled each register from two 16-byte `memcpy` halves through the stack; the 256-bit
+  reload stalled on store forwarding (Boys table rows);
+- `any` / `all` moved the four lanes into general registers; `set1` of a run-time value was an unpack plus
+  permute instead of `vbroadcastsd`;
+- the lambdas of the compile-time Hermite recursion (`propagate_t`) stayed out of line, so every
+  by-reference capture was reloaded after each store (`BITE_LAMBDA_INLINE`);
+- `v4_fma` in `coulomb_2c3c.cpp` was `a * b + c` (two roundings) for GCC, fused for clang; it is fused for GCC
+  too now;
+- `store_block` in `ao_grid.cpp` used the 4x4 transpose only with clang (not in these suites).
+
+A variant without the GCC-only one-vector Boys path for mmax <= 4 (`boys_simd.cpp`) was no better (geometric
+mean 1.043 against 1.032), so that path stays. Still slower with GCC: Boys mmax=0, the four-centre kernel on
+water (1.1) and two small three-centre micro cases (backlog row 17).

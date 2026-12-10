@@ -100,22 +100,26 @@ template <int NV, int L, class Sink>
 BITE_SIMD_INLINE void propagate_t(const double* seeds, const vd* X, const vd* Y, const vd* Z, double* buf0,
                                     double* buf1, Sink& sink) noexcept {
   static constexpr int CH = NV * W;
-  [&]<int... M>(std::integer_sequence<int, M...>) {
+  [&]<int... M>(std::integer_sequence<int, M...>) BITE_LAMBDA_INLINE {
     (
-        [&] {
+        [&]() BITE_LAMBDA_INLINE {
           constexpr int m = L - M;  // L, L-1, ..., 0
           const double* src = (m & 1) ? buf0 : buf1;
           double* dst = (m & 1) ? buf1 : buf0;
           const double* sm = seeds + m * CH;
           if constexpr (m == 0) {
             for (int j = 0; j < NV; ++j) sink(0, j, simd::load(sm + j * W));
-            [&]<int... K>(std::integer_sequence<int, K...>) { (level_t<NV, K + 1>(src, X, Y, Z, sink), ...); }(
-                std::make_integer_sequence<int, L>{});
+            [&]<int... K>(std::integer_sequence<int, K...>) BITE_LAMBDA_INLINE {
+              (level_t<NV, K + 1>(src, X, Y, Z, sink), ...);
+            }(std::make_integer_sequence<int, L>{});
           } else {
-            auto st = [dst](int h, int j, vd v) noexcept { simd::store(dst + sz(h) * CH + j * W, v); };
+            auto st = [dst](int h, int j, vd v) noexcept BITE_LAMBDA_INLINE {
+              simd::store(dst + sz(h) * CH + j * W, v);
+            };
             for (int j = 0; j < NV; ++j) st(0, j, simd::load(sm + j * W));
-            [&]<int... K>(std::integer_sequence<int, K...>) { (level_t<NV, K + 1>(src, X, Y, Z, st), ...); }(
-                std::make_integer_sequence<int, L - m>{});
+            [&]<int... K>(std::integer_sequence<int, K...>) BITE_LAMBDA_INLINE {
+              (level_t<NV, K + 1>(src, X, Y, Z, st), ...);
+            }(std::make_integer_sequence<int, L - m>{});
           }
         }(),
         ...);

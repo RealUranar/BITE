@@ -601,7 +601,7 @@ Three forms of the inner step exist. (i) `ys1`: an $s$-type inner pair with one 
 
 **Mathematics.** None. Rounding policy: the project compiles with `-ffp-contract=off`, so the compiler never fuses on its own. `fmadd` fuses exactly where the hardware has FMA, using the same rule as the scalar `boys.cpp`. `fma_exact` always fuses and is used only for error-free transformations.
 
-Source: `src/math/simd.hpp` lines 144–149
+Source: `src/math/simd.hpp` lines 175–180
 ```cpp
 BITE_SIMD_INLINE vd fmadd(vd a, vd b, vd c) noexcept {
 #if BITE_SIMD_HW_FMA
@@ -611,7 +611,7 @@ BITE_SIMD_INLINE vd fmadd(vd a, vd b, vd c) noexcept {
 #endif
 ```
 
-The width $W$ is chosen at compile time (lines 28–38): 4 with AVX, 2 with SSE2 or NEON, 1 otherwise or when forced by `BITE_SIMD_WIDTH`. `vd` is a GNU vector-extension type of $W$ doubles (plain `double` for $W = 1$), so every routine compiles to scalar code in the width-1 build. Width 8 exists only when forced. AVX-512 is not used. The only raw intrinsic is the AVX2 gather.
+The width $W$ is chosen at compile time (lines 28–38): 4 with AVX, 2 with SSE2 or NEON, 1 otherwise or when forced by `BITE_SIMD_WIDTH`. `vd` is a GNU vector-extension type of $W$ doubles (plain `double` for $W = 1$), so every routine compiles to scalar code in the width-1 build. Width 8 exists only when forced. AVX-512 is not used. Raw intrinsics are the AVX2 gather and, for GCC (which lacks clang's `__builtin_elementwise_*`), AVX replacements of per-lane loops (`sqrt`, `floor`, `any`, `all`, `set1`, `load2_transpose`; `BITE_SIMD_GCC_AVX`) with the same per-lane results. Two GCC-only macros (empty for clang) fix GCC 11 code generation: `BITE_LAMBDA_INLINE` forces hot lambdas inline, `BITE_UNROLL_FULL` unrolls the constant-bound loops of register tiles early so that their accumulators stay in registers.
 
 #### Batched Hermite integrals (`hermite_batch`, `hermite_scaled_batch`)
 
@@ -1520,7 +1520,7 @@ The packed buffer is cached for the next call (`ScratchCache`, one per process) 
 
 **Problem.** Outputs much larger than the caches are written once and not read again by the driver. Ordinary stores first read each cache line (read for ownership) and evict useful data.
 
-**Code.** `simd::stream_copy` (`src/math/simd.hpp` lines 345–364): ordinary stores up to the first 64-byte boundary of `dst`, then `__builtin_nontemporal_store` of two 32-byte vectors per line, then ordinary stores for the tail. Whole 64-byte lines are written with non-temporal stores; the partial lines at both ends with ordinary stores. Values are copied bit for bit. The drivers use it when the whole output is at least `kStreamBytes` = 32 MiB (`drivers.cpp`, for the 3c layouts and for dense $(ab|cd)$). Every task ends with `stream_fence()` (a sequentially consistent fence) so that the stores are ordered before the task's completion becomes visible. Without GNU vector builtins the function is a plain `memcpy`.
+**Code.** `simd::stream_copy` (`src/math/simd.hpp` lines 390–409): ordinary stores up to the first 64-byte boundary of `dst`, then `__builtin_nontemporal_store` of two 32-byte vectors per line, then ordinary stores for the tail. Whole 64-byte lines are written with non-temporal stores; the partial lines at both ends with ordinary stores. Values are copied bit for bit. The drivers use it when the whole output is at least `kStreamBytes` = 32 MiB (`drivers.cpp`, for the 3c layouts and for dense $(ab|cd)$). Every task ends with `stream_fence()` (a sequentially consistent fence) so that the stores are ordered before the task's completion becomes visible. Without GNU vector builtins the function is a plain `memcpy`.
 
 **Error.** Exact (bit copy).
 
@@ -1866,7 +1866,7 @@ The same holds for `coulomb_3c`, `coulomb_4c`, `build_jk`, the contracted Coulom
 
 **Code.**
 
-Source: `cmake/Options.cmake` lines 184–197
+Source: `cmake/Options.cmake` lines 199–212
 ```cpp
 # Warnings, arch and fp-contract on every target; runtime + BLAS on the library
 # (PUBLIC, so test executables inherit them). Never -ffast-math.
@@ -1887,7 +1887,7 @@ function(bite_apply_options tgt)
 - **`-ffp-contract=off`** on every target. The compiler may not fuse `a*b + c` on its own. Fused operations appear only where the code asks for them (`simd.hpp`: `fmadd` is fused where the target has hardware FMA, with the same rule as the scalar Boys code so that scalar and batched results can match bit for bit; `fma_exact` is always fused, for error-free transformations). The batched kernels rely on this when they state that every element is the same FMA chain regardless of the list (section 6.3).
 - **No `-ffast-math`** (comment above). No reassociation, so fixed summation orders (`dot4`, four partial sums in `hermite_density`, fixed horizontal sums in `jp_tile`) stay fixed.
 - **`BITE_ARCH`**: `portable` (no `-march`), `x86-64-v3` (AVX2 + FMA; default on x86-64 except Apple) or `native`. With AVX the SIMD width is 4 doubles, with SSE2 or NEON 2, else 1 (`simd.hpp`); AVX-512 is not used unless the width is forced.
-- **OpenMP runtime** (`BITE_OPENMP`): `IOMP` (Intel runtime from the project environment; default on Windows), `SYSTEM` (the compiler's own; default on Linux), `LLVM`, or `OFF` (default on macOS; drivers run serially and ignore `nthreads`). One interface target carries the single runtime to link. MKL uses `intel_thread` threading with IOMP and the sequential variant with `LLVM` or `OFF`, to keep a single OpenMP runtime in the process.
+- **OpenMP runtime** (`BITE_OPENMP`): `IOMP` (Intel runtime from the project environment; default on Windows), `SYSTEM` (the compiler's own; default on Linux), `LLVM`, or `OFF` (default on macOS; drivers run serially and ignore `nthreads`). One interface target carries the single runtime to link. MKL uses `intel_thread` threading with IOMP and the sequential variant with `LLVM` or `OFF`, to keep a single OpenMP runtime in the process. GCC has no `-fopenmp=<runtime>`: with `IOMP` it compiles with `-fopenmp` and links only libiomp5, which provides the `GOMP_*` entry points.
 - **Aliasing.** Hot loops keep bounds in locals and use `__restrict` because clang-cl compiles with `-fno-strict-aliasing` (comments in `coulomb_3c_batch.cpp` and other kernels).
 
 **Error.** Bit-identical results are claimed for different thread counts of one build, not between builds with different compiler, `BITE_ARCH` or OpenMP setting (`docs/guide.md` §7).

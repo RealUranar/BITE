@@ -104,17 +104,17 @@ template <int CW, int RW>
 void gemm_tile(int K, const double* __restrict A, std::size_t lda, const double* __restrict B, std::size_t ldb,
                double* __restrict C, std::size_t ldc) noexcept {
   T4 c[CW][RW];
-  for (int x = 0; x < CW; ++x)
-    for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
+  BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
   for (int k = 0; k < K; ++k) {
     T4 b[RW];
-    for (int r = 0; r < RW; ++r) b[r] = t4_load(B + sz(k) * ldb + 4 * sz(r));
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) b[r] = t4_load(B + sz(k) * ldb + 4 * sz(r));
     const double* __restrict a = A + sz(k) * lda;
-    for (int x = 0; x < CW; ++x)
-      for (int r = 0; r < RW; ++r) t4_fma(a[x], b[r], c[x][r]);
+    BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+      BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) t4_fma(a[x], b[r], c[x][r]);
   }
-  for (int x = 0; x < CW; ++x)
-    for (int r = 0; r < RW; ++r) t4_store(C + sz(x) * ldc + 4 * sz(r), c[x][r]);
+  BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) t4_store(C + sz(x) * ldc + 4 * sz(r), c[x][r]);
 }
 
 template <int CW>

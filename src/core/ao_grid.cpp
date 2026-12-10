@@ -55,16 +55,16 @@ inline void store_rows(const vd* v, int n, int nv, double* dst, std::size_t stri
 /// 4 x 4 register transposes, so that every row receives whole vectors.
 inline void store_block(const vd* v, std::size_t n, int nv, double* dst, std::size_t stride) {
   std::size_t m = 0;
-#if BITE_SIMD_WIDTH == 4 && defined(__clang__)
+#if BITE_SIMD_WIDTH == 4  // BITE_SHUF4: __builtin_shufflevector (clang), __builtin_shuffle (GCC 11)
   if (nv == 4)
     for (; m + 4 <= n; m += 4) {
       const vd a = v[m], b = v[m + 1], c = v[m + 2], d = v[m + 3];
-      const vd t0 = __builtin_shufflevector(a, b, 0, 4, 2, 6), t1 = __builtin_shufflevector(a, b, 1, 5, 3, 7);
-      const vd t2 = __builtin_shufflevector(c, d, 0, 4, 2, 6), t3 = __builtin_shufflevector(c, d, 1, 5, 3, 7);
-      simd::store(dst + m, __builtin_shufflevector(t0, t2, 0, 1, 4, 5));
-      simd::store(dst + stride + m, __builtin_shufflevector(t1, t3, 0, 1, 4, 5));
-      simd::store(dst + 2 * stride + m, __builtin_shufflevector(t0, t2, 2, 3, 6, 7));
-      simd::store(dst + 3 * stride + m, __builtin_shufflevector(t1, t3, 2, 3, 6, 7));
+      const vd t0 = BITE_SHUF4(a, b, 0, 4, 2, 6), t1 = BITE_SHUF4(a, b, 1, 5, 3, 7);
+      const vd t2 = BITE_SHUF4(c, d, 0, 4, 2, 6), t3 = BITE_SHUF4(c, d, 1, 5, 3, 7);
+      simd::store(dst + m, BITE_SHUF4(t0, t2, 0, 1, 4, 5));
+      simd::store(dst + stride + m, BITE_SHUF4(t1, t3, 0, 1, 4, 5));
+      simd::store(dst + 2 * stride + m, BITE_SHUF4(t0, t2, 2, 3, 6, 7));
+      simd::store(dst + 3 * stride + m, BITE_SHUF4(t1, t3, 2, 3, 6, 7));
     }
 #endif
   store_rows(v + m, static_cast<int>(n - m), nv, dst + m, stride);

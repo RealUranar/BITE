@@ -118,11 +118,11 @@ void gemm_tile(int nseg, const Seg* __restrict seg, std::size_t ais, std::size_t
                std::size_t i0, std::size_t j0, double* __restrict C, std::size_t ldc, bool acc) noexcept {
   T4 c[CW][RW];
   if (acc) {
-    for (int x = 0; x < CW; ++x)
-      for (int r = 0; r < RW; ++r) c[x][r] = t4_load(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r));
+    BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+      BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) c[x][r] = t4_load(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r));
   } else {
-    for (int x = 0; x < CW; ++x)
-      for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
+    BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+      BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
   }
   for (int s = 0; s < nseg; ++s) {
     const double* __restrict A = seg[s].a + i0 * ais;
@@ -130,15 +130,15 @@ void gemm_tile(int nseg, const Seg* __restrict seg, std::size_t ais, std::size_t
     const int kn = seg[s].kn;
     for (int k = 0; k < kn; ++k) {
       T4 b[RW];
-      for (int r = 0; r < RW; ++r) b[r] = t4_load(B + sz(k) * ldb + 4 * sz(r));
-      for (int x = 0; x < CW; ++x) {
+      BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) b[r] = t4_load(B + sz(k) * ldb + 4 * sz(r));
+      BITE_UNROLL_FULL for (int x = 0; x < CW; ++x) {
         const double a = A[sz(x) * ais + sz(k) * aks];
-        for (int r = 0; r < RW; ++r) t4_fma(a, b[r], c[x][r]);
+        BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) t4_fma(a, b[r], c[x][r]);
       }
     }
   }
-  for (int x = 0; x < CW; ++x)
-    for (int r = 0; r < RW; ++r) t4_store(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r), c[x][r]);
+  BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) t4_store(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r), c[x][r]);
 }
 
 template <int CW>
@@ -393,31 +393,31 @@ void gemm1_tile(int nl, const double* __restrict R, std::size_t ldr, const int* 
                 const double* __restrict EY, std::size_t estride, const int* __restrict idx, int nhy,
                 const double* __restrict sgn, std::size_t nrp, int h0, std::size_t j0, double* __restrict Wt) noexcept {
   T4 c[CW][RW];
-  for (int x = 0; x < CW; ++x)
-    for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
+  BITE_UNROLL_FULL for (int x = 0; x < CW; ++x)
+    BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) c[x][r] = t4_zero();
   for (int h2 = 0; h2 < nhy; ++h2) {
     const double* __restrict rx[CW];
-    for (int x = 0; x < CW; ++x) rx[x] = R + sz(idx[sz(h0 + x) * sz(nhy) + sz(h2)]) * ldr;
+    BITE_UNROLL_FULL for (int x = 0; x < CW; ++x) rx[x] = R + sz(idx[sz(h0 + x) * sz(nhy) + sz(h2)]) * ldr;
     const double* __restrict Bh = EY + sz(h2) * nrp + j0;
     for (int s = 0; s < nl; ++s) {
       const double* __restrict B = Bh + sz(ls[s]) * estride;
       T4 b[RW];
-      for (int q = 0; q < RW; ++q) b[q] = t4_load(B + 4 * sz(q));
-      for (int x = 0; x < CW; ++x) {
+      BITE_UNROLL_FULL for (int q = 0; q < RW; ++q) b[q] = t4_load(B + 4 * sz(q));
+      BITE_UNROLL_FULL for (int x = 0; x < CW; ++x) {
         const double a = rx[x][s];
-        for (int q = 0; q < RW; ++q) t4_fma(a, b[q], c[x][q]);
+        BITE_UNROLL_FULL for (int q = 0; q < RW; ++q) t4_fma(a, b[q], c[x][q]);
       }
     }
   }
-  for (int x = 0; x < CW; ++x) {
+  BITE_UNROLL_FULL for (int x = 0; x < CW; ++x) {
     if (sgn[h0 + x] < 0.0) {
-      for (int q = 0; q < RW; ++q) {
+      BITE_UNROLL_FULL for (int q = 0; q < RW; ++q) {
         T4 z = t4_zero();
         t4_fma(-1.0, c[x][q], z);
         c[x][q] = z;
       }
     }
-    for (int q = 0; q < RW; ++q) t4_store(Wt + sz(h0 + x) * nrp + j0 + 4 * sz(q), c[x][q]);
+    BITE_UNROLL_FULL for (int q = 0; q < RW; ++q) t4_store(Wt + sz(h0 + x) * nrp + j0 + 4 * sz(q), c[x][q]);
   }
 }
 
