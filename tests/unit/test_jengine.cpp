@@ -29,14 +29,22 @@ namespace {
 using Vec = std::vector<double>;
 using kernel::ShellPairData;
 
+// Both return NaN if any input is NaN: std::max(m, NaN) returns m and silently hid NaN results (issue #34).
 double maxabs(std::span<const double> v) {
   double m = 0.0;
-  for (double x : v) m = std::max(m, std::fabs(x));
+  for (double x : v) {
+    if (std::isnan(x)) return x;
+    m = std::max(m, std::fabs(x));
+  }
   return m;
 }
 double maxdiff(std::span<const double> a, std::span<const double> b) {
   double m = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::fabs(a[i] - b[i]));
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const double d = std::fabs(a[i] - b[i]);
+    if (std::isnan(d)) return d;
+    m = std::max(m, d);
+  }
   return m;
 }
 
@@ -164,5 +172,59 @@ TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coin
       MESSAGE((ang == Angular::Spherical ? "spherical" : "cartesian")
               << " omega " << omega << ": worst rel. error gamma " << worst_g << ", J " << worst_j);
     }
+  }
+}
+
+namespace {
+// Fills the whole (single-block) arena with v and releases it again: by the stack discipline the next
+// allocations get exactly this memory, so every uninitialised read sees v (no library hook needed).
+void poison(kernel::Workspace& w, double v) {
+  kernel::Workspace::Scope s(w);
+  const std::size_t n = w.capacity();
+  double* p = w.alloc(n);
+  std::fill(p, p + n, v);
+}
+}  // namespace
+
+// Regression (issue #34): lane_tables(omega = 0) left R lanes [roundup(nl, simd::width), r8(nl)) unwritten;
+// the J-engine reads them (8 slots per step) multiplied by 0, so inf/NaN in reused workspace memory became NaN
+// in J. Only builds with simd::width < 8 (portable 2, AVX2 4) could fail before the fix.
+TEST_CASE("J-engine: results independent of the workspace contents (poisoned arena)") {
+  constexpr std::size_t kArena = std::size_t{1} << 18;  // 2 MiB each; must not grow (checked below)
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Setup su = make_setup(ang, ang == Angular::Spherical ? 11 : 12);
+    kernel::Workspace ws;
+    std::vector<ShellPairData> cd;
+    for (std::size_t k = 0; k < su.aux.nshell(); ++k) cd.push_back(kernel::make_one_centre_data(su.aux.shell(k), ang, ws));
+    std::vector<int> order(cd.size());
+    for (std::size_t k = 0; k < cd.size(); ++k) order[k] = static_cast<int>(k);
+    std::mt19937_64 rng(7);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+    const std::size_t naux = su.aux.nbf();
+    kernel::Workspace w0(kArena), wi(kArena), wn(kArena);
+    for (double omega : {0.0, 0.4})
+      for (std::size_t i = 0; i < su.bra.nshell(); ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+          kernel::Workspace::Scope scope(ws);
+          const ShellPairData ab = kernel::make_shell_pair_data(su.bra.shell(i), su.bra.shell(j), ang, ws);
+          Vec Dp(static_cast<std::size_t>(ab.nrows)), coef(naux);
+          for (double& v : Dp) v = u(rng);
+          for (double& v : coef) v = u(rng);
+          poison(w0, 0.0);
+          poison(wi, HUGE_VAL);
+          poison(wn, std::nan(""));
+          const PairResult r0 = run_pair(ab, cd, su.aux, order, 1, Dp, coef, omega, w0);
+          const PairResult ri = run_pair(ab, cd, su.aux, order, 1, Dp, coef, omega, wi);
+          const PairResult rn = run_pair(ab, cd, su.aux, order, 1, Dp, coef, omega, wn);
+          REQUIRE(w0.capacity() == kArena);  // no growth: all memory handed out was poisoned
+          REQUIRE(wi.capacity() == kArena);
+          REQUIRE(wn.capacity() == kArena);
+          INFO(std::string(ang == Angular::Spherical ? "sph" : "cart") << " omega " << omega << " pair (" << i << "," << j << ")");
+          CHECK(std::all_of(r0.j_je.begin(), r0.j_je.end(), [](double x) { return std::isfinite(x); }));
+          CHECK(ri.j_je == r0.j_je);
+          CHECK(rn.j_je == r0.j_je);
+          CHECK(ri.g_je == r0.g_je);
+          CHECK(rn.g_je == r0.g_je);
+        }
   }
 }

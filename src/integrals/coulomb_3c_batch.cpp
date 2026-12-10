@@ -304,9 +304,12 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
       PCx[s] = PCy[s] = PCz[s] = scale[s] = 0.0;
     }
     md::hermite_r_batch_scaled(L0, sz(nl), alpha, PCx, PCy, PCz, scale, R, ldr, scratch);
-    if (!reduce)
-      for (int h = 0; h < nh0; ++h)
-        for (std::size_t s = r8(sz(nl)); s < ldr; ++s) R[sz(h) * ldr + s] = 0.0;
+    // the batch writes lanes only up to nl rounded to simd::width, so for W < 8 the lanes up to r8(nl) keep
+    // stale workspace contents; consumers read 8 lanes at a time and multiply the padding by 0, which turns
+    // inf/NaN left in the workspace into NaN (issue #34). Zero every padding lane of every row.
+    // shortcut: unbenchmarked zeroing loop (backlog 17); letting the batch write all r8(nl) lanes would avoid it
+    for (int h = 0; h < nh0; ++h)
+      for (std::size_t s = sz(nl); s < ldr; ++s) R[sz(h) * ldr + s] = 0.0;
   } else {
     md::hermite_r_batch(L0, sz(nl), alpha, PCx, PCy, PCz, omega, R, ldr, scratch);
     for (int h = 0; h < nh0; ++h) {
