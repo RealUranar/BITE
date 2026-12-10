@@ -1048,3 +1048,19 @@ Tried and not kept (`bench/20261210-203400-p3-k2-v2`): a single-use path that co
 terms with the ket weights first and applies cart->sph last, so no derivative block is formed. It was slower than the
 change above except for (ff|g) K=3 (new / f3438fc: (dd|f) K=1 1.37, (dp|h) 1.24-1.32, (ff|g) K=1 1.04, (ff|g) K=3
 0.76); its accumulator over the ket columns lives in memory, one read-modify-write per point and column.
+
+## AKL007, 2026-12-10: `ri_jk_gradient` with range separation (issue #17, S5)
+
+INDICATIVE: head node under load (load average 10-15), best of 5, not an A/B. def2-SVP / def2-universal-jkfit, one
+RHF-like term (rank-nocc density, cj 0.5, ck -0.25 for J+K; ck empty for J only). The J-only call is exactly the existing
+`coulomb_3c_gradient` + `coulomb_2c_gradient` pair. omega 0.3 runs on the eigen path (168 / 325 dropped columns).
+
+| System (n, naux, nocc) | threads | omega 0: J / J+K | omega -0.3 (erfc): J / J+K | omega 0.3 (erf): J / J+K |
+|---|---|---|---|---|
+| benzene (114, 558, 21) | 1 | 0.197 / 0.665 s | 0.424 / 1.131 s (1.70) | 0.219 / 0.711 s (1.07) |
+| benzene | 8 | 0.029 / 0.108 s | 0.058 / 0.167 s (1.55) | 0.032 / 0.112 s (1.04) |
+| decane (250, 1146, 41) | 1 | 1.40 / 5.87 s | 3.19 / 9.58 s (1.63) | 1.65 / 6.43 s (1.09) |
+| decane | 8 | 0.200 / 1.005 s | 0.444 / 1.509 s (1.50) | 0.225 / 1.063 s (1.06) |
+
+In brackets: J+K time relative to omega 0. erfc costs about twice the 1/r operator in the J helpers (erfc Boys
+function); erf costs 5-10 % more.

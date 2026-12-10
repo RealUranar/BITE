@@ -228,4 +228,32 @@ void coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::size_t ndens, co
 std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::span<const double> D,
                                       const ExecOptions& opt = {});
 
+// ---- RI-J/K nuclear gradient at fixed densities ------------------------------------------------------
+// out[3 A + x] = sum_t cj[t] d/dR_{A,x} Tr(D_t J[D_t]) + ck[t] d/dR_{A,x} Tr(D_t K[D_t])
+// with J, K from the RI integrals (mn|ls) ~= sum_PQ (mn|P) [M^-1]_PQ (Q|ls), M = (P|Q), auxiliary basis fit.aux()
+// and the fitter's (pseudo-)inverse; the RI analogue of coulomb_4c_gradient (bite/derivatives.hpp) with
+// Da = Db = D. Total derivative w.r.t. atom A: orbital AND auxiliary functions on A (Shell::atom; every shell of
+// both bases needs 0 <= atom < natom). D: nterm x nbf x nbf row-major, symmetrised first; cj, ck: nterm entries
+// or nullptr (all zero). out ([natom][3]) is overwritten. Examples: RHF: one term cj = 1/2, ck = -ax/4; UHF:
+// Dtot with cj = 1/2, Dalpha and Dbeta with ck = -ax/2; a range-separated exchange part is a second call with a
+// fitter of that omega.
+// Operator: opt.omega as for every Coulomb class (0: 1/r; > 0: erf(w r)/r; < 0: erfc(|w| r)/r), for (mn|P),
+// (P|Q) and their derivatives; it must equal fit.options().exec.omega, which fixed the metric.
+// std::invalid_argument: metric not FitMetric::Coulomb, conserve_charge set, opt.omega != the fitter's omega,
+// orb / aux Angular differ, a shell atom outside [0, natom), l > 9 of a differentiated shell, null pointers.
+// Eigen path of the fitter (info().ndropped > 0; expected for omega > 0): the result is the derivative with the
+// kept eigen-space held fixed, not the exact derivative of the pseudo-inverse energy.
+// J part: coulomb_3c_gradient and coulomb_2c_gradient with c = fit.fit(D_t) (identical to calling them). K part:
+// D_t = C diag(s) C^T by eigen-decomposition (|lambda| > 1e-12 max|lambda| kept, rank r_t), half-transformed
+// three-index integrals, Z = (ij|.) M^-1, then one three-index derivative pass with the weight
+// Gamma_mnP = sum ck s_i s_j C_mi C_nj Z_ij,P formed per shell pair and one two-index pass with
+// G = sum ck s_i s_j Z_ij Z_ij^T. Memory: R nbf naux + 2 max r_t^2 naux + naux^2 doubles (R = sum of r_t).
+// Screening (opt.screening) as coulomb_3c_gradient for the three-index pass; the two-index pass is exact.
+void ri_jk_gradient(const Basis& orb, const DensityFitter& fit, std::size_t nterm, const double* D, const double* cj,
+                    const double* ck, int natom, double* out, const ExecOptions& opt = {});
+/// nterm = D.size() / nbf^2; cj, ck empty (all zero) or nterm entries; natom = 1 + max atom index of both bases.
+std::vector<double> ri_jk_gradient(const Basis& orb, const DensityFitter& fit, std::span<const double> D,
+                                   std::span<const double> cj, std::span<const double> ck,
+                                   const ExecOptions& opt = {});
+
 }  // namespace bite
