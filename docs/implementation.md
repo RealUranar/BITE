@@ -398,7 +398,7 @@ is the product density of output functions $\phi_{\kappa_a f_a}\phi_{\kappa_b f_
 $E[k][h][f_a f_b] = d_{\kappa_a p}\, d_{\kappa_b q}\sum_{c_a,c_b} C^{(l_a)}_{f_a c_a} C^{(l_b)}_{f_b c_b}\, E^{x}_{t}E^{y}_{u}E^{z}_{v}$.
 The layout is `E[(k*nherm + h)*nrows_pad + row]` with `h` the box index and `nrows_pad` a multiple of 4 (zero rows). The primitive arrays ($p$, $1/(2p)$, $\mathbf P$, $K_{ab}$, bound, primitive indices) are SoA. For general contractions the builder also keeps the coefficient-free blocks `Eu` and the coefficient products `wc`, because $E$ factorises per primitive pair; the 4c kernel uses them for large classes.
 
-The block of one primitive pair is built by `build_block` from a cached per-class recipe (`BlockPlan`, one per (Angular, $l_a$, $l_b$)): a list of products $E^x E^y E^z$ ("points"), then a list of scatter updates `block[udst] += ucoef * val[up]` with the non-zero cart→sph coefficient products. The build is branch-free (`pair_data.cpp` lines 228–246).
+The block of one primitive pair is built by `build_block` from a cached per-class recipe (`BlockPlan`, one per (Angular, $l_a$, $l_b$)): a list of products $E^x E^y E^z$ ("points"), grouped by cartesian component pair $(c_a, c_b)$, and the scatter updates `block[udst] += ucoef * val[up]` with the non-zero cart→sph coefficient products. For $l_a, l_b \le 2$ the same recipe is generated at compile time (`fixed::Recipe`, `pair_data.cpp` lines 122–281) and runs as straight-line code with constant offsets; `block_plan` checks once per class that it equals the run-time recipe. Larger classes run the recipe group by group, with the rows and weights of a group in registers and one packed index word per point (lines 418–477). Every block entry receives at most one contribution per group, in group order, so all forms give the same bits as the flat update list (AKL007 2026-12-11: single-use (dd\|f) K=1 0.825 of the flat build, see `benchmarks.md`).
 
 #### P−A, P−B from centre differences (defect D1)
 
@@ -406,7 +406,7 @@ The block of one primitive pair is built by `build_block` from a cached per-clas
 
 **Mathematics.** $P - A = -(b/p)(A-B)$ and $P - B = (a/p)(A-B)$ exactly zero when $A = B$. $P$ itself is taken from the centre of the tighter primitive, $P = A + (P-A)$ if $a \ge b$, else $B + (P-B)$, so $P = A$ exactly when $A = B$. The same rule is used in the single-pair (`coulomb_3c_sv1`) and $(ss|s)$ paths of `coulomb_2c3c.cpp` and in `nuclear_batch.cpp`.
 
-Source: `src/integrals/pair_data.cpp` lines 457–492
+Source: `src/integrals/pair_data.cpp` lines 687–722
 ```cpp
       for (int x = 0; x < 3; ++x) {
         // P - A, P - B from the centre difference (exact zeros for coincident centres; the absolute form
@@ -443,7 +443,7 @@ $$B_k = w_k \Big(\frac{\pi}{p_k}\Big)^{3/2}\max_{(c_a, c_b)}\prod_{d=x,y,z}\ \su
 
 a charge-like size of the pair density in which each Hermite component is weighted by the growth of its potential derivatives. The maximum runs over actual component pairs $(c_a, c_b)$, not over each direction separately (the header explains that the separate maximum inflated the bound of tight high-$l$ primitives and made the relative cut unsafe). For an $s$–$s$ pair or a single candidate, $B_k = w_k K_{ab}(\pi/p_k)^{3/2}$. $\tau$ = `kPairThreshold` = 1e-20 (`pair_data.hpp` line 98); $\tau = 0$ disables the test.
 
-Source: `src/integrals/pair_data.cpp` lines 256–271
+Source: `src/integrals/pair_data.cpp` lines 487–502
 ```cpp
   for (int d = 0; d < 3; ++d)
     for (int i = 0; i <= la; ++i)
@@ -477,7 +477,7 @@ $$f = \sum_j w_j[\kappa][p]\sum_{h'}\mathrm{Int}_j[f][h']\,\Lambda_{h'}(\mathbf 
 
 with exponent-independent tables $\mathrm{Int}_j$. Spherical shells have only $j = 0$, and $\mathrm{Int}_0 = C^{(l)}$. All $h'$ of one group have the same parity, so the ket sign $(-1)^{|h'|}$ is the constant $(-1)^{l}$.
 
-Source: `src/integrals/pair_data.cpp` lines 327–333
+Source: `src/integrals/pair_data.cpp` lines 558–564
 ```cpp
     // (2q)^-l and q^j by repeated multiplication
     double base = 1.0;
@@ -979,7 +979,7 @@ Kernels usually make one allocation and carve it into all buffers, each part rou
 - **D3** (`workspace.hpp`): requests above $2^{58}$ doubles (`kMaxDoubles`) throw `std::bad_alloc`. Before, $(n+7)\,\&\,\sim7$ and $n\cdot$`sizeof(double)` could wrap a huge request (for example a negative `int` cast to `size_t`) to a tiny block.
 - **D4**: huge general contractions overflowed `int` sizes. `Basis` now throws `std::invalid_argument` when `ncontr * ncart(l)` does not fit in `int`, and `make_shell_pair_data` throws `std::length_error` when the function-pair count exceeds `INT_MAX/8` (derivative views use $6\,n_\mathrm{rows}$):
 
-Source: `src/integrals/pair_data.cpp` lines 406–410
+Source: `src/integrals/pair_data.cpp` lines 636–640
 ```cpp
   // row counts are int (derivative views use 6 * nrows): refuse pairs whose function-pair count cannot be
   // represented instead of wrapping around (huge general contractions)
