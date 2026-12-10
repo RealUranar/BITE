@@ -824,7 +824,9 @@ void case_drvderiv(Ctx& cx, Rng& r) {
   const int natom = static_cast<int>(sys.atoms.size());
   const int L = 2 * maxL(orb) + 1;
   DerivEngine de(ang);
-  const ExecOptions o1 = exec(1, w, {}), ok = exec(nt, w, {});
+  // The drv_deriv checks compare against an unscreened reference, so the threaded run must not screen either: the default
+  // absolute screening (1e-14) legitimately drops elements like 4.7e-18 (seed 1 case 129 maxl 5 failed with rel.err 8e-9).
+  const ExecOptions o1 = exec(1, w, {}), ok = exec(nt, w, Screening::off());
   // ---- overlap / kinetic: ip1 drivers vs DerivEngine, and gradients from them
   for (int kind = 0; kind < 2; ++kind) {
     const std::string nm = kind == 0 ? "S" : "T";
