@@ -539,6 +539,9 @@ void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
     need = kPairNeedA;
   else if (mask & kDerivB)
     need = kPairNeedB;
+  // A only or B only: core3 reads just the derivative view (no Hermite shift for C, no B = -(A + C)),
+  // so the single-use pair skips the plain Hermite -> AO block
+  if (mask == kDerivA || mask == kDerivB) need |= kPairNoBaseE;
   if (c.l > deriv_max_l && (mask & kDerivC))
     throw std::invalid_argument("bite::kernel::coulomb_3c_deriv: differentiated shell has l > deriv_max_l");
   Workspace::Scope scope(ws);

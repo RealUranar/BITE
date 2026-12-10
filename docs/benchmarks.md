@@ -905,3 +905,30 @@ All outputs in these comparisons were bit-identical.
 
 The high-order (ii|ii) cases are omitted from this table because the Clang-built libcint reported
 Rys quadrature warnings. The original GCC 11.5 versus Clang 22 cluster timing remains a separate comparison.
+
+## AKL007, 2026-12-10: single-use `int3c2e_ip1` blocks (issue #21, backlog K2)
+
+Shared node AKL016 (Xeon Platinum 8160), one thread pinned, `ab.sh` against f3438fc, n = 10 paired rounds,
+`deriv` suite (`bench/20261210-201945-p3-k2`). A cold call builds the derivative pair (base pair plus the
+derivative block over the L+1 Hermite box) and uses it once: (ff|g) K=1 took 58 us cold against 20 us with a prebuilt
+bra (libcint 30.5 us). The profile (`prof.sh`) put the derivative block build (`build_block`, `deriv_fast_bra.cpp`)
+first among the BITE functions. Changes: the block is written one Hermite row at a time (plan points and updates
+sorted stably by h'; before, every scattered update landed in another row of the 142 KB (ff) block and missed L1),
+and the single-use entry with only A or only B selected skips the plain Hermite -> AO block of the base pair, which
+`core3` does not read then. Blocks are bit-identical to f3438fc (1008 blocks: all seven centre masks, cold and
+prebuilt pairs, l <= 5, K <= 3, general contractions, coincident centres, cartesian and spherical).
+
+| Case | new / old [95 %] | BITE / libcint before -> after |
+|---|---|---|
+| (ff\|g) K=1 `int3c2e_ip1` | 0.850 [0.822, 0.878] | 1.90 -> 1.64 |
+| (ff\|g) K=3 | 0.795 [0.782, 0.808] | 1.21 -> 0.97 |
+| (dd\|f) K=1 | 0.919 [0.898, 0.941] | 1.62 -> 1.51 |
+| (dd\|f) K=3 | 0.907 [0.893, 0.921] | 0.72 -> 0.67 |
+| (dp\|h) K=1 / K=3 | 0.972 [0.962, 0.982] / 0.959 [0.940, 0.979] | 0.40 -> 0.39 / 0.37 -> 0.35 |
+| prebuilt bra, warm `DerivEngine` (no pair build timed) | 0.977 to 1.023, except (dd\|f) warm 1.045 [1.026, 1.065] | unchanged code path (layout / shared-node noise) |
+| benzene/def2-SVP+jkfit `int3c2e_ip1` (driver) | 1.005 [0.988, 1.022], no difference | 0.55 |
+
+Tried and not kept (`bench/20261210-203400-p3-k2-v2`): a single-use path that contracts the cartesian derivative
+terms with the ket weights first and applies cart->sph last, so no derivative block is formed. It was slower than the
+change above except for (ff|g) K=3 (new / f3438fc: (dd|f) K=1 1.37, (dp|h) 1.24-1.32, (ff|g) K=1 1.04, (ff|g) K=3
+0.76); its accumulator over the ket columns lives in memory, one read-modify-write per point and column.
