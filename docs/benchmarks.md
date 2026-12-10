@@ -798,6 +798,50 @@ The largest absolute difference in the half-transformed tensor was 3.2e-13. This
 individual batches at six threads. The 23-thread cluster result in the end-to-end DUSK HF run still
 needs a retest with the same three transform paths.
 
+### B-tensor time on AKL007
+
+AKL007, shared Xeon Platinum 8160 nodes, 2026-12-10, clang 22, MKL 2026.2 + Intel OpenMP, def2-SVP +
+def2-universal-jkfit, `bite_bench --suite scf --filter b_tensor_breakdown` (minimum of 2 runs at 1 thread, 3 otherwise).
+"Transform" is `apply_inverse_root` on a copy of the integrals; "copy" is one parallel copy of the tensor (read + write)
+as the memory-traffic reference. Before = f3438fc (job `bench/20261210-181528-p2-diag`), after = 128-row blocks for
+naux > 2048 (`bench/20261210-195151-p2-breakdown-after`, another node).
+
+| System (naux, nonzero rows) | Threads | B (s) | Integrals (s) | Transform (s), GFLOP/s | Zero scan (s) | Copy (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| benzene (558, 99.9 %) | 1 / 16 / 24 | 0.110 / 0.0110 / 0.0089 | 0.068 / 0.0069 / 0.0055 | 0.043 / 0.0043 / 0.0032; 48 / 480 / 639 | 0.0002 / 0.0001 / 0.0001 | 0.0058 / 0.0010 / 0.0009 |
+| decane (1146, 78.5 %) | 1 / 8 / 16 / 24 | 0.954 / 0.134 / 0.093 / 0.074 | 0.462 / 0.062 / 0.043 / 0.039 | 0.507 / 0.072 / 0.051 / 0.039; 64 / 447 / 640 / 833 | 0.010 / 0.002 / 0.002 / 0.002 | 0.057 / 0.010 / 0.009 / 0.008 |
+| eicosane (2256, 48.8 %), before | 1 / 8 / 16 / 24 | 7.07 / 1.146 / 0.677 / 0.557 | 2.18 / 0.300 / 0.196 / 0.161 | 5.08 / 0.857 / 0.486 / 0.381; 59 / 349 / 615 / 785 | 0.130 / 0.018 / 0.015 / 0.014 | 0.426 / 0.065 / 0.054 / 0.056 |
+| eicosane, after | 1 / 8 / 16 / 24 | 6.81 / 1.034 / 0.595 / 0.518 | 2.11 / 0.353 / 0.197 / 0.168 | 4.69 / 0.680 / 0.399 / 0.347; 64 / 440 / 749 / 860 | 0.121 / 0.032 / 0.019 / 0.017 | 0.406 / 0.125 / 0.097 / 0.093 |
+
+The transformation is the triangular product, naux (naux + 1) flops per nonzero row against naux integrals, so B /
+integrals grows with naux (1.6, 2.1–2.2, 2.9–3.8). It runs at 48–68 GFLOP/s on one core and scales 10–13 times to 16–24
+threads. The zero-row scan costs 1–3 % of B, one extra pass over the tensor 6–18 %. The gperftools profile of the decane
+A/B case (`bench/20261210-183911-prof-bite-b_tensor_packed_A_B_decane`, 1 thread, B, v0, v1 and the bare integrals) puts
+48 % of the samples in "[unknown in bite_bench]": that bucket is the statically linked, unsymbolized MKL, i.e. the product.
+
+Block shape, transformation alone, interleaved rounds (3 at 1 thread, 7 otherwise; `bench/20261210-182729-p2-sweep`),
+median of the paired ratios against 64 rows and tile 256:
+
+| naux | Threads | 128 rows | 256 rows | 128 rows, tile 512 |
+|---:|---|---|---|---|
+| 1146 (decane) | 1 / 8 / 16 / 24 | 0.983 / 1.011 / 1.030 / 1.085 | 1.030 / 1.098 / 1.163 / 1.230 | 1.000 / 1.037 / 1.090 / 1.130 |
+| 1590 (C14H30) | 1 / 8 / 16 / 24 | 0.993 / 1.053 / 1.049 / 1.044 | 0.961 / 1.096 / 1.098 / 1.154 | 0.971 / 1.070 / 1.080 / 1.056 |
+| 2256 (eicosane) | 1 / 8 / 16 / 24 | 0.981 / 0.955 / 0.947 / 0.991 | 0.989 / 0.925 / 0.960 / 1.064 | 0.992 / 0.966 / 0.955 / 0.999 |
+| 3366 (C30H62) | 8 / 16 / 24 | 0.886 / 0.872 / 0.942 | 0.825 / 0.886 / 0.996 | 0.892 / 0.870 / 0.931 |
+
+With 64 rows X (8 naux^2 bytes: 10, 20, 41, 91 MB) is read once per block; above about 32 MiB it no longer stays in
+the shared L3 cache, so `apply_inverse_root` now takes 128 rows when naux > 2048 (a rule of naux only: still the same
+result for every thread count). Transforming over interior zero rows in place instead of gathering, and a finer zero-row
+scan, made no difference. Largest change of B against 64-row blocks: 9.5e-14 of max|B|.
+
+Same-binary A/B of the change, `ab.sh` 10 paired rounds on a shared node (`bench/20261210-184134-p2-ab`), whole call,
+new / old with 95 % interval: eicosane packed 1.043 [0.987, 1.102], 1.019 [0.980, 1.059], 0.981 [0.945, 1.018] at 1, 8,
+16 threads; eicosane pairs 0.990 [0.943, 1.040], 0.972 [0.933, 1.011], 0.928 [0.908, 0.948]; benzene and decane (code
+unchanged) 0.971 to 1.000, of which benzene packed at 8 and 16 threads 0.971 and 0.977 outside the interval (machine
+drift: the old binary also runs the v0 / v1 sides). Sucrose packed (naux 2143, 6 rounds, `bench/20261210-184239-p2-ab-sucrose`):
+0.999 [0.978, 1.021], 0.957 [0.909, 1.008], 0.959 [0.920, 1.001], 1.003 [0.973, 1.035] at 1, 8, 16, 32 threads.
+Benzene against `drv::b_tensor_packed_v0` and the caller's `dgemm` after the B tensor: backlog rows 16 and 15 (Done).
+
 ### Four-centre gradient output on Windows
 
 The four-centre kernel can now contract the derivative against the quartet weights while reading its

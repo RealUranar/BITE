@@ -1,23 +1,19 @@
 // scf cases for DensityFitter::b_tensor_packed / b_tensor_pairs (included from bench/suite_scf.hpp, inside the
 // anonymous namespace of bench/main.cpp): the two-pass path (the public default) against the bare
 // three-index integrals and, for b_tensor_pairs, against the batched path ("batched": transformation while the
-// integrals are in cache, b_tensor_pairs over the full Q range); b_tensor_packed also against the path before zero
-// rows were skipped ("old", drv::b_tensor_packed_v0) and the 64-row dtrmm blocks ("v1", drv::b_tensor_packed_v1),
-// same binary, interleaved by scf_case.
+// integrals are in cache, b_tensor_pairs over the full Q range), same binary, interleaved by scf_case.
 // benzene, decane and eicosane, def2-SVP + def2-universal-jkfit, 1 / 8 / 16 threads.
 // Run: tools\run_bench.ps1 -Suite scf -Filter "b_tensor" ...
 #pragma once
 }  // namespace
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include "drivers/parallel.hpp"
-namespace bite::drv {  // the path before the zero rows were skipped (src/drivers/density_fit.cpp)
-void b_tensor_packed_v0(const DensityFitter& df, const Basis& orb, double* out);
-void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
-}  // namespace bite::drv
 namespace {
 
 // step-1 timing of the product T <- T X (X upper triangular, naux x naux) over blocks of rows, one block per task,
-// sequential BLAS inside a task: dtrmm blocks of 64 (the v1 code), larger blocks, dtrmm+dgemm column tiles, full dgemm
+// sequential BLAS inside a task: dtrmm blocks of 64, larger blocks, dtrmm+dgemm column tiles, full dgemm
 // into a second buffer. Effective GFLOP/s counts the triangular work m n^2. Run: -Filter "b_tensor_trmm".
 void b_tensor_trmm_timing(Ctx& c) {
   if (c.opt.filter.find("b_tensor_trmm") == std::string::npos) return;
@@ -67,8 +63,76 @@ void b_tensor_trmm_timing(Ctx& c) {
     }
   }
 }
+// Diagnostic for docs/optimization-backlog.md rows 4/6 (-Filter "b_tensor_breakdown [system]"): where the time of
+// b_tensor_packed goes (three-index integrals, zero-row scan, transformation alone with its GFLOP/s, one parallel
+// copy of the tensor as the memory-traffic reference) at 1 / 8 / 16 / 24 threads.
+void b_tensor_breakdown(Ctx& c) {
+  if (c.opt.filter.find("b_tensor_breakdown") == std::string::npos) return;
+  auto opt_nt = [](int nt) {
+    ExecOptions o;
+    o.nthreads = nt;
+    return o;
+  };
+  const std::string fsys = c.opt.filter.size() > 19 ? c.opt.filter.substr(19) : std::string();
+  for (const auto& [label, atoms] : {std::pair<const char*, std::vector<Atom>>{"benzene", testing::benzene()},
+                                     std::pair<const char*, std::vector<Atom>>{"decane", testing::decane()},
+                                     std::pair<const char*, std::vector<Atom>>{"eicosane", testing::alkane(20)}}) {
+    if (!fsys.empty() && fsys.find(label) == std::string::npos) continue;
+    const Basis o = load_basis(atoms, "def2-svp"), jk = load_basis(atoms, "def2-universal-jkfit");
+    const std::size_t n = o.nbf(), m = jk.nbf(), np = n * (n + 1) / 2, sz = np * m;
+    std::vector<double> I(sz), T(sz);
+    coulomb_3c_packed(o, jk, I.data(), opt_nt(8));
+    std::size_t nnz = 0;
+    for (std::size_t r = 0; r < np; ++r) nnz += std::any_of(I.begin() + r * m, I.begin() + (r + 1) * m, [](double v) { return v != 0.0; });
+    const double gfl = static_cast<double>(nnz) * static_cast<double>(m) * static_cast<double>(m + 1) * 1e-9;
+    std::printf("[btdg ] %s: nbf %zu naux %zu rows %zu nonzero %zu (%.1f %%) tensor %.2f GB, triangular work %.1f GFLOP\n", label, n,
+                m, np, nnz, 100.0 * nnz / np, 8e-9 * sz, gfl);
+    auto copyp = [&](const std::vector<double>& s, std::vector<double>& d, int nt) {
+      drv::parallel_for((np + 255) / 256, nt, [&](std::size_t b, drv::ThreadState&) {
+        const std::size_t r0 = b * 256 * m, r1 = std::min(np, (b + 1) * 256) * m;
+        std::copy(s.data() + r0, s.data() + r1, d.data() + r0);
+      });
+    };
+    for (int nt : {1, 8, 16, 24}) {
+      FitOptions fo;
+      fo.exec.nthreads = nt;
+      DensityFitter df(jk, fo);
+      (void)df.inverse_root();
+      const int reps = nt == 1 ? 2 : 3;
+      std::vector<double> ti, ts, tc, tt, tb;
+      std::vector<std::uint8_t> nz(np);
+      for (int r = 0; r < reps; ++r) {
+        double t0 = now_s();
+        coulomb_3c_packed(o, jk, T.data(), opt_nt(nt));
+        ti.push_back(now_s() - t0);
+        t0 = now_s();
+        drv::parallel_for((np + 1023) / 1024, nt, [&](std::size_t b, drv::ThreadState&) {
+          for (std::size_t q = b * 1024, qe = std::min(np, q + 1024); q < qe; ++q)
+            nz[q] = std::any_of(T.data() + q * m, T.data() + (q + 1) * m, [](double v) { return v != 0.0; });
+        });
+        ts.push_back(now_s() - t0);
+        t0 = now_s();
+        copyp(I, T, nt);
+        tc.push_back(now_s() - t0);
+        t0 = now_s();
+        df.apply_inverse_root(np, T.data());
+        tt.push_back(now_s() - t0);
+        t0 = now_s();
+        df.b_tensor_packed(o, T.data());
+        tb.push_back(now_s() - t0);
+      }
+      const double bmin = *std::min_element(tb.begin(), tb.end()), imin = *std::min_element(ti.begin(), ti.end());
+      const double tmin = *std::min_element(tt.begin(), tt.end()), cmin = *std::min_element(tc.begin(), tc.end());
+      std::printf("[btdg ] %-8s %2d thr: B %.4f s = int %.4f + %.4f (%.2fx int) | transform alone %.4f s %.1f GFLOP/s | zero scan %.4f s | "
+                  "tensor copy %.4f s (%.1f GB/s r+w)\n",
+                  label, nt, bmin, imin, bmin - imin, bmin / imin, tmin, gfl / tmin, *std::min_element(ts.begin(), ts.end()), cmin,
+                  16e-9 * sz / cmin);
+    }
+  }
+}
 void scf_cases_btensor(Ctx& c) {
   b_tensor_trmm_timing(c);
+  b_tensor_breakdown(c);
   auto opt_nt = [](int nt) {
     ExecOptions o;
     o.nthreads = nt;
@@ -96,9 +160,7 @@ void scf_cases_btensor(Ctx& c) {
     std::printf("[scf  ] %s: %zu functions, %zu aux functions, %zu significant shell pairs\n", tag.c_str(), n, m, pairs.size());
     scf_case(c, "b_tensor_packed A/B " + tag, np * m, static_cast<double>(np * m), "elem", {1, 8, 16},
              [&](int nt, double* out) { fi(nt).b_tensor_packed(o, out); },
-             {{"old", [&](int nt, double* out) { drv::b_tensor_packed_v0(fi(nt), o, out); }, 1e-12},
-              {"v1", [&](int nt, double* out) { drv::b_tensor_packed_v1(fi(nt), o, out); }, 1e-12},
-              {"coulomb_3c_packed", [&](int nt, double* out) { coulomb_3c_packed(o, jk, out, opt_nt(nt)); }, -1.0}});
+             {{"coulomb_3c_packed", [&](int nt, double* out) { coulomb_3c_packed(o, jk, out, opt_nt(nt)); }, -1.0}});
     scf_case(c, "b_tensor_pairs A/B " + tag, plen, static_cast<double>(plen), "elem", {1, 8, 16},
              [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, out); },
              {{"batched", [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, 0, m, out); }, 1e-12},
