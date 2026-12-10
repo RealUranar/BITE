@@ -1,5 +1,6 @@
-// StoredJK::contract; J only, K only, J+K (no second side), and a symmetric density with nonsymmetric_k on against
-// off; water cc-pVTZ and benzene def2-SVP, 1 and 8 threads.
+// StoredJK::contract; J only, K only, J+K (no second side), a symmetric density with nonsymmetric_k on against
+// off, and two non-symmetric densities with nonsymmetric_k (J+K) against off; water cc-pVTZ and benzene def2-SVP,
+// 1 and 8 threads.
 // Included by suite_scf.hpp (inside bench/main.cpp's anonymous namespace).
 
 void scf_cases_storedjk(Ctx& c) {
@@ -39,5 +40,17 @@ void scf_cases_storedjk(Ctx& c) {
     scf_case(c, std::string("StoredJK contract nonsymmetric_k symmetric D ") + label, 2 * nb2, 1.0, "call", {1, 8},
              [&](int nt, double* out) { s.contract(1, D.data(), out, out + nb2, eo(nt, true)); },
              {{"nsk off", [&](int nt, double* out) { s.contract(1, D.data(), out, out + nb2, eo(nt, false)); }, 0.0}});
+    // two non-symmetric densities (as in the build_jk case of suite_scf.hpp) against the flag off (K of the
+    // symmetric parts only: the cost of the antisymmetric part; no comparison)
+    const std::size_t nb = o.nbf();
+    std::vector<double> Dn(2 * nb2);
+    for (std::size_t a = 0; a < nb; ++a)
+      for (std::size_t b = 0; b < nb; ++b) {
+        Dn[a * nb + b] = D[a * nb + b] * (a > b ? 1.3 : 0.7);
+        Dn[nb2 + a * nb + b] = D[a * nb + b] * (a > b ? 0.6 : 1.2);
+      }
+    scf_case(c, std::string("StoredJK contract nonsymmetric_k nonsymmetric D x2 ") + label, 4 * nb2, 1.0, "call", {1, 8},
+             [&](int nt, double* out) { s.contract(2, Dn.data(), out, out + 2 * nb2, eo(nt, true)); },
+             {{"nsk off", [&](int nt, double* out) { s.contract(2, Dn.data(), out, out + 2 * nb2, eo(nt, false)); }, -1.0}});
   }
 }

@@ -456,6 +456,21 @@ void suite_scf_threaded(Ctx& c) {
                build_jk(svp, 1, D.data(), out, out + n2, o);
              },
              {{"symmetric_k", [&](int nt, double* out) { build_jk(svp, 1, D.data(), out, out + n2, opt_nt(nt)); }, 1e-10}});
+    // two non-symmetric densities (response trial pair: lower and upper triangle scaled differently), J + K,
+    // against the flag off (K of the symmetric parts only: the cost of the antisymmetric part; no comparison)
+    std::vector<double> Dn(2 * n2);
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < n; ++b) {
+        Dn[a * n + b] = D[a * n + b] * (a > b ? 1.3 : 0.7);
+        Dn[n2 + a * n + b] = D[a * n + b] * (a > b ? 0.6 : 1.2);
+      }
+    scf_case(c, "build_jk nonsymmetric_k nonsymmetric D x2 benzene/def2-SVP", 4 * n2, quartets, "fquartet", {1, 8},
+             [&](int nt, double* out) {
+               ExecOptions o = opt_nt(nt);
+               o.nonsymmetric_k = true;
+               build_jk(svp, 2, Dn.data(), out, out + 2 * n2, o);
+             },
+             {{"symmetric_k", [&](int nt, double* out) { build_jk(svp, 2, Dn.data(), out, out + 2 * n2, opt_nt(nt)); }, -1.0}});
   }
 
   // StoredJK: build once, contract per Fock build, against build_jk for the same density. Break-even number
