@@ -147,6 +147,7 @@ element unless said otherwise.
 | `multipole` order 3 and 4 (driver) | libcint `int1e_rrr`, `int1e_rrrr` | `ref.test_ref_point_potential` | 1.3e-13 |
 | derivative tensors (`*_deriv_orb`, `coulomb_3c_deriv_aux`, `nuclear_charge_deriv`, `multipole_deriv` 1-2), `DerivEngine` | libcint ip integrals | `ref.test_deriv_drivers`, `ref.test_deriv_blocks`, `ref.test_deriv_fast_*` | see those files |
 | `overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c_gradient`, `coulomb_3c_gradient`, `coulomb_4c_gradient` (J, K, omega 0 / erf / erfc) | libcint ip integrals, contracted in the test | `ref.test_ref_gradients` | 1e: 1.3e-12, 2c: 4.0e-12, 3c: 9.3e-13, 4c: 4.9e-13 |
+| `ri_jk_gradient` (RI-J/K gradient, omega 0 / erf / erfc, spherical and Cartesian, Cholesky and eigen path) | central finite differences (4 points, Richardson) of the RI energy from `DensityFitter::coulomb_matrix` and `b_tensor_packed` at displaced geometries; plain-loop contraction of the dense derivative tensors (`coulomb_3c_deriv_orb/aux`, `coulomb_2c_deriv`, themselves checked against libcint); J only at omega 0 against `coulomb_3c_gradient` / `coulomb_2c_gradient` | `properties.test_ri_jk_gradient` | FD: 7.4e-11 relative (Cholesky), 7.0e-9 (eigen path, omega 0.3); dense: 2.9e-12 / 2.0e-8; J only: 0 (bit-identical) |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
 | `inverse_root`, `apply_inverse_root`, `b_tensor_packed`, `b_tensor_pairs` (also a Q range) | the same; compared are X X^T with V^-1 and B B^T with (ab\|P) V^-1 (Q\|cd), since B is unique only up to a rotation | `ref.test_ref_fitting` | X X^T 2.4e-10; B B^T 3.2e-11 |
@@ -174,6 +175,19 @@ and a 4-point difference of the quadrature oracle agree to 7 digits. PySCF's own
 translational sum rule to 3.4e-14, so it is consistent with its truncated matrix. BITE takes the derivative with
 respect to the ECP centre from that sum rule, so the rule is no check of BITE. One more pair (H s with Cl d)
 differs by 8.6e-11 on a contribution of 3e-4 and was not arbitrated.
+
+### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
+
+def2-SVP / def2-universal-jkfit, spherical, two terms (rank-4 PSD density with cj 0.5, ck -0.25; random non-symmetric
+density with cj 0.3, ck -0.5), step 2e-3 bohr, Richardson; max |analytic - FD| over all coordinates (a.u.), in
+brackets max |g|; every |sum over atoms| <= 7.5e-15. omega 0.3 takes the eigen path of the fitter (dropped
+eigenvectors in brackets) for water and ammonia, where the analytic result holds the kept space fixed.
+
+| Molecule | omega 0 | omega 0.3 (erf) | omega -0.3 (erfc) |
+|---|---|---|---|
+| H2 | 2.9e-12 (0.52) | 1.1e-11 (0.15, Cholesky) | 1.8e-12 (0.37) |
+| water | 8.6e-11 (3.25) | 6.7e-9 (1.25, 19 dropped) | 4.7e-11 (2.21) |
+| ammonia | 6.2e-11 (3.19) | 1.1e-8 (1.53, 18 dropped) | 2.9e-11 (1.66) |
 
 ## Known limitations
 - **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)

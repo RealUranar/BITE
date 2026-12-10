@@ -1147,3 +1147,19 @@ against the pair-data path it deviates by up to 2e-11 of the block max for ordin
 (ab|c) vs (ba|c) spread: 6e-15) and 4e-3 for a tight (3e5) / diffuse (0.02) pair at la + lb = 4 (spread 2e-9): the
 cartesian intermediates are far larger than the spherical block. Remaining (dd|f) gap: the core (seeds, R recursion,
 ket gather and dense product), about three quarters of the call; the same core is 0.73 of libcint with a warm `Engine`.
+
+## AKL007, 2026-12-10: `ri_jk_gradient` with range separation (issue #17, S5)
+
+INDICATIVE: head node under load (load average 10-15), best of 5, not an A/B. def2-SVP / def2-universal-jkfit, one
+RHF-like term (rank-nocc density, cj 0.5, ck -0.25 for J+K; ck empty for J only). The J-only call is exactly the existing
+`coulomb_3c_gradient` + `coulomb_2c_gradient` pair. omega 0.3 runs on the eigen path (168 / 325 dropped columns).
+
+| System (n, naux, nocc) | threads | omega 0: J / J+K | omega -0.3 (erfc): J / J+K | omega 0.3 (erf): J / J+K |
+|---|---|---|---|---|
+| benzene (114, 558, 21) | 1 | 0.197 / 0.665 s | 0.424 / 1.131 s (1.70) | 0.219 / 0.711 s (1.07) |
+| benzene | 8 | 0.029 / 0.108 s | 0.058 / 0.167 s (1.55) | 0.032 / 0.112 s (1.04) |
+| decane (250, 1146, 41) | 1 | 1.40 / 5.87 s | 3.19 / 9.58 s (1.63) | 1.65 / 6.43 s (1.09) |
+| decane | 8 | 0.200 / 1.005 s | 0.444 / 1.509 s (1.50) | 0.225 / 1.063 s (1.06) |
+
+In brackets: J+K time relative to omega 0. erfc costs about twice the 1/r operator in the J helpers (erfc Boys
+function); erf costs 5-10 % more.

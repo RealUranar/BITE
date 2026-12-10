@@ -431,6 +431,16 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   `Shell::atom` (set by `make_basis`; `std::invalid_argument` otherwise). `nuclear_gradient` returns the
   function-centre *and* charge-position parts (charge `k` goes to atom `qatom[k]`; empty `qatom`: atom `k`;
   `-1`: dropped, for fixed external charges).
+* RI-J/K gradient in one call, any range separation: `ri_jk_gradient(orb, fit, D, cj, ck)` (`density_fitting.hpp`)
+  returns `sum_t cj[t] dTr(D_t J[D_t]) + ck[t] dTr(D_t K[D_t])` at fixed densities, with `(mn|ls)` replaced by
+  `(mn|P) [M^-1]_PQ (Q|ls)` of the `DensityFitter` (Coulomb metric), i.e. the RI analogue of `coulomb_4c_gradient` with
+  `Da = Db`. RHF: `cj = {0.5}`, `ck = {-ax/4}`; UHF: `Dtot` with `cj = 0.5`, `Dalpha`, `Dbeta` with `ck = -ax/2`. The
+  operator is the fitter's `exec.omega` (0: `1/r`, > 0: `erf(w r)/r`, < 0: `erfc(|w| r)/r`); `opt.omega` must equal it
+  (`std::invalid_argument` otherwise, also for an overlap-metric or `conserve_charge` fitter). Orbital and auxiliary
+  shells both carry `Shell::atom`; the result is the total derivative. The J part is exactly `coulomb_3c_gradient` plus
+  `coulomb_2c_gradient`; the K part eigen-decomposes each density and holds `rank x nbf x naux` doubles. On the eigen path
+  of the fitter (dropped eigenvectors, usual for `omega > 0`) the derivative is taken with the kept space fixed.
+  Checked against finite differences of the RI energy (7e-11 relative, 7e-9 on the eigen path; `docs/verification.md`).
 * Screening: `coulomb_3c_gradient` skips (pair, auxiliary shell) contributions whose Schwarz bound times the density and
   coefficient maxima is below `opt.screening.threshold` (default 1e-14; `Screening::off()` for exact). The whole-tensor
   drivers `coulomb_3c_deriv_*`, `overlap_3c_deriv_*` and `coulomb_4c_deriv` write a block as zeros if a rigorous bound of
@@ -596,6 +606,7 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load`; `min_stream_buffer_bytes`, `open_streaming`, `create_streaming` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds. The streaming forms keep the values in a file and read them back on every `contract` with at most `buffer_bytes` in memory (bit-identical results), for tensors larger than RAM |
 | `density_fitting.hpp` | `DensityFitter::b_tensor_packed`, `b_tensor_pairs` | `B = X (ab\|P)` with `X` the inverse square root of the metric, for RI-MP2 / RI-K style codes |
 | `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |
+| `density_fitting.hpp` | `ri_jk_gradient` | the same for RI-J/K energies of a `DensityFitter` (any omega), without the derivative tensor |
 | `drivers.hpp` | `mo_eri` (C++) | four-centre MO integrals in `out[p][q][r][s]`, from up to four different `[AO][MO]` coefficient matrices, without a dense AO tensor. Pack a subset of columns in a coefficient matrix to compute a slice of the output. |
 | `drivers.hpp` | `mo_eri_half` (C++) | the out-of-core form of `mo_eri`: one integral pass that hands a callback, per bra shell in order, the block transformed over the second, third and fourth indices (`a_size * nmo2 * nmo3 * nmo4` doubles, buffer reused after the call). Write the blocks to disk and finish with `out = C1^T * blocks` in row batches; `mo_eri` gives the same result to round-off but uses the bra pair symmetry, which the shell-ordered stream cannot, so it computes each integral quartet about half as often (unless nmo1 is much larger than nmo2, see the header). The header gives the working memory as a formula in the largest shell size, `nbf`, the MO dimensions and the thread count. |
 | `fourier.hpp` | `fourier_overlap`, `contract_fourier_overlap`, `contract_fourier_overlap_adjoint` (C++) | products of real AOs integrated against `exp(+i k·r)`, as complex shell blocks or contracted structure factors. Pass wave vectors in inverse bohr, including any crystallographic factor of `2π`. The real adjoint maps complex weights back to a real symmetric AO matrix. |
