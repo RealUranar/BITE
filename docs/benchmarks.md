@@ -966,6 +966,25 @@ old = f3438fc plus the new bench cases (`bench/scf_cases_moeri.hpp`), new = the 
 A first version without the batched update of `out` was slower for the full-MO case (water 1.22 [1.11, 1.35] at
 1 thread, 1.34 [1.22, 1.48] at 8): the rank-(shell size) updates stream `out` from memory, twice per shell.
 
+### `ao_values`: angular part compiled per l (AKL007, 2026-12-10)
+
+The bench's `ao_values` cases time the scalar reference `ao_ref_eval` next to `ao_values` (about four times
+slower), so it took 57.8 % of their gperftools profile; with `BITE_BENCH_NO_REF` or `CPUPROFILE` set it is now
+untimed. Without it (benzene, 1 thread) the `eval<D>` bodies take about 63 % with no source line above 2 %, and
+stores about 16 %. Change: polynomial, derivatives and cart->sph compiled per l for l <= 6 (bit-identical to the
+old path for l = 0..10, spherical and cartesian, deriv 0..2). New cases benzene cc-pVQZ (g) and water cc-pV6Z
+(h, i). `ab.sh`, n = 10, old = f3438fc library with the same bench, shared node, new / old:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| water cc-pV6Z, d0 / d1 / d2 (all points) | 0.702 / 0.741 / 0.761 | 0.711 / 0.744 / 0.763 |
+| benzene cc-pVQZ, d0 / d1 / d2 (all points) | 0.865 / 0.848 / 0.858 | 0.881 / 0.851 / 0.865 |
+| benzene def2-SVP, d0 / d1 / d2 (all points) | 0.826 / 0.806 / 0.866 | 0.841 / 0.822 / 0.876 |
+| all 40 `ao_values` cases | 0.70 to 0.89, all faster | 0.71 to 0.90, all faster |
+
+Intervals were at most ±0.016 (1 thread) and ±0.019 (8 threads). Raw rounds (AKL007 work area):
+`bench/20261210-215345-p5-ao-t1` and `bench/20261210-220923-p5-ao-t8`.
+
 ## AKL007, 2026-12-10: `build_jk` thread scaling (issue #20)
 
 Shared nodes (Xeon Platinum 8160, 64 cpus = 32 cores with their hyperthreads), def2-SVP, one core density.
