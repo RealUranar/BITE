@@ -541,6 +541,8 @@ void coulomb_3c_deriv(const ShellView& a, const ShellView& b, const ShellView& c
     need = kPairNeedB;
   // A only or B only: core3 reads just the derivative view (no Hermite shift for C, no B = -(A + C)),
   // so the single-use pair skips the plain Hermite -> AO block
+  // shortcut: the derivative block is still formed for one use (about 1.5x the kernel for (ff), backlog K2); a
+  // contract-first path with a memory accumulator was slower, one with register accumulators is untested
   if (mask == kDerivA || mask == kDerivB) need |= kPairNoBaseE;
   if (c.l > deriv_max_l && (mask & kDerivC))
     throw std::invalid_argument("bite::kernel::coulomb_3c_deriv: differentiated shell has l > deriv_max_l");
