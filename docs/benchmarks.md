@@ -270,7 +270,7 @@ Times in ms.
 ## Where bite is still slower than libcint
 Every case whose interval lies above 1 (n = 18-19):
 - Micro three-centre classes with K = 1: (dd|f) 1.43 (1.41-1.44; 3.4 us vs 2.4 us per tuple), (ff|g) 1.08
-  (1.07-1.08). The same classes in `deriv`: (dd|f) energy 1.27, ip1 1.67; (ff|g) energy 1.10, ip1 1.97.
+  (1.07-1.08). Since the K1 change (AKL007 2026-12-11, last section): (dd|f) 1.09, (ff|g) 0.95. The same classes in `deriv`: (dd|f) energy 1.27, ip1 1.67; (ff|g) energy 1.10, ip1 1.97.
   These go through the single-use ShellView entry; with a warm `Engine` the energy integrals are 0.73 and
   0.48, ip2 is 0.65-0.67, and the drivers, which reuse pair data, are below 1.
 - (ff|g) K = 1 ip1 through a warm `DerivEngine` (all centres): 1.04 (1.03-1.06); (dd|f) is 0.92 the same way.
@@ -1113,3 +1113,37 @@ Causes found in the GCC objects (GCC 11 has none of clang's `__builtin_elementwi
 A variant without the GCC-only one-vector Boys path for mmax <= 4 (`boys_simd.cpp`) was no better (geometric
 mean 1.043 against 1.032), so that path stays. Still slower with GCC: Boys mmax=0, the four-centre kernel on
 water (1.1) and two small three-centre micro cases (backlog row 22).
+
+## AKL007, 2026-12-11: single-use pair block build (issue #21, backlog K1)
+
+Shared node AKL008 (Xeon Platinum 8160), one thread pinned, `ab.sh` integration-w2 (97034d3) against the change,
+n = 10 paired rounds (`bench/20261210-235723-p3b-final-micro4c`, suites `micro,4c`; `bench/20261210-235727-p3b-final-drv4c`,
+`deriv` filter `water/cc-pVTZ coulomb_4c`). The four-centre single blocks were never slower than libcint: (ll|ll) with
+prebuilt pairs 0.26-0.78 at K = 1 and 3 (unchanged). The slow single blocks are the three-centre ones through the
+single-use `ShellView` entry, which builds the bra pair block per call: the profile (`prof.sh`) put that build
+(`build_block`, `pair_data.cpp`) at about 40 % of a (dd|f) K=1 call, the rest is the same core as with prebuilt pairs.
+The build loop loaded four indices per update and three per point. Now the recipe is generated at compile time for
+la, lb <= 2 (straight-line code, constant offsets; 54 KB for the 18 classes) and run group by group with the rows of a
+group in registers above. Blocks are bit-identical to 97034d3 (raw-byte comparison of pair blocks `E`, `Eu`, one-centre
+`E`, (ab|c) through both entries with omega 0 / +-0.3 and (ab|cd) for 392 random shell pairs, l <= 6, K = 1 / 3, two
+contractions, coincident centres, cartesian and spherical).
+
+| Case | new / old [95 %] | BITE / libcint before -> after |
+|---|---|---|
+| (dd\|f) K=1 | 0.825 [0.802, 0.849] | 1.37 -> 1.09 |
+| (ff\|g) K=1 | 0.915 [0.890, 0.942] | 1.07 -> 0.95 |
+| (gg\|i) K=1 | 0.865 [0.840, 0.892] | 0.75 -> 0.64 |
+| (dd\|f) / (ff\|g) / (gg\|i) / (pp\|d) K=3 | 0.847 / 0.922 / 0.840 / 0.927 | 0.52 -> 0.45, 0.40 -> 0.36, 0.51 -> 0.44, 0.51 -> 0.47 |
+| (pp\|d) K=1 (no pair data) | 0.959 [0.915, 1.006], no difference | 0.61 -> 0.60 |
+| four-centre single blocks (ss\|ss) .. (ii\|ii), K = 1 and 3 (prebuilt pairs) | 0.980 to 1.031, no difference | 0.26-0.78, unchanged |
+| `4c` suite (ab\|cd), prebuilt pairs: benzene/def2-SVP, water/cc-pVTZ | 1.003 [0.998, 1.008], 1.002 [0.977, 1.027] | 0.53, 0.41 |
+| `4c` suite water/def2-SVP | 1.041 [1.013, 1.069] (n = 10); re-run n = 20 (`bench/20261211-001259-p3b-final-4c-n20`): 0.997 [0.976, 1.018], no difference (benzene 1.001, water/cc-pVTZ 1.005) | 0.49 |
+| 4c drivers, water/cc-pVTZ: `coulomb_4c` 8t, `coulomb_4c_deriv` 8t, gradient J+K 1t / 8t | 1.001, 0.998, 0.979, 1.002 | 0.37, 0.38, 0.15, 0.16 |
+
+The four-centre kernels and the md/math helpers keep their placement modulo 64 bytes (`llvm-nm` of both binaries).
+Tried and not kept: no block at all for a single primitive pair (the ket step into W[h][col], then per cartesian
+component pair t = sum_h Ex Ey Ez W[h] in registers and cart->sph last): (dd|f) K=1 1.36 -> 1.02, (ff|g) 1.05 -> 0.77, but
+against the pair-data path it deviates by up to 2e-11 of the block max for ordinary shells with erf (the pair path's own
+(ab|c) vs (ba|c) spread: 6e-15) and 4e-3 for a tight (3e5) / diffuse (0.02) pair at la + lb = 4 (spread 2e-9): the
+cartesian intermediates are far larger than the spherical block. Remaining (dd|f) gap: the core (seeds, R recursion,
+ket gather and dense product), about three quarters of the call; the same core is 0.73 of libcint with a warm `Engine`.

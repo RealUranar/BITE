@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -112,6 +113,173 @@ int significant_prims(const ShellView& s, int* idx) {
   return n;
 }
 
+// ---- compile-time block recipes for la, lb <= 2 ------------------------------------------------------
+// The same recipe as BlockPlan (below; same group, point and update order, same weights wa * wb), generated
+// at compile time, so that build_block runs as straight-line code with constant offsets: for the small
+// classes the run-time loops spent more time on index loads and on mispredicted short loops than on the
+// arithmetic (profile of a single-use (dd|f) call: the (dd) block build took about 40 % of the call).
+// block_plan() checks once per class that the recipe equals the run-time one before using it.
+namespace fixed {
+
+constexpr double kC2S[] = {
+#include "math/cart2sph_tables.inc"
+};
+
+constexpr int c2s_off(int l) {
+  int o = 0;
+  for (int k = 0; k < l; ++k) o += (2 * k + 1) * (k + 1) * (k + 2) / 2;
+  return o;
+}
+
+constexpr void powers(int l, int (&pw)[3][6]) {
+  int c = 0;
+  for (int i = l; i >= 0; --i)
+    for (int j = l - i; j >= 0; --j, ++c) {
+      pw[0][c] = i;
+      pw[1][c] = j;
+      pw[2][c] = l - i - j;
+    }
+}
+
+template <bool Sph, int LA, int LB>
+struct Recipe {
+  static constexpr int L = LA + LB, nca = ncart(LA), ncb = ncart(LB);
+  static constexpr int nfa = Sph ? nsph(LA) : nca, nfb = Sph ? nsph(LB) : ncb;
+  static constexpr int nrp0 = (nfa * nfb + 3) & ~3, nh = md::nherm(L);
+  static constexpr std::size_t e1 = md::e_size(LA, LB);
+  static constexpr double wa(int f, int c) { return Sph ? kC2S[c2s_off(LA) + f * nca + c] : (c == f ? 1.0 : 0.0); }
+  static constexpr double wb(int f, int c) { return Sph ? kC2S[c2s_off(LB) + f * ncb + c] : (c == f ? 1.0 : 0.0); }
+  // visits points (t, u, v of a group) and updates (point, row, weight) in BlockPlan order
+  template <class F, class G>
+  static constexpr void walk(F&& point, G&& update) {
+    int pa[3][6] = {}, pb[3][6] = {};
+    powers(LA, pa);
+    powers(LB, pb);
+    int np = 0;
+    for (int ca = 0; ca < nca; ++ca)
+      for (int cb = 0; cb < ncb; ++cb) {
+        bool any = false;
+        for (int fa = 0; fa < nfa; ++fa)
+          for (int fb = 0; fb < nfb; ++fb) any = any || (wa(fa, ca) != 0.0 && wb(fb, cb) != 0.0);
+        if (!any) continue;
+        const int ex = static_cast<int>(md::e_index(LA, LB, pa[0][ca], pb[0][cb], 0));
+        const int ey = static_cast<int>(md::e_index(LA, LB, pa[1][ca], pb[1][cb], 0));
+        const int ez = static_cast<int>(md::e_index(LA, LB, pa[2][ca], pb[2][cb], 0));
+        const int nt = pa[0][ca] + pb[0][cb] + 1, nu = pa[1][ca] + pb[1][cb] + 1, nv = pa[2][ca] + pb[2][cb] + 1;
+        for (int t = 0; t < nt; ++t)
+          for (int u = 0; u < nu; ++u)
+            for (int v = 0; v < nv; ++v) {
+              const int h = md::box_off(L, t, u) + v;
+              point(np, ex + t, ey + u, ez + v);
+              for (int fa = 0; fa < nfa; ++fa) {
+                const double a = wa(fa, ca);
+                if (a == 0.0) continue;
+                for (int fb = 0; fb < nfb; ++fb) {
+                  const double b = wb(fb, cb);
+                  if (b == 0.0) continue;
+                  update(np, h * nrp0 + fa * nfb + fb, a * b);
+                }
+              }
+              ++np;
+            }
+      }
+  }
+  static constexpr int count_points() {
+    int n = 0;
+    walk([&](int, int, int, int) { ++n; }, [](int, int, double) {});
+    return n;
+  }
+  static constexpr int count_updates() {
+    int n = 0;
+    walk([](int, int, int, int) {}, [&](int, int, double) { ++n; });
+    return n;
+  }
+  static constexpr int NP = count_points(), NU = count_updates();
+  struct Data {
+    int ix[NP], iy[NP], iz[NP];
+    int ub[NP + 1];  // updates of point p: [ub[p], ub[p + 1])
+    int ud[NU], up[NU];
+    double uc[NU];
+  };
+  static constexpr Data make() {
+    Data d{};
+    int u = 0;
+    walk(
+        [&](int p, int x, int y, int z) {
+          d.ix[p] = x;
+          d.iy[p] = y;
+          d.iz[p] = z;
+          d.ub[p] = u;
+        },
+        [&](int p, int dst, double c) {
+          d.ud[u] = dst;
+          d.up[u] = p;
+          d.uc[u] = c;
+          ++u;
+        });
+    d.ub[NP] = u;
+    return d;
+  }
+  static constexpr Data d = make();
+
+  // point P and its updates (the value stays in a register; the updates keep the global order)
+  template <std::size_t P, std::size_t... J>
+  static void point_updates(double v, double* __restrict block, std::index_sequence<J...>) noexcept {
+    ((block[d.ud[sz(d.ub[P]) + J]] += d.uc[sz(d.ub[P]) + J] * v), ...);
+  }
+  template <std::size_t P>
+  static void point(const double* __restrict E1, double scale, double* __restrict block) noexcept {
+    point_updates<P>(scale * E1[d.ix[P]] * E1[e1 + sz(d.iy[P])] * E1[2 * e1 + sz(d.iz[P])], block,
+                     std::make_index_sequence<static_cast<std::size_t>(d.ub[P + 1] - d.ub[P])>{});
+  }
+  // points in chunks of kChunk (a fold expression may not exceed the compiler's nesting limit, 256 by default)
+  static constexpr std::size_t kChunk = 64;
+  template <std::size_t C, std::size_t... I>
+  static void chunk(const double* __restrict E1, double scale, double* __restrict block, std::index_sequence<I...>) noexcept {
+    (point<C * kChunk + I>(E1, scale, block), ...);
+  }
+  static constexpr std::size_t chunk_len(std::size_t c) {
+    return static_cast<std::size_t>(NP) - c * kChunk < kChunk ? static_cast<std::size_t>(NP) - c * kChunk : kChunk;
+  }
+  template <std::size_t... C>
+  static void chunks(const double* __restrict E1, double scale, double* __restrict block, std::index_sequence<C...>) noexcept {
+    (chunk<C>(E1, scale, block, std::make_index_sequence<chunk_len(C)>{}), ...);
+  }
+  static void build(const double* E1, std::size_t, double scale, double* __restrict block) noexcept {
+    for (int i = 0; i < nh * nrp0; ++i) block[i] = 0.0;
+    chunks(E1, scale, block, std::make_index_sequence<(static_cast<std::size_t>(NP) + kChunk - 1) / kChunk>{});
+  }
+};
+
+using BuildFn = void (*)(const double*, std::size_t, double, double*) noexcept;
+struct Entry {
+  BuildFn build;
+  int np, nu;
+  const int *ix, *iy, *iz, *ud, *up;
+  const double* uc;
+};
+template <bool Sph, int LA, int LB>
+constexpr Entry entry() {
+  using R = Recipe<Sph, LA, LB>;
+  return Entry{&R::build, R::NP, R::NU, R::d.ix, R::d.iy, R::d.iz, R::d.ud, R::d.up, R::d.uc};
+}
+// shortcut: recipes only for la, lb <= 2 (54 KB of code for these 18 classes, (dd) spherical 21 KB); larger classes
+// use the per-group loop of build_block. A single-use (ab|c) call still builds the whole block before the dense
+// product: (dd|f) K=1 through the ShellView entry stays 1.09 times libcint (AKL007 2026-12-11, the core is now about
+// three quarters of the call); the sparse product without a block (pair_block_product) loses accuracy at la + lb >= 4
+// (cartesian intermediates, tight/diffuse pairs) and was not kept.
+constexpr int kMaxFixedL = 2;
+// [sph][la][lb]
+constexpr Entry kEntries[2][3][3] = {
+    {{entry<false, 0, 0>(), entry<false, 0, 1>(), entry<false, 0, 2>()},
+     {entry<false, 1, 0>(), entry<false, 1, 1>(), entry<false, 1, 2>()},
+     {entry<false, 2, 0>(), entry<false, 2, 1>(), entry<false, 2, 2>()}},
+    {{entry<true, 0, 0>(), entry<true, 0, 1>(), entry<true, 0, 2>()},
+     {entry<true, 1, 0>(), entry<true, 1, 1>(), entry<true, 1, 2>()},
+     {entry<true, 2, 0>(), entry<true, 2, 1>(), entry<true, 2, 2>()}}};
+
+}  // namespace fixed
+
 // Per-class recipe of the Hermite -> AO block of one primitive pair (built once per (ang, la, lb),
 // cached for the process lifetime, lock-free lookup):
 //   block[h][r] = sum_{terms of row r} coef * Ex[ia,ib][t] Ey[ja,jb][u] Ez[ka,kb][v],
@@ -136,6 +304,12 @@ struct BlockPlan {
   std::vector<int> udst, up;
   std::vector<double> ucoef;
   std::vector<int> uh, ur;  // udst split into h and row (pair_block_product)
+  // per-group form (build_block): the points of group g are [gp[g], gp[g+1]) in the order above, each packed
+  // as ix | iy << 12 | iz << 24 | (h * nrp0) << 36 (e_size <= 2541 < 2^12); a group feeds the rows
+  // row[begin, end) of its BlockGroup with weights coef[begin, end)
+  std::vector<int> gp;
+  std::vector<std::uint64_t> pk;
+  fixed::BuildFn fixed_build = nullptr;  // compile-time recipe (la, lb <= 2), checked equal to this plan
 };
 
 std::atomic<const BlockPlan*> g_block_plans[2][kMaxL + 1][kMaxL + 1];
@@ -202,7 +376,9 @@ const BlockPlan& block_plan(Angular ang, int la, int lb) {
       if (g.end > g.begin) np->groups.push_back(g);
     }
   np->nrp0 = (np->nrows0 + 3) & ~3;
-  for (const BlockGroup& g : np->groups)
+  static_assert(md::e_size(kMaxL, kMaxL) < (1u << 12));
+  for (const BlockGroup& g : np->groups) {
+    np->gp.push_back(static_cast<int>(np->pix.size()));
     for (int t = 0; t < g.nt; ++t)
       for (int u = 0; u < g.nu; ++u)
         for (int v = 0; v < g.nv; ++v) {
@@ -211,6 +387,9 @@ const BlockPlan& block_plan(Angular ang, int la, int lb) {
           np->piy.push_back(g.ey + u);
           np->piz.push_back(g.ez + v);
           const int h = np->off[sz(t * (L + 1) + u)] + v;
+          np->pk.push_back(static_cast<std::uint64_t>(g.ex + t) | static_cast<std::uint64_t>(g.ey + u) << 12 |
+                           static_cast<std::uint64_t>(g.ez + v) << 24 |
+                           static_cast<std::uint64_t>(h) * static_cast<std::uint64_t>(np->nrp0) << 36);
           for (int e = g.begin; e < g.end; ++e) {
             np->udst.push_back(h * np->nrp0 + np->row[sz(e)]);
             np->up.push_back(pidx);
@@ -219,30 +398,82 @@ const BlockPlan& block_plan(Angular ang, int la, int lb) {
             np->ur.push_back(np->row[sz(e)]);
           }
         }
+  }
+  np->gp.push_back(static_cast<int>(np->pix.size()));
+  if (la <= fixed::kMaxFixedL && lb <= fixed::kMaxFixedL) {
+    const fixed::Entry& fe = fixed::kEntries[ai][la][lb];
+    bool same = fe.np == static_cast<int>(np->pix.size()) && fe.nu == static_cast<int>(np->udst.size());
+    for (int i = 0; same && i < fe.np; ++i)
+      same = fe.ix[i] == np->pix[sz(i)] && fe.iy[i] == np->piy[sz(i)] && fe.iz[i] == np->piz[sz(i)];
+    for (int i = 0; same && i < fe.nu; ++i)
+      same = fe.ud[i] == np->udst[sz(i)] && fe.up[i] == np->up[sz(i)] && fe.uc[i] == np->ucoef[sz(i)];
+    if (same) np->fixed_build = fe.build;
+  }
   slot.store(np, std::memory_order_release);
   return *np;
 }
 
+// The points [p0, p1) of one group, each feeding the NR rows r[] with weights c[] (NR = 0: run-time nr).
+template <int NR>
+inline void block_group(const std::uint64_t* __restrict pk, int p0, int p1, const double* __restrict Ex,
+                        const double* __restrict Ey, const double* __restrict Ez, double scale, const int* __restrict r_,
+                        const double* __restrict c_, int nr_, double* __restrict block) noexcept {
+  constexpr int kN = NR > 0 ? NR : 1;
+  int r[kN];
+  double c[kN];
+  if constexpr (NR > 0)
+    for (int e = 0; e < NR; ++e) {
+      r[e] = r_[e];
+      c[e] = c_[e];
+    }
+  for (int p = p0; p < p1; ++p) {
+    const std::uint64_t w = pk[p];
+    const double v = scale * Ex[w & 0xFFF] * Ey[(w >> 12) & 0xFFF] * Ez[(w >> 24) & 0xFFF];
+    double* __restrict d = block + (w >> 36);
+    if constexpr (NR > 0) {
+      for (int e = 0; e < NR; ++e) d[r[e]] += c[e] * v;
+    } else {
+      for (int e = 0; e < nr_; ++e) d[r_[e]] += c_[e] * v;
+    }
+  }
+}
+
 // block[h*nrp0 + r] = scale * sum (see BlockPlan) for one primitive pair; the whole nh x nrp0
-// block is written (padding rows zero). val: scratch of bp.pix.size() doubles.
-void build_block(const BlockPlan& bp, const double* E1, std::size_t e1, double scale, double* __restrict block,
-                 double* __restrict val) {
+// block is written (padding rows zero). Group by group: every block entry receives at most one
+// contribution per group, so the summation order of an entry is the group order (as in the flat
+// update list), with the row offsets and weights of a group in registers and one packed index word per
+// point (the flat form loaded four indices per update and three per point).
+void build_block(const BlockPlan& bp, const double* E1, std::size_t e1, double scale, double* __restrict block) {
+  if (bp.fixed_build) {
+    bp.fixed_build(E1, e1, scale, block);
+    return;
+  }
   // (all bounds in locals: clang-cl compiles with -fno-strict-aliasing)
   const std::size_t nblk = sz(bp.nh) * sz(bp.nrp0);
   for (std::size_t i = 0; i < nblk; ++i) block[i] = 0.0;
   const double* __restrict Ex = E1;
   const double* __restrict Ey = E1 + e1;
   const double* __restrict Ez = E1 + 2 * e1;
-  const int np = static_cast<int>(bp.pix.size());
-  const int* __restrict ix = bp.pix.data();
-  const int* __restrict iy = bp.piy.data();
-  const int* __restrict iz = bp.piz.data();
-  for (int i = 0; i < np; ++i) val[i] = scale * Ex[ix[i]] * Ey[iy[i]] * Ez[iz[i]];
-  const int nu = static_cast<int>(bp.udst.size());
-  const int* __restrict ud = bp.udst.data();
-  const int* __restrict upp = bp.up.data();
-  const double* __restrict uc = bp.ucoef.data();
-  for (int i = 0; i < nu; ++i) block[ud[i]] += uc[i] * val[upp[i]];
+  const std::uint64_t* __restrict pk = bp.pk.data();
+  const int* __restrict gp = bp.gp.data();
+  const int* __restrict row = bp.row.data();
+  const double* __restrict coef = bp.coef.data();
+  const BlockGroup* __restrict G = bp.groups.data();
+  const int ng = static_cast<int>(bp.groups.size());
+  for (int g = 0; g < ng; ++g) {
+    const int b = G[g].begin, nr = G[g].end - b, p0 = gp[g], p1 = gp[g + 1];
+    const int* r = row + b;
+    const double* c = coef + b;
+    switch (nr) {
+      case 1: block_group<1>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+      case 2: block_group<2>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+      case 3: block_group<3>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+      case 4: block_group<4>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+      case 6: block_group<6>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+      case 9: block_group<9>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+      default: block_group<0>(pk, p0, p1, Ex, Ey, Ez, scale, r, c, nr, block); break;
+    }
+  }
 }
 
 // Hermite-weighted size of a primitive pair:
@@ -358,15 +589,14 @@ ShellPairData build_one(const ShellView& a, Angular ang, Workspace& ws, bool ful
   Workspace::Mark mk = ws.mark();
   const BlockPlan& bp = block_plan(ang, l, 0);
   double* tmp = ws.alloc(sz(bp.nrp0) * sz(nh));
-  double* val = ws.alloc(bp.pix.size());
   for (int i = 0; i < m; ++i) {
     double* e = E1 + sz(i) * 3 * e1;
     for (int x = 0; x < 3; ++x) md::hermite_e_1d_from(l, 0, inv_2p[i], 0.0, 0.0, 1.0, e + sz(x) * e1);
     double* Ek = E + sz(i) * sz(nh) * sz(d.nrows_pad);
     if (nc == 1) {
-      build_block(bp, e, e1, a.coefs[pa[i]], Ek, val);
+      build_block(bp, e, e1, a.coefs[pa[i]], Ek);
     } else {
-      build_block(bp, e, e1, 1.0, tmp, val);
+      build_block(bp, e, e1, 1.0, tmp);
       for (int h = 0; h < nh; ++h)
         for (int c = 0; c < nc; ++c) {
           const double w = a.coefs[c * K + pa[i]];
@@ -538,17 +768,15 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
         for (int cb = 0; cb < d.ncontr_b; ++cb)
           wc[sz(k) * sz(ncc) + sz(ca * d.ncontr_b + cb)] = a.coefs[ca * a.nprim + pa[k]] * b.coefs[cb * b.nprim + pb[k]];
   }
-  Workspace::Mark mk = ws.mark();
-  double* val = ws.alloc(bp.pix.size());
   for (int k = 0; k < m; ++k) {
     double* Ek = E + sz(k) * sz(nh) * sz(nrp);
     const double* e1k = E1 + sz(k) * 3 * e1;
     if (single) {
-      build_block(bp, e1k, e1, a.coefs[pa[k]] * b.coefs[pb[k]], Ek, val);  // padding rows included
+      build_block(bp, e1k, e1, a.coefs[pa[k]] * b.coefs[pb[k]], Ek);  // padding rows included
       continue;
     } else {
       double* tmp = Eu + sz(k) * sz(nh) * sz(bp.nrp0);
-      build_block(bp, e1k, e1, 1.0, tmp, val);
+      build_block(bp, e1k, e1, 1.0, tmp);
       for (int h = 0; h < nh; ++h) {
         const double* src = tmp + sz(h) * sz(bp.nrp0);
         double* dst = Ek + sz(h) * sz(nrp);
@@ -568,7 +796,6 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
     for (int h = 0; h < nh; ++h)
       for (int r = d.nrows; r < nrp; ++r) Ek[sz(h) * sz(nrp) + sz(r)] = 0.0;
   }
-  ws.release(mk);
   d.E = E;
   d.Eu = Eu;
   d.wc = wc;
