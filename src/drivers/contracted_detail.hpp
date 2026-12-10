@@ -190,6 +190,8 @@ inline bool nonsymmetric(const double* D, size_t n) {
 
 // The first ndens planes hold the symmetric parts. Additional planes hold only the nonzero
 // antisymmetric parts, in density order. J uses the first ndens planes and K uses all of them.
+// shortcut: a non-symmetric density costs a second K plane and four more K updates per integral (backlog row 3;
+// one loop over the block for both parts was tried on 2026-12-11 and gave no speed-up).
 struct JKDensityParts {
   static constexpr size_t symmetric_only = SIZE_MAX;
   size_t count;

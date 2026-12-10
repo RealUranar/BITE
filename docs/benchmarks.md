@@ -1048,3 +1048,24 @@ Tried and not kept (`bench/20261210-203400-p3-k2-v2`): a single-use path that co
 terms with the ket weights first and applies cart->sph last, so no derivative block is formed. It was slower than the
 change above except for (ff|g) K=3 (new / f3438fc: (dd|f) K=1 1.37, (dp|h) 1.24-1.32, (ff|g) K=1 1.04, (ff|g) K=3
 0.76); its accumulator over the ket columns lives in memory, one read-modify-write per point and column.
+
+## AKL007, 2026-12-11: `nonsymmetric_k` with non-symmetric densities (issue #30, backlog row 3)
+
+Issue #30 asked for a per-density antisymmetric pass; it landed in a17562f (issue closed 2026-12-02): only densities
+that are not exactly symmetric get an antisymmetric plane D^a = (D - D^T)/2, and all densities share one integral pass
+with the 8-fold quartet symmetry. What a non-symmetric density still costs is four more K updates per integral (those
+of D^a) and a second K buffer plane. New bench cases (two non-symmetric densities, J + K, flag on against off):
+`build_jk nonsymmetric_k nonsymmetric D x2 benzene/def2-SVP` and `StoredJK contract nonsymmetric_k nonsymmetric D x2`
+(benzene def2-SVP, water cc-pVTZ). Tried and not kept: one loop over the block for both parts of such a density
+(`quartet_update<DK, DL, AS>`, and the same in `StoredJK::contract`). It was bit-identical to the two calls for
+build_jk and StoredJK, J + K and K only, 1-3 densities mixed symmetric / non-symmetric, screening on / off, 1 and 8
+threads (ethane def2-SVP, water cc-pVTZ; 192 outputs), but not faster: the extra cost is the updates themselves, not
+the loop control. `ab.sh`, AKL008 shared node, n = 10 (`bench/20261211-001215-i30-buildjk`, `-002420-i30-storedjk`):
+
+| Case (two non-symmetric densities unless stated) | flag on / off, old build | one-loop / old, 1 thread | one-loop / old, 8 threads |
+|---|---|---|---|
+| `build_jk` benzene def2-SVP | 1.14 (1 thread), 1.15 (8) | 0.995 [0.985, 1.006] | 0.991 [0.975, 1.008] |
+| `build_jk` benzene def2-SVP, symmetric density | 1.00 | 1.003 [0.997, 1.008] | 0.979 [0.939, 1.022] |
+| `StoredJK::contract` benzene def2-SVP | 1.60 (1 thread), 1.59 (8) | 1.028 [1.010, 1.045], slower | 1.032 [1.028, 1.036], slower |
+| `StoredJK::contract` water cc-pVTZ | 1.62 (1 thread), 1.60 (8) | 1.005 [0.990, 1.020] | 1.008 [0.991, 1.024] |
+| `StoredJK::contract` benzene, symmetric density | 1.00 | 1.023 [1.013, 1.033], slower | 1.035 [1.007, 1.063], slower |
