@@ -29,6 +29,14 @@
 
 namespace bite::kernel {
 
+// Hot (ab|c) derivative functions start on a 64-byte boundary, so their timing does not depend on how much code
+// precedes them (an edit to the cold entry moved them by 16-32 bytes and cost 5 % on the warm (dd|f) path)
+#if defined(__GNUC__) || defined(__clang__)
+#define BITE_HOT_ALIGN __attribute__((aligned(64)))
+#else
+#define BITE_HOT_ALIGN
+#endif
+
 namespace {
 
 constexpr double kTwoPi52 = 34.986836655249725693;  // 2 pi^(5/2)
@@ -75,6 +83,7 @@ inline void gemm_cols(int ktot, const double* W, std::size_t wst, const double* 
   }
 }
 
+BITE_HOT_ALIGN
 void gemm_wt_e(int ncol, int ktot, const double* W, std::size_t wst, const double* E, int nrp, double* XT) noexcept {
   int c0 = 0;
   for (; c0 + 4 <= ncol; c0 += 4) gemm_cols<4>(ktot, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp));
@@ -166,6 +175,7 @@ void check_same_ang(const ShellPairData& x, const ShellPairData& y) {
 // ---- seeds of all bra primitive pairs for total order Lt, ket primitives contracted in ---------------
 // seeds[(k*ncombo + combo)*ns + n], combo = j*ncc + cc, ns = Lt + 1; prefactor and ket sign included.
 // scratch: R2, T, sc, m2a (npp each), F (ns * npp).
+BITE_HOT_ALIGN
 void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, int Lt, double* __restrict seeds,
                 double* R2, double* T, double* sc, double* m2a, double* F, Workspace& ws) {
   const int npp = ab.nprim, kc_n = c.nprim, nj = c.nj, ncc = c.ncontr_a;
@@ -235,6 +245,7 @@ void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, i
 // rows nb = bra->nrows) or null; c: one-centre data. Writes
 //   outBra[r'][col] = sum_{k,h'} bra.E[k][h'][r'] W1[col][k,h']          (if bra)
 //   outC[x][row][col] = -sum_{k,h} base.E[k][h][row] W1[col][k,h+e_x]    (if outC)
+BITE_HOT_ALIGN
 void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairData& c, double omega, Workspace& ws,
            double* outBra, double* outC) {
   if (base.one_centre || !c.one_centre)
@@ -464,6 +475,7 @@ void coulomb_2c_deriv(const ShellView& a, const ShellView& b, double omega, Angu
 // (ab|c)
 // =================================================================================================
 
+BITE_HOT_ALIGN
 void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega, unsigned mask, Workspace& ws,
                       double* out) {
   mask &= 7u;

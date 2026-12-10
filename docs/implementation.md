@@ -869,7 +869,7 @@ $$\partial_{C_x}(ab|c) = -\sum_{k,h}E[k][h][\mathrm{row}]\,W_1[f][k, h + e_x] .$
 
 The minus sign comes from the dependence of $R$ on $\mathbf P - \mathbf C$ (header of `deriv_fast_coulomb.cpp`). For $(a|b)$, every $R$ index is shifted by $e_x$ to give $\partial_{A_x}$, and $\partial_B = -\partial_A$.
 
-Source: `src/integrals/deriv_fast_coulomb.cpp` lines 329–347
+Source: `src/integrals/deriv_fast_coulomb.cpp` lines 340–358
 ```cpp
   if (outC) {
     const int* __restrict sh = shift_plan(Lb).sh.data();
@@ -914,7 +914,7 @@ Source: `src/integrals/deriv_fast_bra.cpp` lines 255–265
           }
 ```
 
-The result is stored as `ShellPairData` views with $L = l_a+l_b+1$ and rows $[x][\mathrm{row}]$ ($3n_\mathrm{rows}$, or $6n_\mathrm{rows}$ for A and B together). The unmodified energy kernels consume these views, so one kernel call gives all three directions with one $R$ evaluation. $(ab|cd)$ derivatives are `coulomb_4c` over derivative views. Translational invariance supplies the remaining centre ($(ab|c)$: $\partial_B = -(\partial_A + \partial_C)$, computed as `B[e] = -(A[e] + C[e])` in `deriv_fast_coulomb.cpp` lines 495–503, where one `core3` call yields $\partial_A$ and $\partial_C$; $(ab|cd)$: $\partial_D = -(\partial_A+\partial_B+\partial_C)$).
+The result is stored as `ShellPairData` views with $L = l_a+l_b+1$ and rows $[x][\mathrm{row}]$ ($3n_\mathrm{rows}$, or $6n_\mathrm{rows}$ for A and B together). The unmodified energy kernels consume these views, so one kernel call gives all three directions with one $R$ evaluation. $(ab|cd)$ derivatives are `coulomb_4c` over derivative views. Translational invariance supplies the remaining centre ($(ab|c)$: $\partial_B = -(\partial_A + \partial_C)$, computed as `B[e] = -(A[e] + C[e])` in `deriv_fast_coulomb.cpp` lines 507–515, where one `core3` call yields $\partial_A$ and $\partial_C$; $(ab|cd)$: $\partial_D = -(\partial_A+\partial_B+\partial_C)$).
 
 #### Plan cache (defect D2)
 The recipe of the derivative block (`DerivPlan`) is cached per (Angular, side, $l_a$, $l_b$). D2 (`verification.md`): the cache was sized $[\texttt{deriv\_max\_l}+1]^2$, although only the differentiated shell is limited to $l \le 9$; an $l = 10$ partner read another class's plan or corrupted the heap. The table `g_dplans[2][2][kMaxL + 1][kMaxL + 1]` is now sized by `kMaxL = max_angular_momentum` (`deriv_fast_bra.cpp` lines 86–90).

@@ -929,6 +929,13 @@ prebuilt pairs, l <= 5, K <= 3, general contractions, coincident centres, cartes
 | benzene/def2-SVP+jkfit `int3c2e_ip1` (driver) | 1.005 [0.988, 1.022], no difference | 0.55 |
 | benzene/def2-SVP+jkfit 3c derivative drivers (`coulomb_3c_deriv_orb`, `_aux`, `coulomb_3c_gradient` RI-J; `bench/20261210-211034-p3-k2-drv3c`, AKL011) | 0.998 [0.977, 1.018], 0.999 [0.989, 1.008], 1.001 [0.975, 1.028]: no difference (pair build amortised over the auxiliary shells) | 0.42, 0.56, 0.12 |
 
+The warm `DerivEngine` (dd|f) row was re-measured on AKL011 with n = 20 (`bench/20261210-211545-p3-warm-ddf`): 1.056
+[1.043, 1.068]. Its functions were instruction-identical to f3438fc (normalised `llvm-objdump` per function); only their
+placement moved by 16-32 bytes modulo 64 behind the grown cold entry. With the hot (ab|c) derivative functions of
+`deriv_fast_coulomb.cpp` aligned to 64 bytes (`BITE_HOT_ALIGN`), the same comparison (`bench/20261210-211745-p3-align64`,
+AKL011, n = 20, all `int3c2e_ip1` rows) gave warm (dd|f) 1.013 [1.002, 1.024] and warm (ff|g) 0.999 [0.992, 1.005]; the cold
+gains are unchanged ((ff|g) K=1 0.864 [0.854, 0.873], K=3 0.798 [0.793, 0.802], (dd|f) K=1 0.919 [0.913, 0.926]).
+
 Tried and not kept (`bench/20261210-203400-p3-k2-v2`): a single-use path that contracts the cartesian derivative
 terms with the ket weights first and applies cart->sph last, so no derivative block is formed. It was slower than the
 change above except for (ff|g) K=3 (new / f3438fc: (dd|f) K=1 1.37, (dp|h) 1.24-1.32, (ff|g) K=1 1.04, (ff|g) K=3
