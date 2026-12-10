@@ -905,3 +905,19 @@ All outputs in these comparisons were bit-identical.
 
 The high-order (ii|ii) cases are omitted from this table because the Clang-built libcint reported
 Rys quadrature warnings. The original GCC 11.5 versus Clang 22 cluster timing remains a separate comparison.
+
+## AKL007 cluster, 2026-12-10
+
+### `mo_eri` over the canonical bra pairs (backlog row 17)
+
+`ab.sh` A/B, suite `scf`, filter `scf/mo_eri`, n = 10 paired rounds, shared node (16 cpus, Xeon Platinum 8160),
+old = f3438fc plus the new bench cases (`bench/scf_cases_moeri.hpp`), new = the bra-pair-symmetric `mo_eri`.
+(ia|jb) uses 21 occupied and 93 virtual columns; "full" all 58 columns in every index.
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| `mo_eri` (ia\|jb) benzene/def2-SVP | 0.508 [0.476, 0.541] (6.74 s -> 3.59 s) | 0.560 [0.518, 0.606] |
+| `mo_eri` full water/cc-pVTZ | 0.733 [0.687, 0.781] | 0.829 [0.781, 0.881] |
+
+A first version without the batched update of `out` was slower for the full-MO case (water 1.22 [1.11, 1.35] at
+1 thread, 1.34 [1.22, 1.48] at 8): the rank-(shell size) updates stream `out` from memory, twice per shell.

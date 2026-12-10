@@ -162,6 +162,10 @@ struct MOCoefficients {
 /// the AO basis as in coulomb_4c. In rigorous mode the resulting error in an MO element is bounded
 /// by threshold times the product of the four corresponding coefficient-column 1-norms, up to rounding.
 /// The result is bit-identical across thread counts for a fixed choice of coefficient matrices.
+/// One integral pass over the bra shell pairs a >= b (bra and ket pair symmetry). Working memory, in
+/// doubles, with d and T as for mo_eri_half below and R = max(d, min(64, max(out.size() / 2, 2^22) /
+/// ((nmo1 + nmo2) * nmo3 * nmo4))) rows per update of out:
+///   d * nbf * nmo3 * nmo4 + R * (nmo1 + nmo2) * nmo3 * nmo4 + T * (d^2 * nbf * nmo4 + d^4).
 void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
             std::span<double> out, const ExecOptions& opt = {});
 
@@ -171,8 +175,10 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
 /// a_size * nmo2 * nmo3 * nmo4 doubles. The buffer is reused once sink returns; sink runs on the
 /// calling thread, outside any parallel region, and an exception from it propagates. With an empty MO
 /// axis sink still sees every shell, with an empty block; an empty basis gives no call.
-/// mo_eri(c1, ...) equals, up to rounding, out[p] = sum_mu c1[mu][p] block_mu over all shells, and is
-/// computed exactly that way, so screening, error bound and thread-count determinism are those of mo_eri.
+/// mo_eri(c1, ...) equals, up to rounding, out[p] = sum_mu c1[mu][p] block_mu over all shells, with the
+/// same screened AO quartets and error bound; mo_eri uses the bra pair symmetry, which this shell-ordered
+/// stream cannot, so mo_eri_half evaluates each quartet about twice as often. The blocks are
+/// bit-identical across thread counts.
 /// Working memory, in doubles, with d = largest shell's function count and T = threads:
 ///   d * nbf * nmo3 * nmo4 + d * nmo2 * nmo3 * nmo4 + T * (d^2 * nbf * nmo4 + d^4),
 /// plus the shell-pair table of coulomb_4c and the per-thread kernel workspace.

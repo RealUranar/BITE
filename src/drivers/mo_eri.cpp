@@ -76,6 +76,48 @@ void check_coefficients(size_t n, MOCoefficients c) {
     throw std::invalid_argument("bite::mo_eri: coefficient matrix size must be nbf * nmo");
 }
 
+// Shell data, canonical ket pairs and the screening table shared by mo_eri and mo_eri_half.
+struct Setup {
+  Shells shells;
+  std::vector<drv::ctr::PairIJ> pairs;
+  double threshold;
+  PairTable table;
+
+  Setup(const Basis& orb, MOCoefficients c4, const ExecOptions& opt)
+      : shells(orb), pairs(canonical_pairs(shells)), threshold(drv::ctr::screen_threshold(opt)),
+        table(shells, pairs, opt.nthreads, threshold > 0.0, opt.omega) {
+    // per-thread fourth-index scratch of transform_fourth, maxdim^2 * nbf * nmo4 doubles per thread
+    detail::guard_double_allocation(
+        product(product(product(shells.maxdim, shells.maxdim), product(shells.nbf, c4.nmo)),
+                static_cast<size_t>(drv::resolve_threads(opt.nthreads))));
+  }
+
+  static std::vector<drv::ctr::PairIJ> canonical_pairs(const Shells& shells) {
+    std::vector<drv::ctr::PairIJ> p;
+    for (size_t i = 0; i < shells.size(); ++i)
+      for (size_t j = 0; j <= i; ++j) p.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
+    return p;
+  }
+};
+
+// ket[ia][nu][r][s] = sum_{la si} (mu_{a0+ia} nu | la si) c3[la][r] c4[si][s] for every nu in shells 0 .. b_end-1
+// (rows of later shells are left untouched). One task per bra shell b; each writes only its own rows.
+void transform_ket(const Setup& s, size_t a, size_t b_end, MOCoefficients c3, MOCoefficients c4,
+                   const ExecOptions& opt, double* ket) {
+  const size_t n = s.shells.nbf, na = s.shells.dim[a], n34 = product(c3.nmo, c4.nmo);
+  const int ao = blas_size(n), m3 = blas_size(c3.nmo), m4 = blas_size(c4.nmo);
+  drv::parallel_tasks(b_end, opt.nthreads, [&](size_t b, ThreadState& st) {
+    transform_fourth(s.shells, s.pairs, s.table, a, b, c4, opt.omega, s.threshold, st);
+    const size_t nb = s.shells.dim[b], b0 = s.shells.v[b].offset;
+    for (size_t ia = 0; ia < na; ++ia)
+      for (size_t ib = 0; ib < nb; ++ib) {
+        const double* src = st.tmp.data() + (ia * nb + ib) * n * c4.nmo;
+        double* dst = ket + (ia * n + b0 + ib) * n34;
+        la::gemm(true, false, m3, m4, ao, 1.0, c3.values.data(), m3, src, m4, 0.0, dst, m4, 1);
+      }
+  });
+}
+
 }  // namespace
 
 void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
@@ -83,41 +125,27 @@ void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoeff
                  const ExecOptions& opt) {
   const size_t n = orb.nbf();
   for (const MOCoefficients& c : {c2, c3, c4}) check_coefficients(n, c);
-  const Shells shells(orb);
   const bool empty = c2.nmo == 0 || c3.nmo == 0 || c4.nmo == 0;
   if (empty) {
+    const Shells shells(orb);
     for (size_t a = 0; a < shells.size(); ++a) sink(shells.v[a].offset, shells.dim[a], {});
     return;
   }
   const size_t n34 = product(c3.nmo, c4.nmo), n234 = product(c2.nmo, n34);
 
   const int ao = blas_size(n);
-  const int m2 = blas_size(c2.nmo), m3 = blas_size(c3.nmo), m4 = blas_size(c4.nmo);
+  const int m2 = blas_size(c2.nmo);
   const int m34 = blas_size(n34);
-  std::vector<drv::ctr::PairIJ> pairs;
-  for (size_t i = 0; i < shells.size(); ++i)
-    for (size_t j = 0; j <= i; ++j) pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
-  const double threshold = drv::ctr::screen_threshold(opt);
-  const PairTable table(shells, pairs, opt.nthreads, threshold > 0.0, opt.omega);
+  const Setup setup(orb, c4, opt);
+  const Shells& shells = setup.shells;
   auto transformed_ket = detail::result_buffer({shells.maxdim, n, n34});
   auto transformed_second = detail::result_buffer({shells.maxdim, n234});
-  // per-thread fourth-index scratch of transform_fourth, maxdim^2 * nbf * nmo4 doubles per thread
-  detail::guard_double_allocation(product(product(product(shells.maxdim, shells.maxdim), product(n, c4.nmo)),
-                                         static_cast<size_t>(drv::resolve_threads(opt.nthreads))));
   // shortcut: every ordered bra pair (a,b) runs against every canonical ket pair, so each canonical quartet is
-  // computed about 4 times; use the bra and bra-ket symmetry if mo_eri shows up in a profile.
+  // computed about 4 times. The bra symmetry would need the blocks of later shells held until they are streamed
+  // (nbf * nmo2 * nmo3 * nmo4 doubles); mo_eri, which has c1, uses it without that memory (2 times).
   for (size_t a = 0; a < shells.size(); ++a) {
     const size_t na = shells.dim[a];
-    drv::parallel_tasks(shells.size(), opt.nthreads, [&](size_t b, ThreadState& st) {
-      transform_fourth(shells, pairs, table, a, b, c4, opt.omega, threshold, st);
-      const size_t nb = shells.dim[b], b0 = shells.v[b].offset;
-      for (size_t ia = 0; ia < na; ++ia)
-        for (size_t ib = 0; ib < nb; ++ib) {
-          const double* src = st.tmp.data() + (ia * nb + ib) * n * c4.nmo;
-          double* dst = transformed_ket.data() + (ia * n + b0 + ib) * n34;
-          la::gemm(true, false, m3, m4, ao, 1.0, c3.values.data(), m3, src, m4, 0.0, dst, m4, 1);
-        }
-    });
+    transform_ket(setup, a, shells.size(), c3, c4, opt, transformed_ket.data());
     drv::parallel_tasks(na, opt.nthreads, [&](size_t ia, ThreadState&) {
       const double* src = transformed_ket.data() + ia * n * n34;
       double* dst = transformed_second.data() + ia * n234;
@@ -127,6 +155,14 @@ void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoeff
   }
 }
 
+// One pass over the canonical bra shell pairs (a >= b): for bra shell a the ket-transformed rows K[mu in a][nu][rs]
+// are computed for nu in shells 0..a only, and every such row serves both orderings of the bra pair:
+//   low:  out[p][q] += sum_{mu in a} c1[mu][p] sum_{nu < end of a}   c2[nu][q] K[mu nu]   (nu in shells b <= a)
+//   high: out[p][q] += sum_{mu in a} c2[mu][q] sum_{nu < start of a} c1[nu][p] K[mu nu]   (nu in shells b < a,
+//         (nu mu| = (mu nu|, i.e. the bra pair (b, a) of the full sum)
+// Both parts of shell a are final after step a. They are added to out for a batch of consecutive shells at once
+// (up to batch_rows AO rows), so that out is streamed once per batch and part, not once per shell: the update
+// is a rank-(rows) product and memory-bound for small rows.
 void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
             std::span<double> out, const ExecOptions& opt) {
   const size_t n = orb.nbf();
@@ -139,17 +175,48 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
   std::fill(out.begin(), out.end(), 0.0);
   if (n == 0) return;
 
-  const int m1 = blas_size(c1.nmo), m234 = blas_size(n234);
-  mo_eri_half(orb, c2, c3, c4, [&](size_t a0, size_t na, std::span<const double> block) {
-    // Each group owns disjoint MO rows. AO shells enter every row in the same order, independent of the team.
+  const size_t n134 = product(c1.nmo, n34);
+  const int m1 = blas_size(c1.nmo), m2 = blas_size(c2.nmo), m34 = blas_size(n34), m234 = blas_size(n234);
+  const int ld_high = blas_size(n134);
+  const Setup setup(orb, c4, opt);
+  const Shells& shells = setup.shells;
+  // Batch of AO rows for the update of out: at most 64, within max(out / 2, 2^22) doubles, at least one shell.
+  const size_t budget = std::max(out.size() / 2, size_t{1} << 22);
+  const size_t batch_rows = std::max(shells.maxdim, std::min<size_t>(64, budget / (n234 + n134)));
+  auto ket = detail::result_buffer({shells.maxdim, n, n34});
+  auto low = detail::result_buffer({batch_rows, n234});   // [row][q][rs]
+  auto high = detail::result_buffer({batch_rows, n134});  // [row][p][rs]
+  // shortcut: the bra-ket symmetry is not used, so each canonical quartet is computed about twice; using it in a
+  // direct transform needs the fourth-index intermediates of all bra pairs at once (nbf^3 * nmo4 doubles).
+  size_t r0 = 0;  // first AO row of the open batch
+  for (size_t a = 0; a < shells.size(); ++a) {
+    const size_t na = shells.dim[a], a0 = shells.v[a].offset, a1 = a0 + na;
+    transform_ket(setup, a, a + 1, c3, c4, opt, ket.data());
+    drv::parallel_tasks(na, opt.nthreads, [&](size_t ia, ThreadState&) {
+      const double* src = ket.data() + ia * n * n34;
+      la::gemm(true, false, m2, m34, static_cast<int>(a1), 1.0, c2.values.data(), m2, src, m34, 0.0,
+               low.data() + (a0 - r0 + ia) * n234, m34, 1);
+      double* const dst = high.data() + (a0 - r0 + ia) * n134;
+      if (a0 > 0)
+        la::gemm(true, false, m1, m34, static_cast<int>(a0), 1.0, c1.values.data(), m1, src, m34, 0.0, dst, m34, 1);
+      else
+        std::fill(dst, dst + n134, 0.0);
+    });
+    if (a + 1 < shells.size() && shells.v[a + 1].offset + shells.dim[a + 1] - r0 <= batch_rows) continue;
+    // Each group owns disjoint MO rows p; within a row the batches and the low / high parts enter in a fixed
+    // order, independent of the team.
+    const int k = static_cast<int>(a1 - r0);
     constexpr size_t rows = 8;
     drv::parallel_tasks((c1.nmo + rows - 1) / rows, opt.nthreads, [&](size_t group, ThreadState&) {
-      const size_t start = group * rows;
-      const double* src = c1.values.data() + a0 * c1.nmo + start;
-      la::gemm(true, false, static_cast<int>(std::min(rows, c1.nmo - start)), m234, static_cast<int>(na),
-               1.0, src, m1, block.data(), m234, 1.0, out.data() + start * n234, m234, 1);
+      const size_t start = group * rows, count = std::min(rows, c1.nmo - start);
+      la::gemm(true, false, static_cast<int>(count), m234, k, 1.0, c1.values.data() + r0 * c1.nmo + start, m1,
+               low.data(), m234, 1.0, out.data() + start * n234, m234, 1);
+      for (size_t p = start; p < start + count; ++p)
+        la::gemm(true, false, m2, m34, k, 1.0, c2.values.data() + r0 * c2.nmo, m2, high.data() + p * n34, ld_high,
+                 1.0, out.data() + p * n234, m34, 1);
     });
-  }, opt);
+    r0 = a1;
+  }
 }
 
 }  // namespace bite
