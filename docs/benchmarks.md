@@ -905,3 +905,21 @@ All outputs in these comparisons were bit-identical.
 
 The high-order (ii|ii) cases are omitted from this table because the Clang-built libcint reported
 Rys quadrature warnings. The original GCC 11.5 versus Clang 22 cluster timing remains a separate comparison.
+
+## AKL007, 2026-12-10: `build_jk` thread scaling (issue #20)
+
+Shared nodes (Xeon Platinum 8160, 64 cpus = 32 cores with their hyperthreads), def2-SVP, one core density.
+Chunk boundaries computed in parallel from prefix costs and chunk costs tapering from 1.6 to 0.4 times the mean.
+Agreement with the old chunk order: 2.8e-15 of the J/K maximum (decane, water4, nonsymmetric K).
+
+| Measurement | Before | After |
+|---|---|---|
+| `scale.sh`, unbound threads, AKL019, efficiency at 8 / 24 / 32 threads | water18 88 / 63 / 54 %, eicosane 87 / 63 / 53 %, decane 87 / 64 / 52 % | water18 88 / 64 / 51 %, eicosane 88 / 64 / 54 %, decane 87 / 64 / 52 % |
+| 32 threads bound one per core (instrumented copy), AKL019 | water18 2.207 s, eicosane 2.535 s, decane 0.532 s | 2.097 s, 2.388 s, 0.493 s |
+| Serial chunk-boundary scan at 32 threads | 49 / 43 / 18 ms | 0.9 / 0.9 / 0.7 ms |
+| `ab.sh` new/old, 8 threads, n = 10, AKL015 | | water18 0.980 [0.892, 1.076], eicosane 1.051 [0.973, 1.135], decane 0.995 [0.933, 1.062]: no difference |
+| `ab.sh` new/old, 24 threads, n = 10 | | water18 0.990 [0.917, 1.068], eicosane 0.993 [0.925, 1.065], decane 0.981 [0.917, 1.048]: no difference (AKL019) |
+
+Unbound 32-thread times of the same code ranged from 2.50 to 2.96 s (water18) between runs, so the 5-7 % gain
+is visible only with bound threads. Binding alone (old code) gave 2.33 s on AKL016 against 2.79-2.96 s unbound on
+AKL015/AKL019 for water18 at 32 threads.

@@ -1,8 +1,8 @@
 // Integral-direct J / K builds (bite/fock.hpp).
 //
 // Unique shell quartets (P|Q), P = (I,J) >= Q = (K,L) over the shell pairs that survive screening, are
-// enumerated in the linear order p(p+1)/2 + q and cut into fixed chunks of about equal estimated cost
-// (independent of the thread count). A chunk accumulates
+// enumerated in the linear order p(p+1)/2 + q and cut into fixed chunks whose estimated cost tapers from 1.6
+// to 0.4 times the mean (independent of the thread count; short chunks last). A chunk accumulates
 //     Jacc[ab] += f (ab|cd) D_cd,  Jacc[cd] += f (ab|cd) D_ab,
 //     Kacc[ac] += f (ab|cd) D_bd,  Kacc[bd] += f (ab|cd) D_ac,  Kacc[ad] += f (ab|cd) D_bc,  Kacc[bc] += f (ab|cd) D_ad
 // with the degeneracy f = (I!=J ? 2 : 1)(K!=L ? 2 : 1)(P!=Q ? 2 : 1) of the quartet's orbit, into its own
@@ -136,29 +136,44 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
     for (size_t q = 0; q <= p; ++q) c += qcost(b, p, q);
     rowcost[p] = c;
   });
+  // rowstart[p] = estimated cost of the rows before p (rowstart[K_] = total)
+  std::vector<double> rowstart(K_ + 1);
   double total = 0.0;
-  for (double c : rowcost) total += c;
+  for (std::uint64_t p = 0; p < K_; ++p) {
+    rowstart[p] = total;
+    total += rowcost[p];
+  }
+  rowstart[K_] = total;
+  // Chunk k (1 <= k < nchunk) ends after the first quartet at which the running cost reaches
+  // goal(k) = total G(k / nchunk), G(x) = (x - 3/8 x^2) / (5/8): the estimated chunk cost falls linearly from
+  // 1.6 to 0.4 times the mean, so the chunks that are handed out last (the tail of the dynamic schedule) are
+  // short. Each cut depends only on the cost estimates, never on the thread count, and is found independently
+  // of the others (in parallel: a serial scan was 2-3 % of the wall time at 32 threads, AKL007 2026-12-10).
+  // Within row p the running cost is rowstart[p] + c with c summed from q = 0 as in rowcost[p], so at q = p it
+  // equals rowstart[p + 1] bit for bit and the cut is always found in the row the search picked.
   const std::uint64_t nchunk = std::clamp<std::uint64_t>(NQ / 64, 1, kMaxChunks);
-  const double target = total / static_cast<double>(nchunk);
-  std::vector<std::uint64_t> bounds{0};
-  {
-    double acc = 0.0;
-    for (std::uint64_t p = 0; p < K_; ++p) {
-      if (acc + rowcost[p] < target) {
-        acc += rowcost[p];
-        continue;
-      }
-      const Bra b = bra(p);
-      for (std::uint64_t q = 0; q <= p; ++q) {
-        acc += qcost(b, p, q);
-        if (acc >= target) {
-          bounds.push_back(tri(p) + q + 1);
-          acc = 0.0;
-        }
+  std::vector<std::uint64_t> cut(static_cast<size_t>(nchunk - 1), NQ);
+  parallel_for(cut.size(), nt, [&](size_t k1, ThreadState&) {
+    const double x = static_cast<double>(k1 + 1) / static_cast<double>(nchunk);
+    const double goal = total * (x - 0.375 * x * x) / 0.625;
+    // first row p with rowstart[p + 1] >= goal
+    const auto it = std::lower_bound(rowstart.begin() + 1, rowstart.end(), goal);
+    if (it == rowstart.end()) return;  // goal above the total (rounding): no cut
+    const std::uint64_t p = static_cast<std::uint64_t>(it - rowstart.begin()) - 1;
+    const Bra b = bra(p);
+    double c = 0.0;
+    for (std::uint64_t q = 0; q <= p; ++q) {
+      c += qcost(b, p, q);
+      if (rowstart[p] + c >= goal) {
+        cut[k1] = tri(p) + q + 1;
+        return;
       }
     }
-    if (bounds.back() != NQ) bounds.push_back(NQ);
-  }
+  });
+  std::vector<std::uint64_t> bounds{0};
+  for (std::uint64_t L : cut)
+    if (L > bounds.back() && L < NQ) bounds.push_back(L);  // cuts are non-decreasing; drop repeats
+  if (bounds.back() != NQ) bounds.push_back(NQ);
   const size_t nch = bounds.size() - 1;
 
   const size_t lenJ = wantJ ? ndens * n2 : 0, lenK = wantK ? ndk * n2 : 0;
@@ -176,6 +191,9 @@ void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, d
   size_t folded = 0;
   bool aborted = false;
   auto chunk_body = [&](size_t c, ThreadState& st) {
+    // shortcut: every chunk zeroes and folds whole n x n J and K planes, and its K / density row segments are
+    // reused little, so the update slows more with the thread count than the kernel (AKL007 2026-12-10, water18,
+    // 32 threads: kernel 1.48x, update 2.06x the 1-thread thread-seconds); next: shell-pair-blocked buffers (K3)
     double* buf = fold.acquire();
     auto quartet = [&](const Bra& br, size_t p, size_t q) {
       {
