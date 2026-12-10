@@ -927,6 +927,7 @@ prebuilt pairs, l <= 5, K <= 3, general contractions, coincident centres, cartes
 | (dp\|h) K=1 / K=3 | 0.972 [0.962, 0.982] / 0.959 [0.940, 0.979] | 0.40 -> 0.39 / 0.37 -> 0.35 |
 | prebuilt bra, warm `DerivEngine` (no pair build timed) | 0.977 to 1.023, except (dd\|f) warm 1.045 [1.026, 1.065] | unchanged code path (layout / shared-node noise) |
 | benzene/def2-SVP+jkfit `int3c2e_ip1` (driver) | 1.005 [0.988, 1.022], no difference | 0.55 |
+| benzene/def2-SVP+jkfit 3c derivative drivers (`coulomb_3c_deriv_orb`, `_aux`, `coulomb_3c_gradient` RI-J; `bench/20261210-211034-p3-k2-drv3c`, AKL011) | 0.998 [0.977, 1.018], 0.999 [0.989, 1.008], 1.001 [0.975, 1.028]: no difference (pair build amortised over the auxiliary shells) | 0.42, 0.56, 0.12 |
 
 Tried and not kept (`bench/20261210-203400-p3-k2-v2`): a single-use path that contracts the cartesian derivative
 terms with the ket weights first and applies cart->sph last, so no derivative block is formed. It was slower than the
