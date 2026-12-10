@@ -19,15 +19,19 @@
 // at deriv 1 and 2 (sections switched off in turn, 2026-11-28); the transposes alone, without writing
 // straight into the buffer, were neutral (2026-11-26 and 2026-11-28). Also measured neutral: skipping
 // primitives whose exponential underflows in every lane.
-// CART->SPH. For l <= 3 (spherical basis) the transform is hard-coded (sph_hc): the same non-zeros of
-// math/cart2sph_tables.inc, in the same order, accumulated left to right, so every value equals the generic
-// sparse-table loop (which l >= 4 and cartesian shells use), up to the sign of zero.
-// shortcut: l >= 4 cart->sph is the generic sparse-table loop, exponentials are about 10 % at deriv 2;
-// extend sph_hc to l = 4 if g functions become common in the target basis sets.
+// ANGULAR PART, l <= kLt = 6 (shell_ang<D, L>): compiled per l, so the cartesian polynomial and its
+// derivatives are straight-line code (exponents i, j, k known at compile time, no branches), and cart->sph is
+// unrolled from compile-time sparse rows of math/cart2sph_tables.inc (sph_ct: the non-zeros of each row in
+// column order, accumulated left to right). Same operations in the same order as the runtime-l loop
+// (shell_ang_rt), so every value equals it up to the sign of zero (the runtime loop starts its sums at 0.0).
+// The runtime loop was the l >= 4 path until 2026-12-10 (hard-coded cart->sph existed for l <= 3 only); with
+// it, g functions cost about twice as much per function as f functions.
+// shortcut: l > 6 (k functions and up) keeps the runtime-l loop; exponentials are about 10 % at deriv 2.
 #include <algorithm>
 #include <cmath>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 #include "bite/grid.hpp"
 #include "drivers/parallel.hpp"
@@ -70,31 +74,200 @@ inline void store_block(const vd* v, std::size_t n, int nv, double* dst, std::si
   store_rows(v + m, static_cast<int>(n - m), nv, dst + m, stride);
 }
 
-/// Spherical components of one shell from its cartesian ones, l = 0..3, constants and order of
-/// math/cart2sph_tables.inc (rows m = -l..l, non-zeros in column order).
+// ---- compile-time angular part, l <= kLt ----------------------------------------------------------------
+constexpr int kLt = 6;
+
+constexpr double kSphDense[] = {
+#include "math/cart2sph_tables.inc"
+};
+
+/// Sparse rows of the cart->sph block of one l (non-zeros of each row in column order), built at compile time
+/// from the same table as math::cart2sph_sparse.
 template <int L>
-inline void sph_hc(const vd* c, vd* s) {
-  const auto K = [](double v) { return simd::set1(v); };
-  if constexpr (L == 0) {
-    s[0] = K(0.28209479177387814) * c[0];
-  } else if constexpr (L == 1) {
-    s[0] = K(0.48860251190291992) * c[1];
-    s[1] = K(0.48860251190291992) * c[2];
-    s[2] = K(0.48860251190291992) * c[0];
-  } else if constexpr (L == 2) {
-    s[0] = K(1.0925484305920792) * c[1];
-    s[1] = K(1.0925484305920792) * c[4];
-    s[2] = K(-0.31539156525251999) * c[0] + K(-0.31539156525251999) * c[3] + K(0.63078313050503998) * c[5];
-    s[3] = K(1.0925484305920792) * c[2];
-    s[4] = K(0.54627421529603959) * c[0] + K(-0.54627421529603959) * c[3];
+struct SphRows {
+  static constexpr int ns = nsph(L), nc = ncart(L);
+  int cnt[ns]{};
+  int idx[ns][nc]{};
+  double val[ns][nc]{};
+  constexpr SphRows() {
+    std::size_t off = 0;
+    for (int k = 0; k < L; ++k) off += static_cast<std::size_t>(nsph(k) * ncart(k));
+    for (int m = 0; m < ns; ++m)
+      for (int c = 0; c < nc; ++c) {
+        const double v = kSphDense[off + static_cast<std::size_t>(m * nc + c)];
+        if (v != 0.0) {
+          idx[m][cnt[m]] = c;
+          val[m][cnt[m]] = v;
+          ++cnt[m];
+        }
+      }
+  }
+};
+template <int L>
+inline constexpr SphRows<L> kSphRows{};
+
+template <int L, int M, std::size_t... T>
+inline vd sph_row(const vd* c, std::index_sequence<T...>) {
+  constexpr const SphRows<L>& R = kSphRows<L>;
+  vd v = simd::set1(R.val[M][0]) * c[R.idx[M][0]];
+  ((v += simd::set1(R.val[M][T + 1]) * c[R.idx[M][T + 1]]), ...);
+  return v;
+}
+
+/// Spherical components s[0..2L] (rows m = -L..L) of one shell from its cartesian ones c.
+template <int L, std::size_t... M>
+inline void sph_ct(const vd* c, vd* s, std::index_sequence<M...>) {
+  ((s[M] = sph_row<L, static_cast<int>(M)>(c, std::make_index_sequence<kSphRows<L>.cnt[M] - 1>{})), ...);
+}
+
+struct Ijk {
+  int i, j, k;
+};
+/// Exponents of cartesian component idx of shell l, lexicographic order (x^l first).
+constexpr Ijk cart_ijk(int l, int idx) {
+  for (int i = l; i >= 0; --i)
+    for (int j = l - i; j >= 0; --j, --idx)
+      if (idx == 0) return {i, j, l - i - j};
+  return {0, 0, 0};
+}
+
+/// Component Idx of the cartesian polynomial and its derivatives up to D: the operations of shell_ang_rt
+/// with i, j, k fixed.
+template <int D, int L, int NC, int Idx>
+inline void cart_one(const vd* px, const vd* py, const vd* pz, vd (*cart)[NC]) {
+  constexpr Ijk q = cart_ijk(L, Idx);
+  constexpr int i = q.i, j = q.j, k = q.k;
+  cart[0][Idx] = px[i] * py[j] * pz[k];
+  if constexpr (D >= 1) {
+    const vd zero = simd::set1(0.0);
+    vd dx = zero, dy = zero, dz = zero;
+    if constexpr (i > 0) dx = simd::set1(i) * px[i - 1];
+    if constexpr (j > 0) dy = simd::set1(j) * py[j - 1];
+    if constexpr (k > 0) dz = simd::set1(k) * pz[k - 1];
+    cart[1][Idx] = dx * py[j] * pz[k];
+    cart[2][Idx] = px[i] * dy * pz[k];
+    cart[3][Idx] = px[i] * py[j] * dz;
+    if constexpr (D >= 2) {
+      if constexpr (i > 1) cart[4][Idx] = simd::set1(i * (i - 1)) * px[i - 2] * py[j] * pz[k];
+      else cart[4][Idx] = zero;
+      cart[5][Idx] = dx * dy * pz[k];
+      cart[6][Idx] = dx * py[j] * dz;
+      if constexpr (j > 1) cart[7][Idx] = px[i] * simd::set1(j) * simd::set1(j - 1) * py[j - 2] * pz[k];
+      else cart[7][Idx] = zero;
+      cart[8][Idx] = px[i] * dy * dz;
+      if constexpr (k > 1) cart[9][Idx] = px[i] * py[j] * simd::set1(k) * simd::set1(k - 1) * pz[k - 2];
+      else cart[9][Idx] = zero;
+    }
+  }
+}
+template <int D, int L, int NC, std::size_t... I>
+inline void cart_all(const vd* px, const vd* py, const vd* pz, vd (*cart)[NC], std::index_sequence<I...>) {
+  (cart_one<D, L, NC, static_cast<int>(I)>(px, py, pz, cart), ...);
+}
+
+/// Value and derivatives of the contracted functions of one shell from the angular part S[comp][m]
+/// (nf functions per contraction) and the radial sums R (R0, R1, R2 per contraction), written to the batch
+/// buffer obuf[comp][column] at column col.
+template <int D, int LD>
+inline void shell_out(const vd (*S)[LD], int nf, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out,
+                      std::size_t col) {
+  constexpr int nc = ao_ncomp(D);
+  for (int k = 0; k < ncontr; ++k) {
+    const std::size_t ck = col + static_cast<std::size_t>(k) * static_cast<std::size_t>(nf);
+    vd* op[nc];  // writes straight into the batch buffer
+    for (int c = 0; c < nc; ++c) op[c] = obuf + c * nbf_out + ck;
+    const vd R0 = R[3 * k], R1 = R[3 * k + 1], R2 = R[3 * k + 2];
+    for (int m = 0; m < nf; ++m) {
+      const vd s0 = S[0][m];
+      op[0][m] = s0 * R0;
+      if constexpr (D >= 1) {
+        const vd sx = S[1][m], sy = S[2][m], sz = S[3][m];
+        op[1][m] = sx * R0 + s0 * x * R1;
+        op[2][m] = sy * R0 + s0 * y * R1;
+        op[3][m] = sz * R0 + s0 * z * R1;
+        if constexpr (D >= 2) {
+          const vd two = simd::set1(2.0);
+          op[4][m] = S[4][m] * R0 + two * sx * x * R1 + s0 * (R1 + x * x * R2);
+          op[5][m] = S[5][m] * R0 + (sx * y + sy * x) * R1 + s0 * x * y * R2;
+          op[6][m] = S[6][m] * R0 + (sx * z + sz * x) * R1 + s0 * x * z * R2;
+          op[7][m] = S[7][m] * R0 + two * sy * y * R1 + s0 * (R1 + y * y * R2);
+          op[8][m] = S[8][m] * R0 + (sy * z + sz * y) * R1 + s0 * y * z * R2;
+          op[9][m] = S[9][m] * R0 + two * sz * z * R1 + s0 * (R1 + z * z * R2);
+        }
+      }
+    }
+  }
+}
+
+/// Angular part and output of one shell, l = L known at compile time.
+template <int D, int L>
+inline void shell_ang(bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out, std::size_t col) {
+  constexpr int nc = ao_ncomp(D), ncc = ncart(L), ns = nsph(L);
+  vd px[L + 1], py[L + 1], pz[L + 1];
+  px[0] = py[0] = pz[0] = simd::set1(1.0);
+  for (int n = 1; n <= L; ++n) {
+    px[n] = px[n - 1] * x;
+    py[n] = py[n - 1] * y;
+    pz[n] = pz[n - 1] * z;
+  }
+  vd cart[nc][ncc];
+  cart_all<D, L, ncc>(px, py, pz, cart, std::make_index_sequence<ncc>{});
+  if (sph) {
+    vd sbuf[nc][ns];
+    for (int c = 0; c < nc; ++c) sph_ct<L>(cart[c], sbuf[c], std::make_index_sequence<ns>{});
+    shell_out<D, ns>(sbuf, ns, x, y, z, R, ncontr, obuf, nbf_out, col);
   } else {
-    s[0] = K(1.7701307697799304) * c[1] + K(-0.59004358992664352) * c[6];
-    s[1] = K(2.8906114426405543) * c[4];
-    s[2] = K(-0.45704579946446572) * c[1] + K(-0.45704579946446572) * c[6] + K(1.8281831978578629) * c[8];
-    s[3] = K(-1.1195289977703462) * c[2] + K(-1.1195289977703462) * c[7] + K(0.7463526651802308) * c[9];
-    s[4] = K(-0.45704579946446572) * c[0] + K(-0.45704579946446572) * c[3] + K(1.8281831978578629) * c[5];
-    s[5] = K(1.4453057213202771) * c[2] + K(-1.4453057213202771) * c[7];
-    s[6] = K(0.59004358992664352) * c[0] + K(-1.7701307697799304) * c[3];
+    shell_out<D, ncc>(cart, ncc, x, y, z, R, ncontr, obuf, nbf_out, col);
+  }
+}
+
+/// Angular part and output of one shell, any l (runtime loops, generic sparse cart->sph); used for l > kLt.
+template <int D>
+void shell_ang_rt(int l, bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out,
+                  std::size_t col) {
+  constexpr int nc = ao_ncomp(D);
+  const int nf = sph ? nsph(l) : ncart(l);
+  vd cart[nc][kMaxCart], sbuf[nc][kMaxSph];
+  vd px[max_angular_momentum + 1], py[max_angular_momentum + 1], pz[max_angular_momentum + 1];
+  px[0] = py[0] = pz[0] = simd::set1(1.0);
+  const vd zero = simd::set1(0.0);
+  for (int n = 1; n <= l; ++n) {
+    px[n] = px[n - 1] * x;
+    py[n] = py[n - 1] * y;
+    pz[n] = pz[n - 1] * z;
+  }
+  int idx = 0;
+  for (int i = l; i >= 0; --i)
+    for (int j = l - i; j >= 0; --j, ++idx) {
+      const int k = l - i - j;
+      cart[0][idx] = px[i] * py[j] * pz[k];
+      if constexpr (D >= 1) {
+        const vd dx = i ? simd::set1(i) * px[i - 1] : zero, dy = j ? simd::set1(j) * py[j - 1] : zero,
+                 dz = k ? simd::set1(k) * pz[k - 1] : zero;
+        cart[1][idx] = dx * py[j] * pz[k];
+        cart[2][idx] = px[i] * dy * pz[k];
+        cart[3][idx] = px[i] * py[j] * dz;
+        if constexpr (D >= 2) {
+          cart[4][idx] = i > 1 ? simd::set1(i * (i - 1)) * px[i - 2] * py[j] * pz[k] : zero;
+          cart[5][idx] = dx * dy * pz[k];
+          cart[6][idx] = dx * py[j] * dz;
+          cart[7][idx] = j > 1 ? px[i] * simd::set1(j) * simd::set1(j - 1) * py[j - 2] * pz[k] : zero;
+          cart[8][idx] = px[i] * dy * dz;
+          cart[9][idx] = k > 1 ? px[i] * py[j] * simd::set1(k) * simd::set1(k - 1) * pz[k - 2] : zero;
+        }
+      }
+    }
+  if (sph) {
+    const math::Cart2SphRow* srow = math::cart2sph_sparse(l);
+    for (int c = 0; c < nc; ++c)
+      for (int m = 0; m < nf; ++m) {
+        vd v = zero;
+        for (int t = 0; t < srow[m].count; ++t) v += simd::set1(srow[m].val[t]) * cart[c][srow[m].idx[t]];
+        sbuf[c][m] = v;
+      }
+    shell_out<D, kMaxSph>(sbuf, nf, x, y, z, R, ncontr, obuf, nbf_out, col);
+  } else {
+    shell_out<D, kMaxCart>(cart, nf, x, y, z, R, ncontr, obuf, nbf_out, col);
   }
 }
 
@@ -120,9 +293,6 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
   radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
   std::vector<vd>& obuf = work.obuf;  // [comp][column] of one batch
   obuf.resize(nc * nbf_out);
-  vd cart[nc][kMaxCart], sbuf[nc][kMaxSph];
-  vd px[max_angular_momentum + 1], py[max_angular_momentum + 1], pz[max_angular_momentum + 1];
-  px[0] = py[0] = pz[0] = simd::set1(1.0);
   const vd zero = simd::set1(0.0);
 
   for (std::size_t g0 = 0; g0 < npts; g0 += W) {
@@ -144,7 +314,6 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
     std::size_t col = 0;
     for (std::size_t s = 0; s < nsh; ++s) {
       const ShellView sh = basis.shell(shells ? shells[s] : s);
-      const int l = sh.l, nf = sh.nfunc_per_contr;
       const vd x = X - simd::set1(sh.center[0]), y = Y - simd::set1(sh.center[1]), z = Z - simd::set1(sh.center[2]);
       const vd r2 = x * x + y * y + z * z;
 
@@ -167,76 +336,19 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
         }
       }
 
-      // angular polynomial and its derivatives, cartesian components in lexicographic order
-      for (int n = 1; n <= l; ++n) {
-        px[n] = px[n - 1] * x;
-        py[n] = py[n - 1] * y;
-        pz[n] = pz[n - 1] * z;
+      // angular polynomial, its derivatives, cart->sph and the output of every contraction
+      vd* ob = obuf.data();
+      switch (sh.l) {
+        case 0: shell_ang<D, 0>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        case 1: shell_ang<D, 1>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        case 2: shell_ang<D, 2>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        case 3: shell_ang<D, 3>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        case 4: shell_ang<D, 4>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        case 5: shell_ang<D, 5>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        case 6: shell_ang<D, 6>(sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
+        default: shell_ang_rt<D>(sh.l, sph, x, y, z, R, sh.ncontr, ob, nbf_out, col); break;
       }
-      int idx = 0;
-      for (int i = l; i >= 0; --i)
-        for (int j = l - i; j >= 0; --j, ++idx) {
-          const int k = l - i - j;
-          cart[0][idx] = px[i] * py[j] * pz[k];
-          if constexpr (D >= 1) {
-            const vd dx = i ? simd::set1(i) * px[i - 1] : zero, dy = j ? simd::set1(j) * py[j - 1] : zero,
-                     dz = k ? simd::set1(k) * pz[k - 1] : zero;
-            cart[1][idx] = dx * py[j] * pz[k];
-            cart[2][idx] = px[i] * dy * pz[k];
-            cart[3][idx] = px[i] * py[j] * dz;
-            if constexpr (D >= 2) {
-              cart[4][idx] = i > 1 ? simd::set1(i * (i - 1)) * px[i - 2] * py[j] * pz[k] : zero;
-              cart[5][idx] = dx * dy * pz[k];
-              cart[6][idx] = dx * py[j] * dz;
-              cart[7][idx] = j > 1 ? px[i] * simd::set1(j) * simd::set1(j - 1) * py[j - 2] * pz[k] : zero;
-              cart[8][idx] = px[i] * dy * dz;
-              cart[9][idx] = k > 1 ? px[i] * py[j] * simd::set1(k) * simd::set1(k - 1) * pz[k - 2] : zero;
-            }
-          }
-        }
-      if (sph && l <= 3) {
-        for (int c = 0; c < nc; ++c) switch (l) {
-            case 0: sph_hc<0>(cart[c], sbuf[c]); break;
-            case 1: sph_hc<1>(cart[c], sbuf[c]); break;
-            case 2: sph_hc<2>(cart[c], sbuf[c]); break;
-            default: sph_hc<3>(cart[c], sbuf[c]); break;
-          }
-      } else if (sph) {
-        const math::Cart2SphRow* srow = math::cart2sph_sparse(l);
-        for (int c = 0; c < nc; ++c)
-          for (int m = 0; m < nf; ++m) {
-            vd v = zero;
-            for (int t = 0; t < srow[m].count; ++t) v += simd::set1(srow[m].val[t]) * cart[c][srow[m].idx[t]];
-            sbuf[c][m] = v;
-          }
-      }
-      const auto S = [&](int c, int m) { return sph ? sbuf[c][m] : cart[c][m]; };
-
-      for (int k = 0; k < sh.ncontr; ++k) {
-        const std::size_t ck = col + static_cast<std::size_t>(k) * static_cast<std::size_t>(nf);
-        vd* op[nc];  // writes straight into the batch buffer
-        for (int c = 0; c < nc; ++c) op[c] = obuf.data() + c * nbf_out + ck;
-        const vd R0 = R[3 * k], R1 = R[3 * k + 1], R2 = R[3 * k + 2];
-        for (int m = 0; m < nf; ++m) {
-          const vd s0 = S(0, m);
-          op[0][m] = s0 * R0;
-          if constexpr (D >= 1) {
-            const vd sx = S(1, m), sy = S(2, m), sz = S(3, m);
-            op[1][m] = sx * R0 + s0 * x * R1;
-            op[2][m] = sy * R0 + s0 * y * R1;
-            op[3][m] = sz * R0 + s0 * z * R1;
-            if constexpr (D >= 2) {
-              const vd two = simd::set1(2.0);
-              op[4][m] = S(4, m) * R0 + two * sx * x * R1 + s0 * (R1 + x * x * R2);
-              op[5][m] = S(5, m) * R0 + (sx * y + sy * x) * R1 + s0 * x * y * R2;
-              op[6][m] = S(6, m) * R0 + (sx * z + sz * x) * R1 + s0 * x * z * R2;
-              op[7][m] = S(7, m) * R0 + two * sy * y * R1 + s0 * (R1 + y * y * R2);
-              op[8][m] = S(8, m) * R0 + (sy * z + sz * y) * R1 + s0 * y * z * R2;
-              op[9][m] = S(9, m) * R0 + two * sz * z * R1 + s0 * (R1 + z * z * R2);
-            }
-          }
-        }
-      }
+      static_assert(kLt == 6, "the switch above covers l = 0..kLt");
       col += static_cast<std::size_t>(sh.nfunc);
     }
     for (int c = 0; c < nc; ++c) store_block(obuf.data() + c * nbf_out, nbf_out, nv, rows + c * plane, nbf_out);
