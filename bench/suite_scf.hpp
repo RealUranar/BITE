@@ -270,11 +270,15 @@ void scf_case(Ctx& c, const std::string& name, std::size_t size, double work, co
         ta[k].push_back(now_s() - t0);
         if (!checked[k] && alts[k].tol_abs >= 0) {
           double dmax = 0.0, amax = 0.0, worst = 0.0;
+          double amax_gt = 0.0;
+          for (std::size_t i = 0; i < size; ++i) amax_gt = std::max(amax_gt, std::fabs(a[i]));
           for (std::size_t i = 0; i < size; ++i) {
             const double d = std::fabs(a[i] - bv[i]);
             dmax = std::max(dmax, d);
             amax = std::max(amax, std::fabs(a[i]));
-            worst = std::max(worst, d / (alts[k].tol_abs + 1e-8 * std::fabs(a[i])));
+            // tolerance: absolute floor + 1e-8 per element + 1e-11 of the tensor max (batched vs unbatched B tensors differ by
+            // summation order, 1.1e-12 absolute = 6e-13 relative on benzene, which an absolute 1e-12 floor rejected)
+            worst = std::max(worst, d / (alts[k].tol_abs + 1e-8 * std::fabs(a[i]) + 1e-11 * amax_gt));
             if (!std::isfinite(bv[i]) || !std::isfinite(a[i])) worst = 1e300;
           }
           std::printf("[scf  ] %-46s check vs %-12s max|diff| %.2e (max|gt| %.2e) %s\n", name.c_str(), alts[k].name.c_str(),
