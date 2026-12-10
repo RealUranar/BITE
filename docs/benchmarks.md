@@ -923,3 +923,33 @@ Agreement with the old chunk order: 2.8e-15 of the J/K maximum (decane, water4, 
 Unbound 32-thread times of the same code ranged from 2.50 to 2.96 s (water18) between runs, so the 5-7 % gain
 is visible only with bound threads. Binding alone (old code) gave 2.33 s on AKL016 against 2.79-2.96 s unbound on
 AKL015/AKL019 for water18 at 32 threads.
+
+## AKL007, 2026-12-10: `build_jk` density update with fixed ket dims (issue #20, K3)
+
+Choice between a LinK-type (density-weighted) quartet screening and a faster density update. The quartet test
+Q_ab Q_cd min(1, w) < threshold with block density maxima w is already the default (`fock.hpp`). Of the quartets
+that pass Schwarz at 1e-14 it keeps, for def2-SVP core densities: decane 94 %, water18 84 %, eicosane 91 %,
+C30H62 90 %, (H2O)36 81 %, C40H82 89 % (J alone 76-91 %), so a stricter K screening removes no integral when J is
+built as well; what LinK would add is only a loop that does not visit screened quartets. The density update is
+a fifth of the 1-thread time (P1). It was limited by the loop overhead and mispredicted exits of loops with one
+to six iterations, not by memory: the ket dims are now compile-time constants for 1, 3, 5 and 6 functions
+(`quartet_update<DK, DL>`, run-time form otherwise). Same operations in the same order: J and K are
+bit-identical to 985a322 (decane, water18, eicosane).
+
+| Measurement | Before | After |
+|---|---|---|
+| Synthetic update, water18-like quartets, head node, 1 thread | 6.6 ns per integral | 3.8 ns (all four dims fixed: 3.7; shell-pair-blocked layout, run-time dims: 6.9) |
+| `ab.sh` new/985a322, shell-pair-blocked layout (not kept), 24 threads, n = 10, AKL015 | | water18 1.031 [0.985, 1.079], eicosane 1.015 [0.986, 1.046], decane 1.014 [0.990, 1.038]: no difference |
+| `ab.sh` new/985a322 (P1), 8 threads, n = 10, AKL011 | | water18 0.907 [0.898, 0.916], eicosane 0.890 [0.850, 0.931], decane 0.904 [0.854, 0.957]: faster |
+| `ab.sh` new/f3438fc, 8 threads, n = 10, AKL011 | | water18 0.898 [0.881, 0.916], eicosane 0.913 [0.900, 0.926], decane 0.903 [0.877, 0.929]: faster |
+| `ab.sh` new/985a322 and new/f3438fc, 1 thread, decane only (1-thread water18 / eicosane take about 4 min per run), n = 10, AKL011 | | 0.926 [0.919, 0.933] and 0.924 [0.912, 0.936]: faster |
+| `ab.sh` new/985a322, 24 threads, n = 10, AKL015 | | water18 0.899 [0.870, 0.929], eicosane 0.908 [0.882, 0.936], decane 0.910 [0.889, 0.931]: faster |
+
+Deviation from the unscreened f3438fc build (`Screening::off()`), threshold 1e-14, core density, 8 threads;
+this branch and f3438fc give the same maxima:
+
+| System | max dJ / max J | max dK / max K | d tr(DJ) | d tr(DK) |
+|---|---|---|---|---|
+| decane (250 functions) | 2.1e-14 | 1.8e-14 | 6.8e-13 of 1960.6 | 7.4e-13 of 306.9 |
+| water18 (432) | 7.0e-15 | 2.2e-14 | 9.1e-13 of 6577.1 | 6.8e-12 of 803.3 |
+| eicosane (490) | 2.2e-14 | 2.1e-14 | 0 of 4843.9 | 1.8e-11 of 606.1 |

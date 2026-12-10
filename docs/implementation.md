@@ -1734,44 +1734,59 @@ Check for a quartet with four different shells ($f = 8$): the true contribution 
 
 **Code.** The update of one quartet:
 
-Source: `src/drivers/jk_direct.cpp` lines 197–223
+Source: `src/drivers/jk_direct.cpp` lines 302–312
 ```cpp
         const double deg = (I != Jn ? 2.0 : 1.0) * (Kn != Ln ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
         if (deg != 1.0)
           for (size_t e = 0; e < nel; ++e) v[e] *= deg;
         // updates go straight into the chunk buffer (rows of length n; the d loop runs along rows)
+        const UpdateFn update = update_for(dk, dl);
+        UpdateArgs u{n, di, dj, dk, dl, oi, oj, ok, ol, v, nullptr, nullptr, nullptr};
         for (size_t d = 0; d < ndk; ++d) {
-          const bool doJ = wantJ && d < ndens;
-          const double* Dd = Ds.data() + d * n2;
-          double* Ja = buf + d * n2;  // used only if doJ
-          double* Ka = buf + lenJ + d * n2;
-          for (size_t a = 0; a < di; ++a) {
-            const size_t ia = oi + a;
-            for (size_t b = 0; b < dj; ++b) {
-              const size_t ib = oj + b;
-              const double* vab = v + (a * dj + b) * skl;
-              if (doJ) {
-                const double dab = Dd[ia * n + ib];
-                double s = 0.0;
-                for (size_t cc = 0; cc < dk; ++cc) {
-                  const double* vr = vab + cc * dl;
-                  const double* Dr = Dd + (ok + cc) * n + ol;
-                  double* Jr = Ja + (ok + cc) * n + ol;
-                  for (size_t dd = 0; dd < dl; ++dd) {
-                    s += vr[dd] * Dr[dd];
-                    Jr[dd] += vr[dd] * dab;
-                  }
-                }
-                Ja[ia * n + ib] += s;
+          u.D = Ds.data() + d * n2;
+          u.Ja = wantJ && d < ndens ? buf + d * n2 : nullptr;
+          u.Ka = wantK ? buf + lenJ + d * n2 : nullptr;
+          update(u);
 ```
 
-Each quartet block comes from `kernel::coulomb_4c` on pair data built once per call (`PairTable`). The innermost loop runs along rows of length $n$ of $D$ and of the accumulator, so loads and stores are contiguous. The $K$ part (lines 225–245) does the same with the four cross terms. With `ExecOptions::nonsymmetric_k` the antisymmetric parts $D^a = (D - D^T)/2$ are appended as $n_d$ further densities that only the $K$ part sees (`ndk` $= 2 n_d$), and the result is $K = 	frac18(K^{\mathrm{acc}}[D^s] + K^{\mathrm{acc}}[D^s]^T) + 	frac18(K^{\mathrm{acc}}[D^a] - K^{\mathrm{acc}}[D^a]^T)$: the four mirror images of a quartet contribute $K^{\mathrm{acc}}[D^T]^T$, which is $+K^{\mathrm{acc}}[D^s]^T$ for the symmetric and $-K^{\mathrm{acc}}[D^a]^T$ for the antisymmetric part.
+and, per density plane, `quartet_update` (the $J$ half; the ket dims `dk`, `dl` are compile-time constants for 1, 3, 5 and 6 functions):
+
+Source: `src/drivers/jk_direct.cpp` lines 68–92
+```cpp
+template <size_t DK, size_t DL>
+void quartet_update(const UpdateArgs& u) {
+  const size_t n = u.n, di = u.di, dj = u.dj, dk = DK ? DK : u.dk, dl = DL ? DL : u.dl, skl = dk * dl;
+  const size_t oi = u.oi, oj = u.oj, ok = u.ok, ol = u.ol;
+  const double* Dd = u.D;
+  double* Ja = u.Ja;
+  double* Ka = u.Ka;
+  for (size_t a = 0; a < di; ++a) {
+    const size_t ia = oi + a;
+    for (size_t b = 0; b < dj; ++b) {
+      const size_t ib = oj + b;
+      const double* vab = u.v + (a * dj + b) * skl;
+      if (Ja) {
+        const double dab = Dd[ia * n + ib];
+        double s = 0.0;
+        for (size_t cc = 0; cc < dk; ++cc) {
+          const double* vr = vab + cc * dl;
+          const double* Dr = Dd + (ok + cc) * n + ol;
+          double* Jr = Ja + (ok + cc) * n + ol;
+          for (size_t dd = 0; dd < dl; ++dd) {
+            s += vr[dd] * Dr[dd];
+            Jr[dd] += vr[dd] * dab;
+          }
+        }
+        Ja[ia * n + ib] += s;
+```
+
+Each quartet block comes from `kernel::coulomb_4c` on pair data built once per call (`PairTable`). The innermost loop runs along rows of length $n$ of $D$ and of the accumulator, so loads and stores are contiguous. The $K$ part (lines 94–114) does the same with the four cross terms. `update_for` picks an instantiation with fixed ket dims (s, p, spherical and cartesian d; any other dims take the run-time form `quartet_update<0, 0>`): with run-time trip counts the loops of one to six iterations were dominated by loop overhead and mispredicted loop exits. All instantiations perform the same operations in the same order, so the results are bit-identical to the run-time form (`docs/benchmarks.md`, 2026-12-10). With `ExecOptions::nonsymmetric_k` the antisymmetric parts $D^a = (D - D^T)/2$ are appended as $n_d$ further densities that only the $K$ part sees (`ndk` $= 2 n_d$), and the result is $K = 	frac18(K^{\mathrm{acc}}[D^s] + K^{\mathrm{acc}}[D^s]^T) + 	frac18(K^{\mathrm{acc}}[D^a] - K^{\mathrm{acc}}[D^a]^T)$: the four mirror images of a quartet contribute $K^{\mathrm{acc}}[D^T]^T$, which is $+K^{\mathrm{acc}}[D^s]^T$ for the symmetric and $-K^{\mathrm{acc}}[D^a]^T$ for the antisymmetric part.
 
 **Quartet loop and chunking.** The kept pairs (section 5.2) are in natural order; quartets are numbered linearly $L = p(p+1)/2 + q$, $q \le p$. The number of chunks is $\mathrm{clamp}(N_Q/64, 1, 512)$; chunk boundaries are placed where the accumulated quartet cost reaches total$/n_{\mathrm{chunk}}$ (cost $w_p w_q$, $\times 0.01$ for screened quartets). The boundaries do not depend on $n_t$. Inside a chunk, quartets are visited in tiles of `kTile` = 32 ket pairs: for each tile all bra rows of the chunk pass over it, so the ket pair data stay in cache. The order depends only on the chunk.
 
 **Ordered fold and the memory cap (defect D8).** Every chunk has a buffer of $n_d n^2$ doubles per requested matrix, folded in chunk order by `OrderedFold` (section 6.3). Before defect D8 was fixed, the number of buffers was unbounded (one per chunk in flight, up to 512). Now a chunk may start only when the chunk `window` places earlier has been folded:
 
-Source: `src/drivers/jk_direct.cpp` lines 173–178
+Source: `src/drivers/jk_direct.cpp` lines 274–279
 ```cpp
   // Memory bound: chunk c may start only once chunk c - window has been folded, so at most `window` chunk
   // buffers exist at a time (window = opt.buffer_bytes / buffer size, >= 1). Chunks are handed out in
@@ -1781,7 +1796,7 @@ Source: `src/drivers/jk_direct.cpp` lines 173–178
   const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
 ```
 
-Source: `src/drivers/jk_direct.cpp` lines 266–271
+Source: `src/drivers/jk_direct.cpp` lines 331–336
 ```cpp
   parallel_tasks(nch, nt, [&](size_t c, ThreadState& st) {
     {
@@ -1793,7 +1808,7 @@ Source: `src/drivers/jk_direct.cpp` lines 266–271
 
 A thread waits on a condition variable until `c < folded + window`. After a chunk finishes, `folded` advances over the completed prefix and all waiters are woken. If a chunk throws, `aborted` releases the waiters and `parallel_tasks` rethrows. With `buffer_bytes` below $n_t \times$ buffer size some threads idle; the values do not change (`docs/verification.md`, limitations).
 
-After the loop, lines 290–305 form $J = \frac14(J^{\mathrm{acc}} + (J^{\mathrm{acc}})^T)$ and $K = \frac18(K^{\mathrm{acc}} + (K^{\mathrm{acc}})^T)$ element by element. The `omega` of the call reaches `coulomb_4c` and the Schwarz factors, so range-separated exchange is `build_jk` with $\omega \ne 0$ (`fock.hpp`).
+After the loop, lines 355–370 form $J = \frac14(J^{\mathrm{acc}} + (J^{\mathrm{acc}})^T)$ and $K = \frac18(K^{\mathrm{acc}} + (K^{\mathrm{acc}})^T)$ element by element. The `omega` of the call reaches `coulomb_4c` and the Schwarz factors, so range-separated exchange is `build_jk` with $\omega \ne 0$ (`fock.hpp`).
 
 **Error.** Rounding level plus the screening of section 5.2. Bit-identical for every thread count (fixed chunks, ordered fold, window affects only timing).
 
