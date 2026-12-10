@@ -1,11 +1,13 @@
 // bite::release_memory / bite_release_memory: every buffer kept between driver calls (per-thread
 // workspaces with the scratch of ecp and ao_values, pair-data arena pool, 4c scratch buffer) is freed;
 // drivers work (bit-identically) afterwards;
-// calling it twice, before any driver, and from another thread while no driver runs is safe. Also: the
-// coulomb_4c direct-scatter fallback (forced through drv::force_4c_fallback) equals the packed path.
+// calling it twice, before any driver, and from another thread while no driver runs is safe; the ao_values
+// scratch kept by other live threads (not the releasing one) is freed too, and a thread that exits takes its
+// kept state with it. Also: the coulomb_4c direct-scatter fallback (forced through drv::force_4c_fallback) equals the packed path.
 #include <doctest.h>
 
 #include <cstdio>
+#include <latch>
 #include <thread>
 #include <vector>
 
@@ -120,5 +122,43 @@ TEST_CASE("coulomb_4c direct-scatter fallback (no packed scratch buffer) == pack
           CHECK(same(v, ref));
         }
       }
+  }
+}
+
+TEST_CASE("release_memory from one thread frees the ao_values scratch kept by other live threads") {
+  const auto at = testing::water();
+  const Basis orb = testing::load_basis(at, "def2-svp");
+  const std::vector<double> pts = {0.1, 0.2, 0.3, -1.0, 0.5, 2.0, 0.0, 0.0, 0.0, 1.5, -0.5, 0.25, 3.0, 1.0, -2.0};
+  const std::size_t npts = pts.size() / 3;
+  std::vector<double> ref(ao_ncomp(1) * npts * orb.nbf());
+  release_memory();
+  REQUIRE(drv::retained_bytes() == 0);
+  ao_values(orb, npts, pts.data(), 1, ref.data());
+  const std::size_t one = drv::retained_bytes();  // the scratch of one thread
+  REQUIRE(one > 0);
+  release_memory();
+  REQUIRE(drv::retained_bytes() == 0);
+
+  constexpr int nth = 3;
+  std::vector<std::vector<double>> v1(nth, std::vector<double>(ref.size())), v2 = v1;
+  std::latch filled(nth), released(1);
+  std::vector<std::thread> ths;
+  for (int t = 0; t < nth; ++t)
+    ths.emplace_back([&, t] {
+      ao_values(orb, npts, pts.data(), 1, v1[t].data());
+      filled.count_down();
+      released.wait();  // alive (its thread_local slot registered) while the main thread releases
+      ao_values(orb, npts, pts.data(), 1, v2[t].data());
+    });
+  filled.wait();
+  CHECK(drv::retained_bytes() == nth * one);  // kept by the workers, none by this thread
+  release_memory();                          // called on a thread that never held their scratch
+  CHECK(drv::retained_bytes() == 0);
+  released.count_down();
+  for (auto& th : ths) th.join();
+  CHECK(drv::retained_bytes() == 0);  // the workers re-allocated and then exited: their slots are gone
+  for (int t = 0; t < nth; ++t) {
+    CHECK(same(v1[t], ref));
+    CHECK(same(v2[t], ref));
   }
 }
