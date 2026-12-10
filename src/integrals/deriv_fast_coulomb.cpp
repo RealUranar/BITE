@@ -52,18 +52,18 @@ template <int CW, int NV>
 inline void gemm_tile(int ktot, const double* __restrict W, std::size_t wst, const double* __restrict E,
                       std::size_t est, double* __restrict X, std::size_t xst) noexcept {
   vd acc[CW][NV];
-  for (int c = 0; c < CW; ++c)
-    for (int v = 0; v < NV; ++v) acc[c][v] = simd::set1(0.0);
+  BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+    BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) acc[c][v] = simd::set1(0.0);
   for (int k = 0; k < ktot; ++k) {
     vd e[NV];
-    for (int v = 0; v < NV; ++v) e[v] = simd::load(E + sz(k) * est + sz(v * kVW));
-    for (int c = 0; c < CW; ++c) {
+    BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) e[v] = simd::load(E + sz(k) * est + sz(v * kVW));
+    BITE_UNROLL_FULL for (int c = 0; c < CW; ++c) {
       const vd w = simd::set1(W[sz(c) * wst + sz(k)]);
-      for (int v = 0; v < NV; ++v) acc[c][v] = simd::fmadd(w, e[v], acc[c][v]);
+      BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) acc[c][v] = simd::fmadd(w, e[v], acc[c][v]);
     }
   }
-  for (int c = 0; c < CW; ++c)
-    for (int v = 0; v < NV; ++v) simd::store(X + sz(c) * xst + sz(v * kVW), acc[c][v]);
+  BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+    BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) simd::store(X + sz(c) * xst + sz(v * kVW), acc[c][v]);
 }
 
 template <int CW>
@@ -75,7 +75,7 @@ inline void gemm_cols(int ktot, const double* W, std::size_t wst, const double* 
   } else {
     for (; r0 + 8 <= nrp; r0 += 8) gemm_tile<CW, 1>(ktot, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
     for (; r0 < nrp; ++r0)
-      for (int c = 0; c < CW; ++c) {
+      BITE_UNROLL_FULL for (int c = 0; c < CW; ++c) {
         double s = 0.0;
         for (int k = 0; k < ktot; ++k) s += W[sz(c) * wst + sz(k)] * E[sz(k) * sz(nrp) + sz(r0)];
         X[sz(c) * sz(nrp) + sz(r0)] = s;
