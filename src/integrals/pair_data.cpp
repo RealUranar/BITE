@@ -525,8 +525,8 @@ ShellPairData build_one(const ShellView& a, Angular ang, Workspace& ws, bool ful
   d.e1_size = static_cast<int>(md::e_size(d.la, 0));
   const int K = a.nprim, nc = a.ncontr, l = a.l;
   d.nj = (ang == Angular::Spherical) ? 1 : l / 2 + 1;
-  // one block: p | inv_2p | P (3) | Kab | bound | wj ; ints: prim_a, prim_b
-  double* blk = ws.alloc(sz(K) * (7 + sz(d.nj) * sz(nc)));
+  // one block: p | inv_2p | P (3) | Kab | bound | wq | wj ; ints: prim_a, prim_b
+  double* blk = ws.alloc(sz(K) * (8 + sz(d.nj) * sz(nc)));
   int* pa = alloc_int(ws, 2 * K);
   int* pb = pa + K;
   double* p = blk;
@@ -534,7 +534,8 @@ ShellPairData build_one(const ShellView& a, Angular ang, Workspace& ws, bool ful
   double* Pxyz = inv_2p + K;
   double* Kab = Pxyz + 3 * sz(K);
   double* bound = Kab + K;
-  double* wj = bound + K;
+  double* wq = bound + K;
+  double* wj = wq + K;
   int m = 0;
   for (int k = 0; k < K; ++k) {
     bool nz = false;
@@ -563,6 +564,7 @@ ShellPairData build_one(const ShellView& a, Angular ang, Workspace& ws, bool ful
     for (int j = 0; j < d.nj; ++j, qj *= q)
       for (int c = 0; c < nc; ++c) wj[(sz(j) * sz(nc) + sz(c)) * sz(m) + sz(i)] = a.coefs[c * K + k] * qj;
   }
+  for (int i = 0; i < m; ++i) wq[i] = wj[i] / p[i];
   // centre arrays (stride m)
   for (int i = 0; i < m; ++i) {
     Pxyz[i] = a.center[0];
@@ -580,6 +582,7 @@ ShellPairData build_one(const ShellView& a, Angular ang, Workspace& ws, bool ful
   d.prim_a = pa;
   d.prim_b = pb;
   d.wj = wj;
+  d.wq = wq;
   if (!full) return d;
 
   const std::size_t e1 = sz(d.e1_size);

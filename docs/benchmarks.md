@@ -1375,3 +1375,23 @@ malbac geometry of NoSpherA2 `tests/ECP_SF` (52 atoms; Pd replaced by Ni, data/b
 density, def2-universal-jkfit. TZVP: 1138 functions, 3061 auxiliary functions (the NoSpherA2 run B of
 `audit/E2E_PROFILE_NOS.md`: 1133 / 3052). First timing (prof.sh build, AKL008 shared): TZVP 5.90 s (1 thread),
 0.81 s (8 threads); SVP 2.14 s / 0.29 s.
+
+### J-engine R tables with branch-sorted Boys lanes (I42, AKL007, 2026-12-11)
+
+old = the bench commit above, new = `md::hermite_r_batch_scaled_sorted` in `lane_tables`, `wq` in the one-centre pair
+data, vectorised padding zeroing (bit-identical gamma and J: fingerprints of both builds at 1 and 8 threads equal).
+`ab.sh`, n = 10 paired rounds, exclusive nodes, new / old with 95 % interval:
+
+| Case (`bench/20261211-073906-i42-final-scf`, AKL008) | 1 thread | 8 threads |
+|---|---|---|
+| `jdens gamma` malbacNi/def2-SVP+jkfit | 0.867 [0.858, 0.875] (2.04 -> 1.78 s) | 0.883 [0.873, 0.893] (0.276 -> 0.244 s) |
+| `jdens gamma` malbacNi/def2-TZVP+jkfit | 0.891 [0.880, 0.903] (5.51 -> 4.95 s) | 0.899 [0.894, 0.904] (0.776 -> 0.695 s) |
+
+Suite `contracted`, filter `jkfit` (`bench/20261211-073913-i42-final-ctr`, AKL011; bite time of each case, 1 / 8 / 32
+threads): gamma decane/def2-SVP 0.919 / 0.915 / 0.937, J(c) decane 0.909 / 0.921 / 0.921, gamma benzene/def2-TZVP
+0.966 / 0.945 / 0.946, J(c) benzene 0.963 / 0.963 / 0.928, RI fit decane 0.941 / 0.968 [0.928, 1.009] / 1.020
+[0.952, 1.092] (the last two inside the interval; the fit adds the metric and solve). 26 faster, 0 slower, 4 no
+difference. Rejected in the same item (quick n = 3 runs against the same old side): gamma accumulation shell-major
+instead of group-major (TZVP 0.915 / 0.922 against 0.898 / 0.894 without it) and software prefetch of the auxiliary
+pair data in `for_jchunks` (0.908 / 0.917).
+

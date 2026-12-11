@@ -16,6 +16,7 @@
 #include "math/boys_simd.hpp"
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
+#include "md/hermite_scaled_batch.hpp"
 
 using namespace bite;
 
@@ -144,6 +145,37 @@ TEST_CASE("hermite_batch: per-pair and common-alpha batches reproduce scalar her
                                             << double(total.identical) / double(total.n)
                                             << " bit-identical; max |d|/(eps |R|) = " << total.max_ulp
                                             << ", max |d|/(eps max_level |R|) = " << total.max_scaled);
+}
+
+TEST_CASE("hermite_batch: scaled batch with branch-sorted Boys lanes is bit-identical to the plain one") {
+  // random_pairs mixes T = 0, tiny, moderate and large (> T_sw) lanes, so nearly every Boys group mixes branches
+  std::mt19937_64 rng(4242);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int L : {0, 1, 2, 3, 4, 5, 6, 8, 9, 12}) {
+    for (std::size_t n : {1, 5, 16, 17, 40, 100, 333}) {
+      const Pairs p = random_pairs(rng, n);
+      const std::size_t np = md::hermite_lanes_padded(n);
+      Vec alpha(np, 1.0), x(np, 0.0), y(np, 0.0), z(np, 0.0), scale(np, 0.0);
+      for (std::size_t i = 0; i < n; ++i) {
+        alpha[i] = p.alpha[i];
+        x[i] = p.x[i];
+        y[i] = p.y[i];
+        z[i] = p.z[i];
+        scale[i] = u(rng);
+      }
+      const int nh = md::nherm(L);
+      const std::size_t ldr = np + 8;
+      Vec R0(static_cast<std::size_t>(nh) * ldr, -777.0), R1 = R0;
+      Vec scratch(md::hermite_r_batch_scaled_sorted_scratch(L, n), std::nan(""));
+      md::hermite_r_batch_scaled(L, n, alpha.data(), x.data(), y.data(), z.data(), scale.data(), R0.data(), ldr,
+                                 scratch.data());
+      md::hermite_r_batch_scaled_sorted(L, n, alpha.data(), x.data(), y.data(), z.data(), scale.data(), R1.data(), ldr,
+                                        scratch.data());
+      CAPTURE(L);
+      CAPTURE(n);
+      CHECK(std::memcmp(R0.data(), R1.data(), R0.size() * sizeof(double)) == 0);
+    }
+  }
 }
 
 TEST_CASE("hermite_batch: weighted sum over points equals the scalar sum") {

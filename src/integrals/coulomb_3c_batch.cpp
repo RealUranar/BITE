@@ -238,7 +238,7 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
   const std::size_t ldrs = contracted ? r8(sz(npp) * sz(nI)) : ldr;
   // lane arrays: stride ldr + 8 (the vectorised setup below writes up to 7 lanes past the last one)
   const std::size_t ldl = ldr + 8, n_lane = 5 * ldl, n_R = sz(nh0) * ldr,
-                    n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L0), md::hermite_r_batch_scaled_scratch(L0, sz(nl))));
+                    n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L0), md::hermite_r_batch_scaled_sorted_scratch(L0, sz(nl))));
   const std::size_t n_Rs = contracted ? sz(nh0) * ldrs : 0;
   const std::size_t n_q = nj > 1 ? r8(sz(nj) * sz(nI)) : 0;
   const std::size_t S8 = r8(sz(S)), n_slot = 5 * S8;
@@ -261,6 +261,8 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
     double* __restrict scy = scx + S8;
     double* __restrict scz = scy + S8;
     double* __restrict swq = scz + S8;
+    // shortcut: rebuilt per bra pair from scattered pair data; with for_jchunks and the gamma scatter about a third
+    // of the J-engine time on large molecules (backlog 24)
     int s = 0;
     for (int i = 0; i < nI; ++i) {
       const ShellPairData& c = *cs[shells[i]];
@@ -270,7 +272,7 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
         scx[s] = c.A[0];
         scy[s] = c.A[1];
         scz[s] = c.A[2];
-        swq[s] = c.wj[kk] / c.p[kk];
+        swq[s] = c.wq ? c.wq[kk] : c.wj[kk] / c.p[kk];  // wq: the same quotient, computed once per shell
       }
     }
     for (; sz(s) < S8; ++s) {  // slot padding (harmless finite values)
@@ -303,13 +305,20 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
       alpha[s] = 1.0;
       PCx[s] = PCy[s] = PCz[s] = scale[s] = 0.0;
     }
-    md::hermite_r_batch_scaled(L0, sz(nl), alpha, PCx, PCy, PCz, scale, R, ldr, scratch);
-    // the batch writes lanes only up to nl rounded to simd::width, so for W < 8 the lanes up to r8(nl) keep
-    // stale workspace contents; consumers read 8 lanes at a time and multiply the padding by 0, which turns
-    // inf/NaN left in the workspace into NaN (issue #34). Zero every padding lane of every row.
-    // shortcut: unbenchmarked zeroing loop (backlog 17); letting the batch write all r8(nl) lanes would avoid it
-    for (int h = 0; h < nh0; ++h)
-      for (std::size_t s = sz(nl); s < ldr; ++s) R[sz(h) * ldr + s] = 0.0;
+    // lanes of one bra pair against many auxiliary centres mix the two Boys branches in nearly every vector
+    // group: the sorted variant evaluates each lane in its own branch only (bit-identical R)
+    md::hermite_r_batch_scaled_sorted(L0, sz(nl), alpha, PCx, PCy, PCz, scale, R, ldr, scratch);
+    // the batch writes lanes only up to nl rounded to simd::width (the lanes from nl on as zeros: scale 0), so
+    // the lanes from there up to ldr keep stale workspace contents; consumers read 8 lanes at a time and multiply
+    // the padding by 0, which turns inf/NaN left in the workspace into NaN (issue #34). Zero them in every row.
+    {
+      using simd::vd;
+      constexpr std::size_t W = static_cast<std::size_t>(simd::width);
+      const std::size_t nw = (sz(nl) + W - 1) / W * W;  // ldr and nw are multiples of W
+      const vd zero = simd::set1(0.0);
+      for (int h = 0; h < nh0; ++h)
+        for (std::size_t s = nw; s < ldr; s += W) simd::store(R + sz(h) * ldr + s, zero);
+    }
   } else {
     md::hermite_r_batch(L0, sz(nl), alpha, PCx, PCy, PCz, omega, R, ldr, scratch);
     for (int h = 0; h < nh0; ++h) {

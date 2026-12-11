@@ -110,6 +110,7 @@ struct ShellPairData {
   // ---- significant primitive pairs (SoA, length nprim) -------------------------------------
   int nprim = 0;
   const double* p = nullptr;       ///< a + b
+  const double* wq = nullptr;      ///< one-centre: wj[0][0][k] / p[k] (J-engine lane scale; null: compute it)
   const double* inv_2p = nullptr;  ///< 1 / (2p)
   const double* Px = nullptr;      ///< centre P (three arrays)
   const double* Py = nullptr;
