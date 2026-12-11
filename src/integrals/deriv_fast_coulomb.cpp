@@ -83,6 +83,112 @@ inline void gemm_cols(int ktot, const double* W, std::size_t wst, const double* 
   }
 }
 
+// ---- the same product with the W columns read through the Hermite shift of the ket box ---------------
+// XT[col][0..nrp) = sum_{kp < npp, h < nhb} W[col][kp*nhb1 + sh[h]] E[kp*nhb + h][0..nrp): the C derivative
+// of core3 without forming the shifted copy of W1. Same products in the same order as gemm_wt_e over the copy.
+template <int CW, int NV>
+inline void gemm_tile_sh(int npp, int nhb, int nhb1, const int* __restrict sh, const double* __restrict W,
+                         std::size_t wst, const double* __restrict E, std::size_t est, double* __restrict X,
+                         std::size_t xst) noexcept {
+  vd acc[CW][NV];
+  BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+    BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) acc[c][v] = simd::set1(0.0);
+  for (int kp = 0; kp < npp; ++kp) {
+    const double* __restrict Wk = W + sz(kp) * sz(nhb1);
+    const double* __restrict Ek = E + sz(kp) * sz(nhb) * est;
+    for (int h = 0; h < nhb; ++h) {
+      vd e[NV];
+      BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) e[v] = simd::load(Ek + sz(h) * est + sz(v * kVW));
+      const std::size_t wk = sz(sh[h]);
+      BITE_UNROLL_FULL for (int c = 0; c < CW; ++c) {
+        const vd w = simd::set1(Wk[sz(c) * wst + wk]);
+        BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) acc[c][v] = simd::fmadd(w, e[v], acc[c][v]);
+      }
+    }
+  }
+  BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+    BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) simd::store(X + sz(c) * xst + sz(v * kVW), acc[c][v]);
+}
+
+template <int CW>
+inline void gemm_cols_sh(int npp, int nhb, int nhb1, const int* sh, const double* W, std::size_t wst, const double* E,
+                         int nrp, double* X) noexcept {
+  int r0 = 0;
+  if constexpr (kVW <= 4) {
+    for (; r0 + 8 <= nrp; r0 += 8)
+      gemm_tile_sh<CW, 8 / kVW>(npp, nhb, nhb1, sh, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
+    if (r0 < nrp) gemm_tile_sh<CW, 4 / kVW>(npp, nhb, nhb1, sh, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
+  } else {
+    for (; r0 + 8 <= nrp; r0 += 8) gemm_tile_sh<CW, 1>(npp, nhb, nhb1, sh, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
+    for (; r0 < nrp; ++r0)
+      BITE_UNROLL_FULL for (int c = 0; c < CW; ++c) {
+        double s = 0.0;
+        for (int kp = 0; kp < npp; ++kp)
+          for (int h = 0; h < nhb; ++h)
+            s += W[sz(c) * wst + sz(kp) * sz(nhb1) + sz(sh[h])] * E[(sz(kp) * sz(nhb) + sz(h)) * sz(nrp) + sz(r0)];
+        X[sz(c) * sz(nrp) + sz(r0)] = s;
+      }
+  }
+}
+
+BITE_HOT_ALIGN
+void gemm_wt_e_sh(int ncol, int npp, int nhb, int nhb1, const int* sh, const double* W, std::size_t wst, const double* E,
+                  int nrp, double* XT) noexcept {
+  int c0 = 0;
+  for (; c0 + 4 <= ncol; c0 += 4) gemm_cols_sh<4>(npp, nhb, nhb1, sh, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp));
+  switch (ncol - c0) {
+    case 3: gemm_cols_sh<3>(npp, nhb, nhb1, sh, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
+    case 2: gemm_cols_sh<2>(npp, nhb, nhb1, sh, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
+    case 1: gemm_cols_sh<1>(npp, nhb, nhb1, sh, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
+    default: break;
+  }
+}
+
+// ---- XT[col][r] (row stride xst) -> o[r][col], ncol columns ------------------------------------------
+// plain copy (NEG false) or negated (C derivative; then optionally inv[r][col] = -(other[r][col] + o[r][col]),
+// the remaining centre by translational invariance, in the same pass). Compile-time column counts for the
+// one-function to g-shell auxiliaries.
+template <int NC, bool NEG>
+inline void put_fixed(int nr, const double* __restrict xt, std::size_t xst, double* __restrict o,
+                      const double* __restrict other, double* __restrict inv) noexcept {
+  for (int r = 0; r < nr; ++r) {
+    double* __restrict orow = o + sz(r) * NC;
+    BITE_UNROLL_FULL for (int c = 0; c < NC; ++c) orow[c] = NEG ? -xt[sz(c) * xst + sz(r)] : xt[sz(c) * xst + sz(r)];
+    if constexpr (NEG) {
+      if (inv) {
+        const double* __restrict b = other + sz(r) * NC;
+        double* __restrict irow = inv + sz(r) * NC;
+        BITE_UNROLL_FULL for (int c = 0; c < NC; ++c) irow[c] = -(b[c] + orow[c]);
+      }
+    }
+  }
+}
+
+template <bool NEG>
+void put_block(int nr, int ncol, const double* xt, std::size_t xst, double* o, const double* other = nullptr,
+               double* inv = nullptr) noexcept {
+  switch (ncol) {
+    case 1: put_fixed<1, NEG>(nr, xt, xst, o, other, inv); return;
+    case 3: put_fixed<3, NEG>(nr, xt, xst, o, other, inv); return;
+    case 5: put_fixed<5, NEG>(nr, xt, xst, o, other, inv); return;
+    case 6: put_fixed<6, NEG>(nr, xt, xst, o, other, inv); return;
+    case 7: put_fixed<7, NEG>(nr, xt, xst, o, other, inv); return;
+    case 9: put_fixed<9, NEG>(nr, xt, xst, o, other, inv); return;
+    default: break;
+  }
+  for (int r = 0; r < nr; ++r)
+    for (int col = 0; col < ncol; ++col) {
+      const double v = xt[sz(col) * xst + sz(r)];
+      o[sz(r) * sz(ncol) + sz(col)] = NEG ? -v : v;
+    }
+  if constexpr (NEG) {
+    if (inv) {
+      const std::size_t n = sz(nr) * sz(ncol);
+      for (std::size_t e = 0; e < n; ++e) inv[e] = -(other[e] + o[e]);
+    }
+  }
+}
+
 BITE_HOT_ALIGN
 void gemm_wt_e(int ncol, int ktot, const double* W, std::size_t wst, const double* E, int nrp, double* XT) noexcept {
   int c0 = 0;
@@ -245,9 +351,10 @@ void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, i
 // rows nb = bra->nrows) or null; c: one-centre data. Writes
 //   outBra[r'][col] = sum_{k,h'} bra.E[k][h'][r'] W1[col][k,h']          (if bra)
 //   outC[x][row][col] = -sum_{k,h} base.E[k][h][row] W1[col][k,h+e_x]    (if outC)
+//   outInv[e] = -(outBra[e] + outC[e])   (if outInv; needs bra and outC, bra a one-centre view: nb = 3 nrows)
 BITE_HOT_ALIGN
 void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairData& c, double omega, Workspace& ws,
-           double* outBra, double* outC) {
+           double* outBra, double* outC, double* outInv = nullptr) {
   if (base.one_centre || !c.one_centre)
     throw std::invalid_argument("bite::kernel::coulomb_3c_deriv: expects a two-centre pair and a one-centre shell");
   check_same_ang(base, c);
@@ -259,20 +366,21 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
   if (npp == 0 || kc_n == 0) {
     if (outBra) std::memset(outBra, 0, sz(nb) * sz(ncol) * sizeof(double));
     if (outC) std::memset(outC, 0, 3 * sz(nrows) * sz(ncol) * sizeof(double));
+    if (outInv)
+      for (std::size_t e = 0, n = 3 * sz(nrows) * sz(ncol); e < n; ++e) outInv[e] = -(outBra[e] + outC[e]);
     return;
   }
   Workspace::Scope scope(ws);
   const KetTable& kt = ket_table(lc, c.ang);
   const GatherPlan& plan = gather_plan(c.ang, lc, Lb1);
   const int nhb = base.nherm, nhb1 = md::nherm(Lb1), nh0 = md::nherm(L1);
-  const int ktot = npp * nhb, ktot1 = npp * nhb1;
+  const int ktot1 = npp * nhb1;
   const int ncombo = nj * ncc, ns = L1 + 1;
   const std::size_t nW1 = r8(sz(ncol) * sz(ktot1)), nSd = r8(sz(npp) * sz(ncombo) * sz(ns)),
                     nR = r8(sz(ncombo) * sz(nh0)), nS = r8(sz(nh0)), nK = r8(sz(npp)), nF = r8(sz(ns) * sz(npp)),
                     nG = r8(sz(nhb1));
   const std::size_t nX = r8(std::max(bra ? sz(ncol) * sz(nbp) : 0, outC ? 3 * sz(ncol) * sz(nrp) : 0));
-  const std::size_t nWx = outC ? r8(3 * sz(ncol) * sz(ktot)) : 0;
-  double* basep = ws.alloc(nW1 + nSd + nR + nS + 4 * nK + nF + nG + nX + nWx);
+  double* basep = ws.alloc(nW1 + nSd + nR + nS + 4 * nK + nF + nG + nX);
   double* W1 = basep;
   double* seeds = W1 + nW1;
   double* Rj = seeds + nSd;
@@ -284,7 +392,6 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
   double* F = m2a + nK;
   double* __restrict gath = F + nF;
   double* XT = gath + nG;
-  double* Wx = XT + nX;
   make_seeds(base, c, omega, L1, seeds, R2, T, sc, m2a, F, ws);
 
   const int* idx_all = plan.idx.data();
@@ -332,31 +439,19 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
   }
   if (bra) {
     gemm_wt_e(ncol, ktot1, W1, sz(ktot1), bra->E, nbp, XT);
-    double* __restrict o = outBra;
-    const double* __restrict xt = XT;
-    for (int r = 0; r < nb; ++r)
-      for (int col = 0; col < ncol; ++col) o[sz(r) * sz(ncol) + sz(col)] = xt[sz(col) * sz(nbp) + sz(r)];
+    put_block<false>(nb, ncol, XT, sz(nbp), outBra);
   }
   if (outC) {
-    const int* __restrict sh = shift_plan(Lb).sh.data();
+    // W1 is read through the shift map (no shifted copy); the C block of x and its translational partner
+    // -(outBra + outC) are written in one pass
+    const int* sh = shift_plan(Lb).sh.data();
     for (int x = 0; x < 3; ++x)
-      for (int col = 0; col < ncol; ++col) {
-        const double* __restrict src = W1 + sz(col) * sz(ktot1);
-        double* __restrict dst = Wx + (sz(x) * sz(ncol) + sz(col)) * sz(ktot);
-        const int* __restrict s = sh + sz(x) * sz(nhb);
-        for (int k = 0; k < npp; ++k) {
-          const double* sk = src + sz(k) * sz(nhb1);
-          double* dk = dst + sz(k) * sz(nhb);
-          for (int h = 0; h < nhb; ++h) dk[h] = sk[s[h]];
-        }
-      }
-    gemm_wt_e(3 * ncol, ktot, Wx, sz(ktot), base.E, nrp, XT);
-    for (int x = 0; x < 3; ++x) {
-      double* __restrict o = outC + sz(x) * sz(nrows) * sz(ncol);
-      const double* __restrict xt = XT + sz(x) * sz(ncol) * sz(nrp);
-      for (int r = 0; r < nrows; ++r)
-        for (int col = 0; col < ncol; ++col) o[sz(r) * sz(ncol) + sz(col)] = -xt[sz(col) * sz(nrp) + sz(r)];
-    }
+      gemm_wt_e_sh(ncol, npp, nhb, nhb1, sh + sz(x) * sz(nhb), W1, sz(ktot1), base.E, nrp,
+                   XT + sz(x) * sz(ncol) * sz(nrp));
+    const std::size_t xb = sz(nrows) * sz(ncol);
+    for (int x = 0; x < 3; ++x)
+      put_block<true>(nrows, ncol, XT + sz(x) * sz(ncol) * sz(nrp), sz(nrp), outC + sz(x) * xb,
+                      outInv ? outBra + sz(x) * xb : nullptr, outInv ? outInv + sz(x) * xb : nullptr);
   }
 }
 
@@ -508,21 +603,13 @@ void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega,
     // A direct, C by the Hermite shift (if needed), B = -(A + C)
     double* A = wA ? dst(0) : ws.alloc(b3);
     double* C = (wB || wC) ? (wC ? dst(2) : ws.alloc(b3)) : nullptr;
-    core3(ab.base, &ab.da, c, omega, ws, A, C);
-    if (wB) {
-      double* B = dst(1);
-      for (std::size_t e = 0; e < b3; ++e) B[e] = -(A[e] + C[e]);
-    }
+    core3(ab.base, &ab.da, c, omega, ws, A, C, wB ? dst(1) : nullptr);  // B = -(A + C)
     return;
   }
   if (haveB) {
     double* B = wB ? dst(1) : ws.alloc(b3);
     double* C = (wA || wC) ? (wC ? dst(2) : ws.alloc(b3)) : nullptr;
-    core3(ab.base, &ab.db, c, omega, ws, B, C);
-    if (wA) {
-      double* A = dst(0);
-      for (std::size_t e = 0; e < b3; ++e) A[e] = -(B[e] + C[e]);
-    }
+    core3(ab.base, &ab.db, c, omega, ws, B, C, wA ? dst(0) : nullptr);  // A = -(B + C)
     return;
   }
   // only the combined view: A and B direct, C = -(A + B)
@@ -538,6 +625,8 @@ void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega,
 
 void coulomb_3c_deriv(const DerivPair& ab, const ShellView& c, double omega, unsigned mask, Workspace& ws,
                       double* out) {
+  // shortcut: the auxiliary's one-centre data are rebuilt on every call (about 5 % of a DerivEngine call in the DUSK
+  // RI-K pattern, backlog row 24); the seeds (Boys, 14 %) and the Hermite -> AO products (29 %) are per call too
   Workspace::Scope scope(ws);
   const ShellPairData dc = make_one_centre_data(c, ab.ang, ws);
   coulomb_3c_deriv(ab, dc, omega, mask, ws, out);
