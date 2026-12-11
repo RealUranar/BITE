@@ -16,7 +16,7 @@
 // * Differentiated shells must have l <= 8 (max_angular_momentum - 2); std::invalid_argument otherwise.
 // * opt.omega selects the operator of the Coulomb classes as everywhere (0: 1/r, > 0: erf, < 0: erfc).
 //   opt.screening is not used (every contribution is computed).
-// The vector overloads use natom = 1 + the largest Shell::atom and return 9 natom^2 doubles.
+// The vector overloads use natom = 1 + the largest Shell::atom (over all bases passed) and return 9 natom^2 doubles.
 #pragma once
 
 #include <span>
@@ -35,5 +35,18 @@ void coulomb_2c_hessian(const Basis& aux, const double* c, const double* c2, int
                         const ExecOptions& opt = {});
 std::vector<double> coulomb_2c_hessian(const Basis& aux, std::span<const double> c, std::span<const double> c2,
                                        const ExecOptions& opt = {});
+
+/// RI-J three-index term with the density and the fit coefficients held fixed:
+///   out[(3 A + x) * 3 natom + 3 B + y] = sum_{mn P} D_mn c_P d^2 (mn|P) / dR_{A,x} dR_{B,y}
+/// D: orb.nbf() x orb.nbf() row-major, c: aux.nbf(); the density convention of coulomb_3c_gradient (D need not be
+/// symmetric: every ordered pair m, n contributes D_mn (mn|P)^xy). orb and aux must have the same Angular type.
+/// Per orbital shell pair the density is contracted into the second-derivative bra, per auxiliary shell the
+/// coefficients into the ket (R of order l_m + l_n + l_P + 2); the centre pairs AA, AC, CC are computed, AB, BB,
+/// BC follow from translational invariance. With c = M^-1 gamma[D] it is the term sum D c (mn|P)^xy of the RI-J
+/// Hessian. Shells of both bases l <= 8; memory: per thread the contracted bra of one pair (workspace).
+void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom, double* out,
+                        const ExecOptions& opt = {});
+std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::span<const double> D,
+                                       std::span<const double> c, const ExecOptions& opt = {});
 
 }  // namespace bite

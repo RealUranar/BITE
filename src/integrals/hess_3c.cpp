@@ -24,6 +24,7 @@ namespace {
 
 constexpr double kTwoPi52 = 34.986836655249725693;  // 2 pi^(5/2)
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
+inline std::size_t r8(std::size_t n) noexcept { return (n + 7) & ~std::size_t{7}; }
 
 // ---- seeds of all bra primitive pairs for total order Lt, ket primitives contracted in ---------------
 // (the make_seeds of deriv_fast_coulomb.cpp, same operation order)
@@ -260,6 +261,117 @@ void coulomb_3c_hess(const HessPair& ab, const ShellPairData& c, double omega, W
       prod(ab.da, x, shp.s1.data() + sz(y) * sz(nh1), -1.0, out + sz(kH3AC + 3 * x + y) * blk);
       prod(ab.db, x, shp.s1.data() + sz(y) * sz(nh1), -1.0, out + sz(kH3BC + 3 * x + y) * blk);
     }
+}
+
+// =================================================================================================
+// density- and coefficient-contracted form (RI-J Hessian)
+// =================================================================================================
+
+void coulomb_3c_hess_contracted(const ContractedHessBra& cb, const ShellPairData& c, const double* cvec, double omega,
+                                Workspace& ws, double aa[6], double ac[9], double cc6[6]) {
+  const ShellPairData& base = *cb.base;
+  check_pair_ket(base, c, "coulomb_3c_hess_contracted");
+  const int lc = c.la, Lb = base.L, L2 = Lb + 2, Lt = L2 + lc;
+  const int nf = c.nfa, ncc = c.ncontr_a;
+  const int npp = base.nprim, kc_n = c.nprim, nj = c.nj;
+  if (npp == 0 || kc_n == 0) return;
+  Workspace::Scope scope(ws);
+  const KetTable& kt = ket_table(lc, c.ang);
+  const GatherPlan& plan = gather_plan(c.ang, lc, L2);
+  const ShiftPlan2& shp = shift_plan2(Lb);
+  const int nh0 = md::nherm(Lb), nh1 = md::nherm(Lb + 1), nh2 = md::nherm(L2), nht = md::nherm(Lt);
+  const int ncombo = nj * ncc, ns = Lt + 1, ngt = plan.ngroups;
+  const std::size_t nSd = r8(sz(npp) * sz(ncombo) * sz(ns)), nR = r8(sz(ncombo) * sz(nht)), nS = r8(sz(nht)),
+                    nK = r8(sz(npp)), nF = r8(sz(ns) * sz(npp)), nV = r8(sz(nh2)), nGm = r8(sz(ngt) * sz(ncc));
+  double* basep = ws.alloc(nSd + nR + nS + 4 * nK + nF + nV + nGm);
+  double* seeds = basep;
+  double* Rj = seeds + nSd;
+  double* S = Rj + nR;
+  double* R2 = S + nS;
+  double* T = R2 + nK;
+  double* scl = T + nK;
+  double* m2a = scl + nK;
+  double* F = m2a + nK;
+  double* __restrict V = F + nF;
+  double* gam = V + nV;  // [group][cc]
+  bool anyg = false;
+  {
+    int gi = 0;
+    for (int j = 0; j < nj; ++j)
+      for (int x = 0; x < kt.ngroups[j]; ++x, ++gi) {
+        const KetTable::Group& G = kt.groups[j][x];
+        for (int k = 0; k < ncc; ++k) {
+          double s = 0.0;
+          for (int e = G.begin; e < G.end; ++e) s += kt.val[e] * cvec[sz(k) * sz(nf) + sz(kt.f[e])];
+          gam[sz(gi) * sz(ncc) + sz(k)] = s;
+          anyg = anyg || s != 0.0;
+        }
+      }
+  }
+  if (!anyg) return;
+  make_seeds(base, c, omega, Lt, seeds, R2, T, scl, m2a, F, ws);
+  const int* idx_all = plan.idx.data();
+  const int* __restrict s1 = shp.s1.data();
+  const int* __restrict s2 = shp.s2.data();
+  const double Cx = c.A[0], Cy = c.A[1], Cz = c.A[2];
+  double gAA[6] = {0, 0, 0, 0, 0, 0}, gAC[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, gCC[6] = {0, 0, 0, 0, 0, 0};
+  for (int k = 0; k < npp; ++k) {
+    const double PC[3] = {base.Px[k] - Cx, base.Py[k] - Cy, base.Pz[k] - Cz};
+    const double* sd = seeds + sz(k) * sz(ncombo) * sz(ns);
+    for (int j = 0; j < nj; ++j)
+      for (int k2 = 0; k2 < ncc; ++k2) {
+        const int ci = j * ncc + k2;
+        md::hermite_r_box(Lt - 2 * j, sd + sz(ci) * sz(ns), PC, Rj + sz(ci) * sz(nht), S);
+      }
+    for (int h = 0; h < nh2; ++h) V[h] = 0.0;
+    for (int gi = 0; gi < ngt; ++gi) {
+      const int j = plan.group_j[sz(gi)];
+      const int* __restrict idx = idx_all + sz(gi) * sz(nh2);
+      for (int k2 = 0; k2 < ncc; ++k2) {
+        const double gm = gam[sz(gi) * sz(ncc) + sz(k2)];
+        if (gm == 0.0) continue;
+        const double* __restrict R = Rj + sz(j * ncc + k2) * sz(nht);
+        for (int h = 0; h < nh2; ++h) V[h] += gm * R[idx[h]];
+      }
+    }
+    // AA: E^AA . V
+    const double* __restrict deaa = cb.DEAA + sz(k) * sz(nh2) * 6;
+    double a[6] = {0, 0, 0, 0, 0, 0};
+    for (int h = 0; h < nh2; ++h) {
+      const double v = V[h];
+      const double* d = deaa + 6 * sz(h);
+      for (int e = 0; e < 6; ++e) a[e] += d[e] * v;
+    }
+    for (int e = 0; e < 6; ++e) gAA[e] += a[e];
+    // AC: -E^A_x . V[h + e_y]
+    const double* __restrict dea = cb.DEA + sz(k) * sz(nh1) * 3;
+    for (int y = 0; y < 3; ++y) {
+      const int* __restrict s = s1 + sz(y) * sz(nh1);
+      double t0 = 0.0, t1 = 0.0, t2 = 0.0;
+      for (int h = 0; h < nh1; ++h) {
+        const double v = V[s[h]];
+        t0 += dea[3 * sz(h)] * v;
+        t1 += dea[3 * sz(h) + 1] * v;
+        t2 += dea[3 * sz(h) + 2] * v;
+      }
+      gAC[y] -= t0;
+      gAC[3 + y] -= t1;
+      gAC[6 + y] -= t2;
+    }
+    // CC: E . V[h + e_x + e_y]
+    const double* __restrict de = cb.DE + sz(k) * sz(nh0);
+    for (int e = 0; e < 6; ++e) {
+      const int* __restrict s = s2 + sz(e) * sz(nh0);
+      double t = 0.0;
+      for (int h = 0; h < nh0; ++h) t += de[h] * V[s[h]];
+      gCC[e] += t;
+    }
+  }
+  for (int e = 0; e < 6; ++e) {
+    aa[e] += gAA[e];
+    cc6[e] += gCC[e];
+  }
+  for (int e = 0; e < 9; ++e) ac[e] += gAC[e];
 }
 
 }  // namespace bite::kernel

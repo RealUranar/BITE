@@ -1,4 +1,4 @@
-// Second centre derivatives of the three-centre Coulomb integral (ab|c) (internal header, S6 piece 3).
+// Second centre derivatives of the three-centre Coulomb integral (ab|c) (internal header, S6 pieces 3 and 4).
 //
 // ============================================================================================
 // Second-derivative bra (piece 3)
@@ -20,6 +20,15 @@
 // The 1-D factors are summed per (cartesian pair, component) directly into the Hermite box (no index plans):
 // the build costs the number of non-zero products and needs no cache, at every l <= hess_max_l.
 //
+// ============================================================================================
+// Contracted form (piece 4, RI-J Hessian)
+// ============================================================================================
+// sum_rows w[row] E^{..}[k][h][row] is formed BEFORE the Hermite step: w is transformed to cartesian
+// components once per (pair, contraction pair) and weighted by the coefficients per primitive pair, then the
+// 1-D factor products are summed into DE (box(L)), DEA (box(L+1) x 3) and DEAA (box(L+2) x 6). The ket is
+// contracted with its coefficient vector before the gather, so a (pair, aux shell) costs one R box of
+// order L + 2 + lc per primitive pair and three short dot products. Only AA, AC and CC are formed; the
+// other blocks follow from translational invariance (dB = -(dA + dC)).
 #pragma once
 
 #include "integrals/hess_2c.hpp"
@@ -59,5 +68,23 @@ enum : int { kH3AA = 0, kH3AB = 6, kH3AC = 15, kH3BB = 24, kH3BC = 30, kH3CC = 3
 /// Every block of d^2 (ab|c) computed directly (no translational invariance): reference / block form. The pair
 /// needs all views (kHessNeedAll); c: one-centre data, same Angular. out[45][a][b][c].
 void coulomb_3c_hess(const HessPair& ab, const ShellPairData& c, double omega, Workspace& ws, double* out);
+
+/// Density-contracted second-derivative bra of one pair (see header):
+///   DE[k][h]       = sum_r w[r] E[k][h][r]              h in box(L)
+///   DEA[k][h][x]   = sum_r w[r] E^A[k][h][x nrows + r]  h in box(L + 1)
+///   DEAA[k][h][e]  = sum_r w[r] E^AA[k][h][e nrows + r] h in box(L + 2), e in kHessComp order
+struct ContractedHessBra {
+  const ShellPairData* base = nullptr;
+  const double* DE = nullptr;
+  const double* DEA = nullptr;
+  const double* DEAA = nullptr;
+};
+/// base: make_shell_pair_data(a, b, ...) (E not needed); w: [base.nrows] weights in its row order. Arrays in ws.
+ContractedHessBra contract_hess_bra(const ShellPairData& base, const ShellView& a, const ShellView& b, const double* w,
+                                    Workspace& ws);
+/// Adds sum_{r, f} w[r] cvec[f] d^2 (ab|c)[r][f] for the centre pairs AA (aa[6], kHessComp), AC (ac[3 x + y], x on A,
+/// y on C) and CC (cc[6]). cvec: [ncontr x nf] of c.
+void coulomb_3c_hess_contracted(const ContractedHessBra& cb, const ShellPairData& c, const double* cvec, double omega,
+                                Workspace& ws, double aa[6], double ac[9], double cc[6]);
 
 }  // namespace bite::kernel

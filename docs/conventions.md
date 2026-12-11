@@ -256,8 +256,10 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   (upper triangle computed and mirrored), bit-identical for every thread count, rows summing to zero over `B`
   (translational invariance, to rounding). Differentiated shells must have `l <= 8` (`max_angular_momentum - 2`).
   libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
-  libcint `int2c2e_ipip1`, `d^2/dA dB` = libcint `int2c2e_ip1ip2`. Available: `coulomb_2c_hessian(aux, c, c2)` =
-  `sum c_P c2_Q d^2(P|Q)`; the one-electron, three-centre, ECP and RI-J/K Hessians follow (design:
+  libcint `int2c2e_ipip1`, `d^2/dA dB` = libcint `int2c2e_ip1ip2`; for `(ab|c)`: `int3c2e_ipip1` (AA),
+  `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). Available: `coulomb_2c_hessian(aux, c, c2)` =
+  `sum c_P c2_Q d^2(P|Q)` and `coulomb_3c_hessian(orb, aux, D, c)` = `sum D_mn c_P d^2(mn|P)` (the density
+  convention of `coulomb_3c_gradient`); the one-electron, ECP and RI-J/K Hessians follow (design:
   `S6_HESSIAN_DESIGN.md`). Second derivatives with respect to point positions (not atoms) are
   `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
 

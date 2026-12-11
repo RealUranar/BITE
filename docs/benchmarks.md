@@ -221,6 +221,15 @@ shared Xeon Platinum 8160 node (16 cpus = 8 cores with their hyperthreads), comm
 1.36 and 1.39 gradients. A 5-point finite difference of the gradient needs 12 x 32 = 384 gradients (16 s at 1 thread).
 Not an `ab.sh` run (no old side); `properties.test_hessian_coulomb_2c` "timing" case (`--no-skip`).
 
+### Second derivatives: `coulomb_3c_hessian` (AKL007, 2026-12-11, indicative)
+decane (32 atoms) def2-SVP (250 functions) / def2-universal-jkfit (1146 functions), random D and c, best of 2 (1
+thread) / 3 (8 threads), one Slurm job on an exclusive Xeon Platinum 8160 node (AKL008, OMP_PROC_BIND=close), S6-4:
+`coulomb_3c_hessian` 2132 ms at 1 thread and 304 ms at 8 threads, against `coulomb_3c_gradient` 1114 ms and 154 ms
+(default screening) or 1273 ms and 176 ms (screening off): the Hessian costs 1.91 / 1.98 screened and 1.68 / 1.73
+unscreened gradients (it screens nothing). A 5-point finite difference needs 12 x 32 = 384 gradients (428 s at 1
+thread). Same job, `coulomb_2c_hessian` 1.34 / 1.36 gradients. `properties.test_hessian_coulomb_3c` "timing" case
+(`--no-skip`).
+
 ## Density-contracted drivers (suite `contracted`)
 Sizes: decane/def2-SVP nbf 250, naux 1146; benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
 Times in ms.

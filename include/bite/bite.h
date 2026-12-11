@@ -368,6 +368,13 @@ BITE_API int bite_coulomb_2c_gradient(const bite_basis* aux, const int64_t* shel
 BITE_API int bite_coulomb_2c_hessian(const bite_basis* aux, const int64_t* shell_atom, int64_t natom,
                                          const double* c, int64_t nc, const double* c2, int64_t nc2, double* out,
                                          int64_t nout, const bite_exec_options* opts);
+/* Nuclear Hessian of sum D_mn c_P (mn|P) (RI-J term, D and c fixed), layout and symmetry as
+ * bite_coulomb_2c_hessian; orb / aux shell atoms, natom, D, c and omega as bite_coulomb_3c_gradient (no screening).
+ * Shells must have l <= 8. */
+BITE_API int bite_coulomb_3c_hessian(const bite_basis* orb, const int64_t* orb_shell_atom, const bite_basis* aux,
+                                         const int64_t* aux_shell_atom, int64_t natom, const double* D, int64_t nD,
+                                         const double* c, int64_t nc, double* out, int64_t nout,
+                                         const bite_exec_options* opts);
 /* Density-contracted gradient. Da and Db each hold nterm row-major nbf x nbf matrices.
  * cj and ck each hold nterm weights (or NULL with length zero for no contribution).
  * out[atom][xyz]; shell_atom[nshell] or NULL to use the basis's existing owners. */

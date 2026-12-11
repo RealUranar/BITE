@@ -171,6 +171,32 @@ inline void acc_component(const Tables& tb, const CompSet& cs, int e, const int 
           pa[1] + pb[1] + 1 + kOrd[k[1]], tb.at(2, k[2], pa[2], pb[2]), pa[2] + pb[2] + 1 + kOrd[k[2]], w, out, stride);
 }
 
+// Cartesian weights of one contraction pair: Wc[ca][cb] = sum_{fa,fb} Ca[fa][ca] Cb[fb][cb] w[fa][fb]
+// (w[fa * wst_a + fb]; tmp: nfa x ncart(lb) doubles)
+void weights_to_cart(Angular ang, int la, int lb, const double* w, std::size_t wst_a, double* tmp, double* Wc) {
+  const int nca = ncart(la), ncb = ncart(lb);
+  if (ang == Angular::Cartesian) {
+    for (int a = 0; a < nca; ++a)
+      for (int b = 0; b < ncb; ++b) Wc[sz(a) * sz(ncb) + sz(b)] = w[sz(a) * wst_a + sz(b)];
+    return;
+  }
+  const int nfa = nsph(la), nfb = nsph(lb);
+  const double* Ca = math::cart2sph_matrix(la);
+  const double* Cb = math::cart2sph_matrix(lb);
+  for (int fa = 0; fa < nfa; ++fa)
+    for (int cb = 0; cb < ncb; ++cb) {
+      double s = 0.0;
+      for (int fb = 0; fb < nfb; ++fb) s += w[sz(fa) * wst_a + sz(fb)] * Cb[sz(fb) * sz(ncb) + sz(cb)];
+      tmp[sz(fa) * sz(ncb) + sz(cb)] = s;
+    }
+  for (int ca = 0; ca < nca; ++ca)
+    for (int cb = 0; cb < ncb; ++cb) {
+      double s = 0.0;
+      for (int fa = 0; fa < nfa; ++fa) s += Ca[sz(fa) * sz(nca) + sz(ca)] * tmp[sz(fa) * sz(ncb) + sz(cb)];
+      Wc[sz(ca) * sz(ncb) + sz(cb)] = s;
+    }
+}
+
 // Block view of set s: E[k][h][comp * nr + row], h in box(L + order), rows padded to round4(ncomp nr).
 ShellPairData build_view(const ShellPairData& B, const ShellView& a, const ShellView& b, Angular ang, SetId s,
                          Workspace& ws) {
@@ -279,6 +305,75 @@ HessPair make_hess_pair(const ShellView& a, const ShellView& b, Angular ang, uns
   if (need & kHessNeedAB) p.dab = build_view(p.base, a, b, ang, kSetAB, ws);
   if (need & kHessNeedBB) p.dbb = build_view(p.base, a, b, ang, kSetBB, ws);
   return p;
+}
+
+ContractedHessBra contract_hess_bra(const ShellPairData& B, const ShellView& a, const ShellView& b, const double* w,
+                                    Workspace& ws) {
+  check_shell(a);
+  check_shell(b);
+  const int la = a.l, lb = b.l, L = la + lb, npp = B.nprim;
+  const int nh0 = md::nherm(L), nh1 = md::nherm(L + 1), nh2 = md::nherm(L + 2);
+  const std::size_t n0 = sz(npp) * sz(nh0), n1 = 3 * sz(npp) * sz(nh1), n2 = 6 * sz(npp) * sz(nh2);
+  double* DE = ws.alloc(n0 + n1 + n2 + 1);
+  double* DEA = DE + n0;
+  double* DEAA = DEA + n1;
+  std::memset(DE, 0, (n0 + n1 + n2) * sizeof(double));
+  ContractedHessBra cb{&B, DE, DEA, DEAA};
+  if (npp == 0) return cb;
+  const int kca = a.ncontr, kcb = b.ncontr, nfa = B.nfa, nfb = B.nfb, nca = ncart(la), ncb = ncart(lb);
+  const std::size_t ncc = sz(nca) * sz(ncb);
+  Workspace::Scope scope(ws);
+  // cartesian weights per contraction pair (ka, kb)
+  const int nkk = kca * kcb;
+  double* Wc = ws.alloc(sz(nkk) * ncc);
+  double* tmp = ws.alloc(sz(nfa) * sz(ncb));
+  const std::size_t wst = sz(kcb) * sz(nfb);  // stride of fa within one contraction pair
+  for (int ka = 0; ka < kca; ++ka)
+    for (int kb = 0; kb < kcb; ++kb)
+      weights_to_cart(B.ang, la, lb, w + sz(ka) * sz(nfa) * wst + sz(kb) * sz(nfb), wst, tmp,
+                      Wc + sz(ka * kcb + kb) * ncc);
+  double* wk = ws.alloc(ncc);
+  double* escr = nullptr;
+  Tables tb = make_tables(la, lb, ws, escr);
+  const unsigned km = (1u << kP) | (1u << kA) | (1u << kAA);
+  const CompSet& sA = kSets[kSetA];
+  const CompSet& sAA = kSets[kSetAA];
+  const CompSet& sP = kSets[kSetP];
+  const double XAB[3] = {a.center[0] - b.center[0], a.center[1] - b.center[1], a.center[2] - b.center[2]};
+  for (int k = 0; k < npp; ++k) {
+    const int ia = B.prim_a[k], ib = B.prim_b[k];
+    bool any = false;
+    for (std::size_t e = 0; e < ncc; ++e) wk[e] = 0.0;
+    for (int ka = 0; ka < kca; ++ka) {
+      const double ca = a.coefs[sz(ka) * sz(a.nprim) + sz(ia)];
+      for (int kb = 0; kb < kcb; ++kb) {
+        const double c = ca * b.coefs[sz(kb) * sz(b.nprim) + sz(ib)];
+        if (c == 0.0) continue;
+        const double* W = Wc + sz(ka * kcb + kb) * ncc;
+        for (std::size_t e = 0; e < ncc; ++e) wk[e] += c * W[e];
+      }
+    }
+    for (std::size_t e = 0; e < ncc; ++e) any = any || wk[e] != 0.0;
+    if (!any) continue;
+    fill_tables(tb, km, a.exps[ia], b.exps[ib], B.inv_2p[k], XAB, B.Kab[k], escr);
+    double* de = DE + sz(k) * sz(nh0);
+    double* dea = DEA + sz(k) * sz(nh1) * 3;
+    double* deaa = DEAA + sz(k) * sz(nh2) * 6;
+    for (int ca = 0; ca < nca; ++ca) {
+      int pa[3];
+      cart_powers(la, ca, pa[0], pa[1], pa[2]);
+      for (int cbi = 0; cbi < ncb; ++cbi) {
+        const double wv = wk[sz(ca) * sz(ncb) + sz(cbi)];
+        if (wv == 0.0) continue;
+        int pb[3];
+        cart_powers(lb, cbi, pb[0], pb[1], pb[2]);
+        acc_component(tb, sP, 0, pa, pb, L, wv, de, 1);
+        for (int x = 0; x < 3; ++x) acc_component(tb, sA, x, pa, pb, L + 1, wv, dea + x, 3);
+        for (int e = 0; e < 6; ++e) acc_component(tb, sAA, e, pa, pb, L + 2, wv, deaa + e, 6);
+      }
+    }
+  }
+  return cb;
 }
 
 }  // namespace bite::kernel
