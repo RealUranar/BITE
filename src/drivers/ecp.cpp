@@ -247,9 +247,10 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
 
 // shortcut: 2 fused kernel calls (shells l+1 and l-1 of one function each) per shell pair and centre; they share the
 // cached angular tables (Scratch::ang), and D is not folded in early.
-// Translational invariance: d/dA + d/dB + d/dC = 0. A function on the ECP atom (same atom index, same position) moves
-// with C, so its own derivative enters only as gs - gs and is not computed (gs = 0 for that side); a pair with both
-// functions on the ECP atom contributes nothing and is skipped.
+// Exact bookkeeping: the derivative gs of one side is added to that function's atom and subtracted from c.atom (the
+// ECP atom's term is -(gs[0] + gs[1])). For a function on the ECP atom (same atom index, same position) both indices
+// are the same, so its gs cancels exactly (local and semi-local parts alike) and is not computed (gs = 0 for that
+// side); a pair with both functions on the ECP atom contributes nothing and is skipped.
 // Screening: per shell pair, centre C is skipped while the running sum over the skipped centres of
 //     G_C = sum_e |w_e| (bound <dA a|U_C|b> + bound <a|U_C|dB b>)      (w: the density weights of the pair)
 // stays below the threshold. G_C bounds |gs[0][x]| + |gs[1][x]|, so the skipped part of one shell pair changes every

@@ -1061,7 +1061,7 @@ in the semi-local angular projections (gradient: `add_angular_point` 32 %, the p
 points, then 2 x 2 register blocks of (cartesian component, m)); the angular table is stored as structure of arrays;
 the w weights and the radial envelopes use the vector exp (`kernel::exp_neg`, 2 ulp) over all nodes of a level; the
 Gauss-Laguerre branch evaluates Y_lm in SIMD lanes; the sum over m runs in lanes over the b components; `ecp_gradient`
-skips the derivative side of a function on the ECP atom (translational invariance: it entered only as gs - gs) and
+skips the derivative side of a function on the ECP atom (exact bookkeeping: it was added to and subtracted from the same atom) and
 pairs with both functions there. After the change the profile sits in the projection sums themselves (FMA, monomials,
 loads), libm 3 %.
 
