@@ -270,7 +270,9 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   | `coulomb_3c_hessian(orb, aux, D, c)` | `sum D_mn c_P d^2(mn\|P)` (density convention of `coulomb_3c_gradient`) | `bite_coulomb_3c_hessian` |
   | `ecp_hessian(b, centers, D)` (`ecp.hpp`) | `sum D_mn d^2 U_mn`, semi-local ECP (function and ECP-centre blocks; centres move with `EcpCenter::atom`, `-1` fixed, as `ecp_gradient`) | `bite_ecp_hessian` |
 
-  `opt.omega` selects the operator of the Coulomb classes as everywhere; the one-electron classes ignore it.
+  `opt.omega` selects the operator of the Coulomb classes as everywhere and is checked as everywhere (finite,
+  `|omega| <= max_abs_omega`, else `std::invalid_argument`); the one-electron and ECP classes ignore it unchecked.
+  Every exponent `Basis` accepts (`<= max_exponent(l)`) gives finite Hessians up to `l = 8`.
   libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
   libcint `int1e_ipipovlp` / `ipipkin` / `ipipnuc` / `int2c2e_ipip1`, `d^2/dA dB` = `int1e_ipovlpip` / `ipkinip` /
   `ipnucip` / `int2c2e_ip1ip2`, the charge blocks of `V` = `int1e_ipiprinv` / `iprinvip`; for `(ab|c)`:

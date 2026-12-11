@@ -4,7 +4,9 @@
 //     limit itself works (erf -> 1/r, erfc -> 0); drivers that do not use omega do not check it;
 //   * Screening::threshold: NaN throws where a driver screens; +inf and <= 0 keep meaning "off";
 //   * Basis: exponents above max_exponent(l) throw (the kernels returned NaN / inf above it); exponents at the
-//     limit give finite integrals in every class;
+//     limit give finite integrals in every class, the Hessians (l <= 8, second derivatives reach l + 2) included;
+//   * the Coulomb Hessians (coulomb_2c_hessian, coulomb_3c_hessian; pointer, vector and C forms) check omega as
+//     every Coulomb-class driver; the S / T / V / ECP Hessians and the deriv_atoms helpers ignore it;
 //   * edge inputs that must keep working: empty bases, naux = 0, l = 10 through the consumer entry points,
 //     NaN propagation (no crash, not hidden), mo_eri with nmo = 0.
 #include <doctest.h>
@@ -122,6 +124,13 @@ TEST_CASE("omega: NaN, inf and |omega| > max_abs_omega throw at every Coulomb en
     CHECK_THROWS_AS((void)coulomb_4c_gradient(o, std::span<const double>(D), std::span<const double>(D),
                                               std::span<const double>(one), std::span<const double>(one), opt),
                     std::invalid_argument);
+    std::vector<double> hess(9 * 2 * 2);
+    CHECK_THROWS_AS((void)coulomb_2c_hessian(x, std::span<const double>(cvec), std::span<const double>(cvec), opt),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(coulomb_2c_hessian(x, cvec.data(), cvec.data(), 2, hess.data(), opt), std::invalid_argument);
+    CHECK_THROWS_AS((void)coulomb_3c_hessian(o, x, std::span<const double>(D), std::span<const double>(cvec), opt),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(coulomb_3c_hessian(o, x, D.data(), cvec.data(), 2, hess.data(), opt), std::invalid_argument);
     Engine e(Angular::Spherical);
     CHECK_THROWS_AS((void)e.coulomb(x.shell(0), x.shell(1), w), std::invalid_argument);
     CHECK_THROWS_AS((void)e.coulomb(o.shell(0), o.shell(0), x.shell(0), w), std::invalid_argument);
@@ -167,6 +176,26 @@ TEST_CASE("omega: the C API reports an invalid omega as BITE_ERR_INVALID_ARGUMEN
   CHECK(bite_coulomb_2c(b, out.data(), static_cast<int64_t>(out.size()), &opts) == BITE_ERR_INVALID_ARGUMENT);
   opts.omega = 0.3;
   CHECK(bite_coulomb_2c(b, out.data(), static_cast<int64_t>(out.size()), &opts) == BITE_OK);
+  // the Coulomb Hessians (the same basis as orb and aux of the three-index term)
+  std::vector<int64_t> atom;
+  for (const Shell& s : x.input_shells()) atom.push_back(s.atom);
+  const int64_t natom = 2, nb = static_cast<int64_t>(x.nbf());
+  const std::vector<double> c(x.nbf(), 0.1), D = dens(x.nbf());
+  std::vector<double> h(9 * natom * natom);
+  const int64_t nh = static_cast<int64_t>(h.size());
+  for (double w : {kNaN, kInf, -1e300}) {
+    CAPTURE(w);
+    opts.omega = w;
+    CHECK(bite_coulomb_2c_hessian(b, atom.data(), natom, c.data(), nb, c.data(), nb, h.data(), nh, &opts) ==
+          BITE_ERR_INVALID_ARGUMENT);
+    CHECK(bite_coulomb_3c_hessian(b, atom.data(), b, atom.data(), natom, D.data(), nb * nb, c.data(), nb, h.data(), nh,
+                                  &opts) == BITE_ERR_INVALID_ARGUMENT);
+  }
+  opts.omega = -0.3;
+  CHECK(bite_coulomb_2c_hessian(b, atom.data(), natom, c.data(), nb, c.data(), nb, h.data(), nh, &opts) == BITE_OK);
+  CHECK(bite_coulomb_3c_hessian(b, atom.data(), b, atom.data(), natom, D.data(), nb * nb, c.data(), nb, h.data(), nh,
+                                &opts) == BITE_OK);
+  CHECK(all_finite(h));
   bite_basis_destroy(b);
 }
 
@@ -211,6 +240,42 @@ TEST_CASE("omega: +-max_abs_omega is accepted (erf -> 1/r, erfc -> 0); one-elect
   const auto D = dens(o.nbf());
   std::vector<double> J(D.size()), K(D.size());
   CHECK_NOTHROW(sj->contract(1, D.data(), J.data(), K.data(), nan_w));
+  // the one-electron Hessians and the per-atom derivative matrices ignore omega as well
+  const std::vector<int> atoms{0, 1}, no_charge_atom;
+  CHECK_NOTHROW((void)overlap_hessian(o, std::span<const double>(D), nan_w));
+  CHECK_NOTHROW((void)kinetic_hessian(o, std::span<const double>(D), nan_w));
+  CHECK_NOTHROW((void)nuclear_hessian(o, q, std::span<const double>(D), no_charge_atom, nan_w));
+  CHECK_NOTHROW((void)ecp_hessian(o, ecps, std::span<const double>(D), nan_w));
+  CHECK_NOTHROW((void)nuclear_deriv_atoms(o, q, no_charge_atom, atoms, nan_w));
+  CHECK_NOTHROW((void)ecp_deriv_atoms(o, ecps, atoms, nan_w));
+}
+
+TEST_CASE("omega: the Coulomb Hessians accept +-max_abs_omega (erf -> 1/r, erfc -> 0)") {
+  const Basis o = orb_basis(), x = aux_basis();
+  const std::vector<double> c(x.nbf(), 0.1), D = dens(o.nbf());
+  ExecOptions lr, sr;
+  lr.omega = max_abs_omega;
+  sr.omega = -max_abs_omega;
+  const auto sc = [](const std::vector<double>& v) {
+    double m = 0;
+    for (double e : v) m = std::fmax(m, std::fabs(e));
+    return m;
+  };
+  const auto diff = [](const std::vector<double>& a, const std::vector<double>& b) {
+    double m = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) m = std::fmax(m, std::fabs(a[i] - b[i]));
+    return m;
+  };
+  const std::span<const double> cs(c), Ds(D);
+  const auto r2 = coulomb_2c_hessian(x, cs, cs), r3 = coulomb_3c_hessian(o, x, Ds, cs);
+  const auto l2 = coulomb_2c_hessian(x, cs, cs, lr), l3 = coulomb_3c_hessian(o, x, Ds, cs, lr);
+  const auto s2 = coulomb_2c_hessian(x, cs, cs, sr), s3 = coulomb_3c_hessian(o, x, Ds, cs, sr);
+  REQUIRE(sc(r2) > 0.0);
+  REQUIRE(sc(r3) > 0.0);
+  CHECK(diff(l2, r2) <= 1e-13 * sc(r2));
+  CHECK(diff(l3, r3) <= 1e-13 * sc(r3));
+  CHECK(sc(s2) <= 1e-13 * sc(r2));
+  CHECK(sc(s3) <= 1e-13 * sc(r3));
 }
 
 TEST_CASE("screening threshold: NaN throws where a driver screens; +inf and <= 0 mean off") {
@@ -316,6 +381,43 @@ TEST_CASE("Basis: integrals with every shell at max_exponent(l) are finite") {
       if (b1.nbf() <= 24) CHECK(all_finite(coulomb_4c_deriv(b1, off)));
     }
   }
+}
+
+TEST_CASE("Basis: Hessians with every shell at max_exponent(l) are finite (l <= 8, derivatives to l + 2)") {
+  // The Hessians differentiate twice, so a shell of l = 8 (hess_max_l) enters the kernels as l = 10 with its own
+  // limit max_exponent(8) = 1e7, 100 x max_exponent(10), and gains factors (2a)^2 ~ 4e14 from the derivatives.
+  // Scan of every pair (l1, l2 = 0..8, both angular types, coincident and separated centres on different atoms,
+  // every Hessian class, omega 0 / -0.3 / 1e100; scratch probe of w11 on a build without the Basis limit): finite
+  // at 1, 10, ..., 1e5 x max_exponent(l), so the per-l limit of the integrals also covers the Hessians. A sample:
+  const std::vector<std::array<int, 2>> pairs{{0, 0}, {0, 8}, {1, 8}, {2, 6}, {4, 4}, {8, 8}};
+  for (const auto& [l1, l2] : pairs)
+    for (double z : {0.0, 0.4}) {
+      CAPTURE(l1);
+      CAPTURE(l2);
+      CAPTURE(z);
+      // z = 0: two atoms at the same point (the worst case; shells of one atom cancel and are skipped)
+      const Basis b({sh(l1, max_exponent(l1)), sh(l2, max_exponent(l2), {0, 0, z}, 1), sh(1, 0.3, {0, 0, 1}, 2)},
+                    Angular::Spherical);
+      const auto D = dens(b.nbf());
+      const std::vector<double> c(b.nbf(), 0.1);
+      const std::span<const double> Ds(D), cs(c);
+      const std::vector<PointCharge> q{{3.0, {0, 0, 0.1}}};
+      const std::vector<int> qa{2};
+      EcpCenter e = small_ecp();
+      e.atom = 2;
+      const std::vector<EcpCenter> ecps{e};
+      CHECK(all_finite(overlap_hessian(b, Ds)));
+      CHECK(all_finite(kinetic_hessian(b, Ds)));
+      CHECK(all_finite(nuclear_hessian(b, q, Ds, qa)));
+      CHECK(all_finite(ecp_hessian(b, ecps, Ds)));
+      for (double w : {0.0, -0.3, max_abs_omega}) {
+        CAPTURE(w);
+        ExecOptions opt;
+        opt.omega = w;
+        CHECK(all_finite(coulomb_2c_hessian(b, cs, cs, opt)));
+        CHECK(all_finite(coulomb_3c_hessian(b, b, Ds, cs, opt)));
+      }
+    }
 }
 
 TEST_CASE("edge inputs: empty bases and naux = 0") {

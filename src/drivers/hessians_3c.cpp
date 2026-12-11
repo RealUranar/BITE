@@ -21,6 +21,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/hessian_accum.hpp"
 #include "drivers/hessian_args.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/hess_3c.hpp"
 #include "integrals/pair_data.hpp"
@@ -32,6 +33,7 @@ using std::size_t;
 void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom, double* out,
                         const ExecOptions& opt) {
   const char* what = "coulomb_3c_hessian";
+  drv::check_omega(opt.omega, "bite::coulomb_3c_hessian");
   if (orb.angular() != aux.angular()) drv::hessian_arg_error(what, "orb and aux must have the same Angular type");
   drv::check_hessian_shells(orb, natom, what, "orbital ");
   drv::check_hessian_shells(aux, natom, what, "auxiliary ");
@@ -120,6 +122,7 @@ void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, con
 
 std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::span<const double> D,
                                        std::span<const double> c, const ExecOptions& opt) {
+  drv::check_omega(opt.omega, "bite::coulomb_3c_hessian");
   if (D.size() != orb.nbf() * orb.nbf() || c.size() != aux.nbf())
     drv::hessian_arg_error("coulomb_3c_hessian", "D / c has the wrong size");
   const int na = drv::hessian_natom({&orb, &aux}, "coulomb_3c_hessian");

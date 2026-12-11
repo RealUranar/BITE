@@ -16,6 +16,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/hessian_accum.hpp"
 #include "drivers/hessian_args.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/hess_2c.hpp"
 #include "integrals/pair_data.hpp"
@@ -27,6 +28,7 @@ using std::size_t;
 void coulomb_2c_hessian(const Basis& aux, const double* c, const double* c2, int natom, double* out,
                         const ExecOptions& opt) {
   const char* what = "coulomb_2c_hessian";
+  drv::check_omega(opt.omega, "bite::coulomb_2c_hessian");
   drv::check_hessian_shells(aux, natom, what);
   const size_t m = aux.nbf(), ns = aux.nshell(), n3 = 3 * static_cast<size_t>(natom);
   drv::require_hessian_ptr(c, m, what, "c");
@@ -95,6 +97,7 @@ void coulomb_2c_hessian(const Basis& aux, const double* c, const double* c2, int
 
 std::vector<double> coulomb_2c_hessian(const Basis& aux, std::span<const double> c, std::span<const double> c2,
                                        const ExecOptions& opt) {
+  drv::check_omega(opt.omega, "bite::coulomb_2c_hessian");
   if (c.size() != aux.nbf() || c2.size() != aux.nbf())
     drv::hessian_arg_error("coulomb_2c_hessian", "c / c2 has the wrong size");
   const int na = drv::hessian_natom({&aux}, "coulomb_2c_hessian");

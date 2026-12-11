@@ -18,8 +18,12 @@
 //   centre belongs to an atom. It is also used to save work (centres on one atom cancel and are skipped).
 // * Differentiated shells must have l <= 8 (max_angular_momentum - 2); std::invalid_argument otherwise.
 // * Execution: ExecOptions (drivers.hpp). opt.omega selects the operator of the Coulomb classes as everywhere
-//   (0: 1/r, > 0: erf, < 0: erfc); the one-electron classes ignore it. opt.screening is not used (every
-//   contribution is computed).
+//   (0: 1/r, > 0: erf, < 0: erfc) and is validated there as everywhere (finite, |omega| <= max_abs_omega, else
+//   std::invalid_argument); the one-electron classes ignore it and do not check it. opt.screening is not used
+//   (every contribution is computed).
+// * Exponents: every exponent Basis accepts (<= max_exponent(l), bite/basis.hpp) gives finite Hessians; the
+//   l + 2 of the second derivatives needs no lower limit (every pair l1, l2 <= 8 and every Hessian class was
+//   finite up to 1e5 x max_exponent(l)).
 // * Vector overloads: natom = 1 + the largest Shell::atom over all bases passed (nuclear_hessian: or charge
 //   atom, as nuclear_gradient); std::invalid_argument for a shell with atom < 0; result 9 natom^2 doubles.
 #pragma once
