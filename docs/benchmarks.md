@@ -1366,3 +1366,12 @@ Rejected variants of the same item (same cases): a register-blocked loop that ke
 (bit-identical) 1.47 / 1.44 (benzene) and 1.16 / 1.14 (water), with FMA 1.10 / 1.08 and 1.04 / 1.02: the
 per-quartet work is too small (s and p shells) for anything but a long gemm. Deviation of the gemm version from the
 old output at most 1.9e-15 of the block maximum; 1 and 8 threads bit-identical.
+
+## AKL007, 2026-12-11: J-engine bench case resembling the NoSpherA2 RI fit (I42)
+
+New `scf` cases `jdens gamma malbacNi/def2-SVP+jkfit` and `jdens gamma malbacNi/def2-TZVP+jkfit`
+(`bench/scf_cases_jengine.hpp`, 1 and 8 threads): `contract_3c_density` with the Coulomb metric (J-engine) on the
+malbac geometry of NoSpherA2 `tests/ECP_SF` (52 atoms; Pd replaced by Ni, data/basis ends at Kr), core-Hamiltonian
+density, def2-universal-jkfit. TZVP: 1138 functions, 3061 auxiliary functions (the NoSpherA2 run B of
+`audit/E2E_PROFILE_NOS.md`: 1133 / 3052). First timing (prof.sh build, AKL008 shared): TZVP 5.90 s (1 thread),
+0.81 s (8 threads); SVP 2.14 s / 0.29 s.
