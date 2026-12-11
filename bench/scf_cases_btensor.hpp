@@ -2,7 +2,8 @@
 // anonymous namespace of bench/main.cpp): the two-pass path (the public default) against the bare
 // three-index integrals and, for b_tensor_pairs, against the batched path ("batched": transformation while the
 // integrals are in cache, b_tensor_pairs over the full Q range), same binary, interleaved by scf_case.
-// benzene, decane and eicosane, def2-SVP + def2-universal-jkfit, 1 / 8 / 16 threads.
+// benzene, decane and eicosane, def2-SVP + def2-universal-jkfit, 1 / 8 / 16 threads. "b_tensor_setup" times the
+// DensityFitter construction with the inverse root (metric, factorisation, inversion) that the other cases leave out.
 // Run: tools\run_bench.ps1 -Suite scf -Filter "b_tensor" ...
 #pragma once
 }  // namespace
@@ -143,7 +144,8 @@ void scf_cases_btensor(Ctx& c) {
                                      std::pair<const char*, std::vector<Atom>>{"eicosane", testing::alkane(20)}}) {
     const std::string tag = std::string(label) + "/def2-SVP+jkfit";
     if (!c.opt.filter.empty() && ("scf/b_tensor_packed A/B " + tag).find(c.opt.filter) == std::string::npos &&
-        ("scf/b_tensor_pairs A/B " + tag).find(c.opt.filter) == std::string::npos)
+        ("scf/b_tensor_pairs A/B " + tag).find(c.opt.filter) == std::string::npos &&
+        ("scf/b_tensor_setup A/B " + tag).find(c.opt.filter) == std::string::npos)
       continue;
     const Basis o = load_basis(atoms, "def2-svp"), jk = load_basis(atoms, "def2-universal-jkfit");
     const std::size_t n = o.nbf(), m = jk.nbf(), np = n * (n + 1) / 2;
@@ -165,5 +167,15 @@ void scf_cases_btensor(Ctx& c) {
              [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, out); },
              {{"batched", [&](int nt, double* out) { fi(nt).b_tensor_pairs(o, pairs, 0, m, out); }, 1e-12},
               {"coulomb_3c_pairs", [&](int nt, double* out) { coulomb_3c_pairs(o, jk, pairs, out, opt_nt(nt)); }, -1.0}});
+    // set-up the cases above leave out: metric, factorisation, condition estimate and inverse root X
+    scf_case(c, "b_tensor_setup A/B " + tag, m * m, static_cast<double>(m * m), "elem", {1, 8, 16},
+             [&](int nt, double* out) {
+               FitOptions fo;
+               fo.exec.nthreads = nt;
+               const DensityFitter df(jk, fo);
+               const std::span<const double> X = df.inverse_root();
+               std::copy(X.begin(), X.end(), out);
+             },
+             {});
   }
 }

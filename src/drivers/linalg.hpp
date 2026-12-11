@@ -63,6 +63,18 @@ void trmm_right_upper_tiled_range(int m, int n, const double* U, double* B, int 
 /// written). Returns 0, or k > 0 if diagonal element k is zero or not finite.
 int invert_lower(int n, double* A, int nthreads = 0);
 
+/// cholesky() in fixed square tiles (the tile size depends on n only): factorisation of the diagonal tile,
+/// triangular solve of the tiles below it, update of the trailing tiles, each a single-threaded BLAS call, the
+/// independent tile operations of a step spread over nthreads threads. The bits of the result do not depend on
+/// nthreads (a multithreaded LAPACK dpotrf changes its blocking and reductions with the thread count).
+int cholesky_fixed_tiles(int n, double* A, int nthreads = 0);
+
+/// X = L^-T for the lower-triangular n x n L (row-major, only the lower triangle is read): X is upper triangular
+/// with an exactly zero strict lower triangle. Row blocks of X (fixed, depending on n only) are solved
+/// independently with one single-threaded triangular solve each, so the bits do not depend on nthreads.
+/// Returns 0, or k > 0 if diagonal element k of L is zero or not finite (X is then unspecified).
+int inverse_transpose_lower_fixed(int n, const double* L, double* X, int nthreads = 0);
+
 /// Eigen-decomposition of a symmetric n x n matrix (row-major, both triangles valid on input).
 /// On return w[0..n) holds the eigenvalues in ascending order and A the orthonormal eigenvectors as
 /// COLUMNS: A[i*n + k] = component i of eigenvector k. Returns 0, or > 0 if the iteration failed.

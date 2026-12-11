@@ -255,5 +255,6 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
 * Drivers compute unique shell tuples only and copy the symmetric partners: symmetric outputs
   (`S`, `T`, `V`, `(P|Q)`, `J`, `K`, `(mu nu|P)` in `mu <-> nu`, `(mu nu|la si)` under all 8 permutations)
   are exactly symmetric (bit-identical mirror elements, also inside diagonal shell blocks).
-* Driver results are bit-identical across integral thread counts when the metric factorisation is held
-  fixed. See [guide.md](guide.md#7-threading) for controlling MKL metric threads in `DensityFitter`.
+* Driver results are bit-identical across thread counts, the `DensityFitter` Cholesky path included (fixed-tile
+  factorisation and inverse root). Only its eigen path needs the metric thread count held fixed, see
+  [guide.md](guide.md#7-threading).

@@ -1184,3 +1184,25 @@ the loop control. `ab.sh`, AKL008 shared node, n = 10 (`bench/20261211-001215-i3
 | `StoredJK::contract` benzene def2-SVP | 1.60 (1 thread), 1.59 (8) | 1.028 [1.010, 1.045], slower | 1.032 [1.028, 1.036], slower |
 | `StoredJK::contract` water cc-pVTZ | 1.62 (1 thread), 1.60 (8) | 1.005 [0.990, 1.020] | 1.008 [0.991, 1.024] |
 | `StoredJK::contract` benzene, symmetric density | 1.00 | 1.023 [1.013, 1.033], slower | 1.035 [1.007, 1.063], slower |
+
+## AKL007, 2026-12-11: fixed-tile metric factorisation (backlog F2)
+
+`DensityFitter` now factorises the metric (`la::cholesky_fixed_tiles`, 256 tiles) and builds X = L^-T
+(`la::inverse_transpose_lower_fixed`, 64-row blocks) with one BLAS thread per tile operation and tiles that depend on
+naux only, so X and the B tensor are bit-identical for every thread count (before: threaded MKL `dpotrf` / `dtrtri`,
+max |dB| 5e-10 between 1 and 2-16 threads on decane). New case `b_tensor_setup` (construction with the inverse
+root: metric, factorisation, condition estimate, X). `ab.sh`, AKL008 shared node (32 cpus), n = 10, old = 801152c
+plus the bench case (`bench/20261211-014350-f2-btensor`). Ratio new / old with 95 % interval; times = median of the
+per-round minimum:
+
+| Case (def2-SVP + jkfit) | naux | 1 thread | 8 threads | 16 threads |
+|---|---|---|---|---|
+| `b_tensor_setup` benzene | 558 | 0.942 [0.883, 1.005] (14.3 -> 13.2 ms) | 1.003 [0.974, 1.033] | 1.055 [1.033, 1.077] (5.2 -> 5.4 ms), slower |
+| `b_tensor_setup` decane | 1146 | 0.912 [0.885, 0.941] | 0.850 [0.835, 0.865] | 0.951 [0.927, 0.976] |
+| `b_tensor_setup` eicosane | 2256 | 0.867 [0.861, 0.872] (324 -> 281 ms) | 0.724 [0.715, 0.733] | 0.726 [0.717, 0.735] (124 -> 90 ms) |
+
+The `b_tensor_packed` / `b_tensor_pairs` rows (X outside the timing, transform code unchanged; 29 summary rows) are
+within 0.974-1.023, 26 inside their interval, decane packed 0.979 faster, eicosane `b_tensor_pairs` 16 threads 1.012
+[1.001, 1.024] slower (two rows, same time); the sucrose night rows at 32 threads (9) are 1.001-1.014, two of them
+outside 1 (1.006, 1.014): shared-node noise, the timed code did not change. Tile sizes from a head-node sweep (eicosane, 64/128 rows, 128/256 tiles: within
+10 %); the remaining thread-dependent pieces are the eigen path (`dsyevd`) and the condition estimate (`dpotrs`).
