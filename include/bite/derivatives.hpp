@@ -88,7 +88,8 @@
 //    2 (Qd_ab Q_P + Q_ab Qd_P) sum|D| sum|c| < threshold (Schwarz x density x coefficients), so its error is
 //    bounded by the threshold per contribution.
 //  * Every other function here (one-electron and coulomb_2c derivative drivers, the engine, the overlap /
-//    kinetic / nuclear / coulomb_2c gradient helpers) computes every block exactly.
+//    kinetic / nuclear / coulomb_2c gradient helpers) computes every block exactly. A caller that contracts
+//    DerivEngine::coulomb(a, b, P) blocks itself can screen them with coulomb_3c_deriv_bounds (below).
 // Tasks are planned like the energy drivers' (cost-balanced pair x auxiliary-range tasks, contiguous row writes).
 #pragma once
 
@@ -193,6 +194,33 @@ std::vector<double> coulomb_3c_gradient(const Basis& orb, const Basis& aux, std:
                                         std::span<const double> c, const ExecOptions& opt = {});
 std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double> c, std::span<const double> c2,
                                         const ExecOptions& opt = {});
+
+// ---- element bounds for a consumer's DerivEngine::coulomb (ab|P) loop (opt-in screening) ----------------
+// For callers that contract DerivEngine::coulomb(a, b, P) blocks with their own weights (e.g. the RI-K gradient
+// Gamma_{mu nu P}, which no driver here takes). Every element of the nine blocks of
+//     DerivEngine::coulomb(orb.shell(pairs[k].i), orb.shell(pairs[k].j), aux.shell(p), opt.omega)
+// satisfies  |element| <= bound(k, p) = max(pair_qd[k] aux_q[p], pair_q[k] aux_qd[p])  (up to rounding), with the
+// exact Schwarz factors of the coulomb_3c_deriv_orb / _aux screening: Q_ab, Qd_ab = max(||dA a b||, ||a dB b||),
+// Q_P and Qd_P = rs (Q(P+) + l Q(P-)) (Cauchy-Schwarz; 1/r, erf and erfc are positive definite).
+// By translational invariance a triple adds at most one block's worth to any gradient element (two centres on one
+// atom add minus the third block, three add zero), so a loop that skips the triple (k, p) when
+//     |weight| * bound(k, p) * sum over the block of |Gamma|  <  threshold
+// changes every gradient element by less than the threshold per skipped triple (density-weighted screening; the
+// error of the whole gradient is at most the threshold times the number of skipped triples, in practice far less).
+// opt: omega (must be the omega of the DerivEngine calls) and nthreads; opt.screening is not used. pairs: any
+// shell indices of orb (i < j allowed), any order. Cost: one diagonal (ab|ab) evaluation of the plain and the
+// derivative pair per entry and one (P|P) per auxiliary shell. std::invalid_argument for an index out of range,
+// different Angular of the bases, or l > 9.
+struct Coulomb3cDerivBounds {
+  std::vector<double> pair_q, pair_qd;  ///< Q_ab, Qd_ab per entry of pairs
+  std::vector<double> aux_q, aux_qd;    ///< Q_P, Qd_P per auxiliary shell
+  double operator()(std::size_t k, std::size_t p) const noexcept {
+    const double x = pair_qd[k] * aux_q[p], y = pair_q[k] * aux_qd[p];
+    return x > y ? x : y;
+  }
+};
+Coulomb3cDerivBounds coulomb_3c_deriv_bounds(const Basis& orb, std::span<const ShellPair> pairs, const Basis& aux,
+                                             const ExecOptions& opt = {});
 
 // ---- density-contracted four-centre J/K gradient, out[natom][3] -----------------------------------------
 // out[3 A + x] = sum_t sum_{mu nu la si} d(mu nu|la si)/dR_{A,x}
