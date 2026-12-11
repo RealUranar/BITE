@@ -609,6 +609,13 @@ int cholesky_fixed_tiles(int n, double* A, int nthreads) {
   if (n <= nb) return cholesky(n, A, 1);
   for (int i = 0; i < n; ++i)
     if (!std::isfinite(A[at(i, i, n)])) return i + 1;
+#if !BITE_HAVE_ACCELERATE
+  // as cholesky(): LAPACKE_dpotrf rejects a NaN anywhere in the lower triangle with an argument error, which the
+  // tiles below would only see for the diagonal tiles
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < i; ++j)
+      if (std::isnan(A[at(i, j, n)])) throw std::invalid_argument("bite::la::cholesky: invalid argument to dpotrf");
+#endif
   const int nt = (n + nb - 1) / nb;
   std::vector<double> D;
   std::vector<std::pair<int, int>> upd;

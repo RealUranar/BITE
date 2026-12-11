@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstring>
 #include <random>
+#include <stdexcept>
 #include "common/portable_random.hpp"
 #include <vector>
 
@@ -323,6 +324,21 @@ TEST_CASE("linalg: fixed-tile Cholesky and inverse transpose are correct and hav
   Vec N = spd(300, 10.0, 6u);
   N[280 * 300 + 280] = std::nan("");
   CHECK(la::cholesky_fixed_tiles(300, N.data(), 2) == 281);
+  // NaN off the diagonal tiles: same argument error as la::cholesky (LAPACKE NaN check) where LAPACKE is used
+  Vec P = spd(600, 10.0, 7u), Q = P;
+  P[599 * 600 + 3] = std::nan("");
+  Q[599 * 600 + 3] = std::nan("");
+  if (la::have_mkl()) {
+    CHECK_THROWS_AS(la::cholesky(600, Q.data(), 1), std::invalid_argument);
+    CHECK_THROWS_AS(la::cholesky_fixed_tiles(600, P.data(), 4), std::invalid_argument);
+  } else {
+    bool threw_ref = false, threw_fixed = false;
+    int r_ref = 0, r_fixed = 0;
+    try { r_ref = la::cholesky(600, Q.data(), 1); } catch (const std::invalid_argument&) { threw_ref = true; }
+    try { r_fixed = la::cholesky_fixed_tiles(600, P.data(), 4); } catch (const std::invalid_argument&) { threw_fixed = true; }
+    CHECK(threw_ref == threw_fixed);
+    if (!threw_ref) CHECK((r_ref == 0) == (r_fixed == 0));
+  }
   const Vec Z = {1.0, 0.0, 2.0, 0.0};  // zero diagonal element
   Vec XZ(4);
   CHECK(la::inverse_transpose_lower_fixed(2, Z.data(), XZ.data(), 2) == 2);
