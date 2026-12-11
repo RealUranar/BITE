@@ -613,6 +613,7 @@ void suite_scf_jk_scaling(Ctx& c) {
 #include "scf_cases_moeri.hpp"
 #include "scf_cases_storedjk.hpp"
 #include "scf_cases_night.hpp"
+#include "scf_cases_rigrad.hpp"
 
 void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 1: ao_values, single thread (pinned if --pin), new vs scalar reference in this binary\n");
@@ -629,4 +630,5 @@ void suite_scf(Ctx& c) {
   scf_cases_moeri(c);
   scf_cases_pointpot(c);
   scf_cases_night(c);
+  scf_cases_rigrad(c);
 }

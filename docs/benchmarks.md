@@ -1434,3 +1434,56 @@ is the work itself (each shell projected at three degrees on the rule of the hig
 AKL008 shared node (`bench/20261211-060042-i39-ecp-matrix`): iodobenzene 0.835 [0.831, 0.840] / 0.829 [0.819, 0.840]
 (1 / 8 threads; 1571 -> 1312 ms), AuCl(PH3) 0.865 [0.856, 0.875] / 0.891 [0.865, 0.917], CH3I 0.875 [0.857, 0.893] /
 0.903 [0.888, 0.918], RbH 0.939 [0.813, 1.086] (no difference) / 0.897 [0.860, 0.937].
+
+## AKL007, 2026-12-11: RI three-centre derivative blocks in the consumer pattern (I40)
+
+The end-to-end DUSK profile put `DerivEngine::coulomb` at 11.4 % (n-octane B3LYP/def2-TZVP SCF + gradient) and 9.7 %
+(iodobenzene) of all samples. DUSK's RI-K gradient calls it per significant shell pair and auxiliary shell and takes all
+nine centre blocks. New `scf` cases reproduce this pattern (`bench/scf_cases_rigrad.hpp`, def2-universal-jkfit):
+`rigrad engine loop` (`DerivEngine` per thread, blocks contracted with a separable weight),
+`rigrad ri_jk_gradient J+K` (library driver, core density), `ri3c classes` (per-class timing, one thread,
+against libcint) and `ri3c libcint check`.
+
+Profile (`prof.sh`, engine loop, water cc-pVTZ, benzene and n-octane def2-TZVP, 1 and 8 threads, 9879 samples), as
+shares of `DerivEngine::coulomb`:
+- Hermite -> AO products (`gemm_wt_e`): 29 %.
+- Seeds (Boys and scaling, `make_seeds`): 14 %.
+- Derivative assembly: 20 % in all (shifted copy of W1 for dC 8 %, transposes of the products 10 %, B = -(A + C) 1.5 %).
+- Ket gather into W1: 9 %.
+- One-centre data of the auxiliary, rebuilt per call: 5 %.
+- Pair-key compare: 3 %.
+- The rest, R recursion included: below 3 % each.
+
+No screening runs in this path. Per class (`ri3c classes`), no (la lb|lc) class reaches 7 % (n-octane: 80 classes;
+largest (ss|d) 6.2 %, (ss|s) 6.1 %, (ss|p) 6.1 %, 0.55-0.85 us per call). Time is spread over small K = 1 calls.
+
+BITE against libcint (`int3c2e_ip1` for both pair orders plus `int3c2e_ip2`, the same triples, each call timed):
+- whole loop: 0.31 (benzene, n-octane), 0.25 (water);
+- dominant classes: 0.20-0.45;
+- exception: (ss|g) at 1.09, driven by a single-primitive s with the six-primitive s of carbon and a g auxiliary
+  (Ka Kb Kc = 1 6 1). That case takes 31.6 us against 6.9 us (4.6 times) but is 1.8 % of the benzene time and was
+  not investigated.
+
+Change in `core3`:
+- The dC product reads W1 through the shift map (`gemm_wt_e_sh`) instead of a shifted copy.
+- The products are written to the block with compile-time column counts (1, 3, 5, 6, 7, 9).
+- The third centre (B = -(A + C), or A = -(B + C)) is written in the same pass.
+
+Same products in the same order, so the blocks are bit-identical. Checked with FNV hashes of all output bits: 20.6 M
+`DerivEngine` values (omega 0 and 0.3) and 7.6 M values of the single-use entry for all seven centre masks;
+benzene def2-TZVP and cc-pVTZ with jkfit, spherical and cartesian.
+
+`ab.sh`, n = 10 paired rounds, AKL008 shared node (16 cpus, Xeon Platinum 8160), old = 2c34b7b (integration-w5 plus
+the bench cases), `bench/20261211-061809-i40-rigrad`, new / old with 95 % interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| engine loop n-octane/def2-TZVP | 0.907 [0.899, 0.916] | 0.908 [0.903, 0.912] |
+| engine loop benzene/def2-TZVP | 0.910 [0.900, 0.920] | 0.914 [0.906, 0.922] |
+| engine loop water/cc-pVTZ | 0.971 [0.877, 1.076] | 0.924 [0.916, 0.933] |
+| `ri_jk_gradient` J+K n-octane | 0.942 [0.938, 0.946] | 0.945 [0.936, 0.953] |
+| `ri_jk_gradient` J+K benzene | 0.944 [0.936, 0.952] | 0.947 [0.930, 0.966] |
+| `ri_jk_gradient` J+K water | 0.948 [0.933, 0.963] | 0.977 [0.943, 1.012] |
+
+The engine loop includes the bench's own contraction (about 14 % of its samples), so `DerivEngine::coulomb` alone
+gains about 10-11 %.

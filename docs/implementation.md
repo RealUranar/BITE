@@ -869,27 +869,23 @@ $$\partial_{C_x}(ab|c) = -\sum_{k,h}E[k][h][\mathrm{row}]\,W_1[f][k, h + e_x] .$
 
 The minus sign comes from the dependence of $R$ on $\mathbf P - \mathbf C$ (header of `deriv_fast_coulomb.cpp`). For $(a|b)$, every $R$ index is shifted by $e_x$ to give $\partial_{A_x}$, and $\partial_B = -\partial_A$.
 
-Source: `src/integrals/deriv_fast_coulomb.cpp` lines 340–358
+Source: `src/integrals/deriv_fast_coulomb.cpp` lines 444–455
 ```cpp
   if (outC) {
-    const int* __restrict sh = shift_plan(Lb).sh.data();
+    // W1 is read through the shift map (no shifted copy); the C block of x and its translational partner
+    // -(outBra + outC) are written in one pass
+    const int* sh = shift_plan(Lb).sh.data();
     for (int x = 0; x < 3; ++x)
-      for (int col = 0; col < ncol; ++col) {
-        const double* __restrict src = W1 + sz(col) * sz(ktot1);
-        double* __restrict dst = Wx + (sz(x) * sz(ncol) + sz(col)) * sz(ktot);
-        const int* __restrict s = sh + sz(x) * sz(nhb);
-        for (int k = 0; k < npp; ++k) {
-          const double* sk = src + sz(k) * sz(nhb1);
-          double* dk = dst + sz(k) * sz(nhb);
-          for (int h = 0; h < nhb; ++h) dk[h] = sk[s[h]];
-        }
-      }
-    gemm_wt_e(3 * ncol, ktot, Wx, sz(ktot), base.E, nrp, XT);
-// ...
-        for (int col = 0; col < ncol; ++col) o[sz(r) * sz(ncol) + sz(col)] = -xt[sz(col) * sz(nrp) + sz(r)];
+      gemm_wt_e_sh(ncol, npp, nhb, nhb1, sh + sz(x) * sz(nhb), W1, sz(ktot1), base.E, nrp,
+                   XT + sz(x) * sz(ncol) * sz(nrp));
+    const std::size_t xb = sz(nrows) * sz(ncol);
+    for (int x = 0; x < 3; ++x)
+      put_block<true>(nrows, ncol, XT + sz(x) * sz(ncol) * sz(nrp), sz(nrp), outC + sz(x) * xb,
+                      outInv ? outBra + sz(x) * xb : nullptr, outInv ? outInv + sz(x) * xb : nullptr);
+  }
 ```
 
-`sh[x*nhb + h] = box_index(Lb+1, h + e_x)` is a cached shift table. The three directions are one product with $3n_\mathrm{col}$ columns against the plain $E$. Because no $l+1$ auxiliary shell is formed, an $l_c = 10$ auxiliary is allowed when $C$ is not differentiated (defect D7; the check now applies only when $C$ is in the mask).
+`sh[x*nhb + h] = box_index(Lb+1, h + e_x)` is a cached shift table. `gemm_wt_e_sh` is the product against the plain $E$ with the $W_1$ column of term $(k, h)$ read at $(k, \mathrm{sh}[h])$: the same products in the same order as a product over a shifted copy of $W_1$, which it replaced on 2026-12-11 (bit-identical). `put_block` writes the block from the transposed product (compile-time column counts for 1, 3, 5, 6, 7 and 9 columns) and, when asked, the third centre by translational invariance in the same pass. Because no $l+1$ auxiliary shell is formed, an $l_c = 10$ auxiliary is allowed when $C$ is not differentiated (defect D7; the check now applies only when $C$ is in the mask).
 
 #### Fast bra derivative
 
