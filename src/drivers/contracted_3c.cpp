@@ -82,6 +82,9 @@ struct Contract3 {
   std::vector<double> wpair;  // Gamma: density weight of every kept pair
   std::vector<double> qab;    // Coulomb + screening: Schwarz factor of every kept pair
   std::vector<std::uint32_t> xorder;  // auxiliary shells sorted by l (stable): the J-engine groups by l
+  kernel::JAuxSet jset;               // Coulomb: J-engine tables (build_jset)
+  std::vector<double> qx, wx;         // Q_P and min(1, w_P) in jset order (screening)
+  std::vector<size_t> lgrp;           // l groups of jset: [lgrp[g], lgrp[g + 1])
 
   Contract3(const Shells& o, const Shells& x, FitMetric m, Mode md, const ExecOptions& op, size_t ndv, const double* inp)
       : O(o), X(x), metric(m), mode(md), opt(op), tau(screen_threshold(op)), nd(ndv), in(inp) {
@@ -181,6 +184,40 @@ struct Contract3 {
       wpair.push_back(wall[p]);
       qab.push_back(qall[p]);
     }
+    if (metric == FitMetric::Coulomb) build_jset(scr);
+  }
+
+  /// J-engine auxiliary tables, once per call: the shells in J-engine order (jorder) as a kernel::JAuxSet,
+  /// their Schwarz factors (qx) and J weights (wx) in the same order, and the l groups (lgrp). Gamma with
+  /// screening: within an l group by Q_P descending (stable), so that the surviving shells of a pair are a
+  /// prefix of every group (gamma elements do not depend on the list order); J: xorder (Vh accumulates in
+  /// list order).
+  void build_jset(bool scr) {
+    std::vector<std::uint32_t> jorder = xorder;
+    if (scr && mode == Mode::Gamma)
+      std::stable_sort(jorder.begin(), jorder.end(), [&](std::uint32_t a, std::uint32_t b) {
+        if (X.v[a].l != X.v[b].l) return X.v[a].l < X.v[b].l;
+        return aux->q[a] > aux->q[b];
+      });
+    std::vector<const kernel::ShellPairData*> cl(jorder.size());
+    std::vector<size_t> co(jorder.size());
+    for (size_t t = 0; t < jorder.size(); ++t) {
+      cl[t] = &aux->d[jorder[t]];
+      co[t] = X.v[jorder[t]].offset;
+    }
+    jset = kernel::make_jaux_set(cl, co);
+    if (scr) {
+      qx.resize(jorder.size());
+      for (size_t t = 0; t < jorder.size(); ++t) qx[t] = aux->q[jorder[t]];
+      if (mode == Mode::J) {
+        wx.resize(jorder.size());
+        for (size_t t = 0; t < jorder.size(); ++t) wx[t] = std::min(1.0, wP[jorder[t]]);
+      }
+    }
+    lgrp.assign(1, 0);
+    for (size_t t = 1; t < jorder.size(); ++t)
+      if (X.v[jorder[t]].l != X.v[jorder[t - 1]].l) lgrp.push_back(t);
+    lgrp.push_back(jorder.size());
   }
 
   double pair_cost(size_t r) const {
@@ -227,22 +264,33 @@ struct Contract3 {
     return fixed_chunks(c, std::min(maxc, pairs.size()));
   }
 
-  /// Coulomb metric, J-engine: the surviving auxiliary shells of pair r as one-centre data list (+ the
-  /// auxiliary function offsets); returns their number. Arrays from st.ws (caller's scope).
-  size_t aux_list(size_t r, ThreadState& st, const kernel::ShellPairData**& clist, size_t*& coff) const {
-    const PairIJ pr = pairs[r];
-    drv::PairEnvelope pe{};
-    if (tau > 0.0) pe = drv::pair_envelope(envO[pr.i], envO[pr.j]);
-    clist = reinterpret_cast<const kernel::ShellPairData**>(st.ws.alloc(X.size() + 1));
-    coff = reinterpret_cast<size_t*>(st.ws.alloc(X.size() + 1));
-    size_t nl = 0;
-    for (const std::uint32_t k : xorder) {
-      if (!compute_block(r, k, pe)) continue;
-      clist[nl] = &aux->d[k];
-      coff[nl] = X.v[k].offset;
-      ++nl;
+  /// Coulomb metric, J-engine: the auxiliary shells of pair r that compute_block keeps, as ascending indices
+  /// into jset; returns their number. Array from st.ws (caller's scope). Gamma: the survivors of an l group
+  /// are a prefix of it (Q_P descending; (qab Q_P) w is monotone in Q_P), so the scan stops at the first
+  /// shell that fails.
+  size_t aux_sel(size_t r, ThreadState& st, std::uint32_t*& sel) const {
+    const size_t n = jset.size();
+    sel = reinterpret_cast<std::uint32_t*>(st.ws.alloc(n / 2 + 1));
+    size_t m = 0;
+    if (tau <= 0.0) {
+      for (size_t t = 0; t < n; ++t) sel[m++] = static_cast<std::uint32_t>(t);
+      return m;
     }
-    return nl;
+    const double qa = qab[r];
+    const double* __restrict q = qx.data();
+    if (mode == Mode::Gamma) {
+      const double w = std::min(1.0, wpair[r]);
+      if (w == 0.0) return 0;
+      for (size_t g = 0; g + 1 < lgrp.size(); ++g)
+        for (size_t t = lgrp[g], e = lgrp[g + 1]; t < e && qa * q[t] * w >= tau; ++t)
+          sel[m++] = static_cast<std::uint32_t>(t);
+    } else {
+      // shortcut: J weights differ per shell, so no prefix: every auxiliary shell is tested for every pair
+      const double* __restrict w = wx.data();
+      for (size_t t = 0; t < n; ++t)
+        if (w[t] != 0.0 && qa * q[t] * w[t] >= tau) sel[m++] = static_cast<std::uint32_t>(t);
+    }
+    return m;
   }
 
   void run_gamma(double* gamma) const {
@@ -316,9 +364,8 @@ struct Contract3 {
         const size_t di = O.dim[pr.i], dj = O.dim[pr.j], drow = di * dj;
         const bool diag = pr.i == pr.j;
         Workspace::Scope scope(st.ws);
-        const kernel::ShellPairData** clist = nullptr;
-        size_t* coff = nullptr;
-        const size_t nl = aux_list(r, st, clist, coff);
+        std::uint32_t* sel = nullptr;
+        const size_t nl = aux_sel(r, st, sel);
         if (nl == 0) continue;
         const kernel::ShellPairData cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
         if (cpd.nprim == 0) continue;
@@ -335,8 +382,8 @@ struct Contract3 {
         const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
         double* Dh = st.ws.alloc(nd * ldh);
         kernel::hermite_density(cpd, nd, Dp, ldh, Dh);
-        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, std::span<const kernel::ShellPairData* const>(clist, nl), coff,
-                                 naux, opt.omega, st.ws, buf);
+        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, jset, std::span<const std::uint32_t>(sel, nl), naux, opt.omega,
+                                 st.ws, buf);
       }
       fold.submit(c, buf);
     });
@@ -357,17 +404,16 @@ struct Contract3 {
         Workspace::Scope scope(st.ws);
         double* acc = st.ws.alloc(nd * drow);
         std::fill(acc, acc + nd * drow, 0.0);
-        const kernel::ShellPairData** clist = nullptr;
-        size_t* coff = nullptr;
-        const size_t nl = aux_list(r, st, clist, coff);
+        std::uint32_t* sel = nullptr;
+        const size_t nl = aux_sel(r, st, sel);
         if (nl > 0) {
           const kernel::ShellPairData cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
           if (cpd.nprim > 0) {
             const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
             double* Vh = st.ws.alloc(nd * ldh);
             std::fill(Vh, Vh + nd * ldh, 0.0);
-            kernel::coulomb_3c_jpot(cpd, nd, in, naux, std::span<const kernel::ShellPairData* const>(clist, nl), coff,
-                                    opt.omega, st.ws, Vh, ldh, acc);
+            kernel::coulomb_3c_jpot(cpd, nd, in, naux, jset, std::span<const std::uint32_t>(sel, nl), opt.omega, st.ws,
+                                    Vh, ldh, acc);
             kernel::hermite_apply(cpd, nd, Vh, ldh, acc);
           }
         }

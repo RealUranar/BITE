@@ -27,7 +27,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
+#include <vector>
 
 #include "bite/basis.hpp"
 #include "integrals/overlap_pair.hpp"
@@ -118,6 +120,31 @@ void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh,
 void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc,
                      std::span<const ShellPairData* const> cs, const std::size_t* col_off, double omega, Workspace& ws,
                      double* Vh, std::size_t ldh, double* Jrow);
+
+/// The auxiliary shells of many J-engine calls in compact form, built once (make_jaux_set): the overloads
+/// below read the per-shell and per-primitive data of the auxiliary shells from contiguous arrays instead of
+/// following a pointer to every shell's pair data for every bra pair. All shells must be one-centre data of
+/// one Angular type; they keep the given order (index t; col[t] = offset of shell t in gamma / coef). The
+/// pair data pointed to must outlive the set.
+struct JAuxSet {
+  Angular ang = Angular::Spherical;
+  std::vector<const ShellPairData*> cs;
+  std::vector<std::size_t> col;
+  std::vector<int> l, kind;  ///< kind: 0 no primitives, 1 batched scheme, 2 AO-block route
+  std::vector<int> so;       ///< first primitive slot of shell t (batched shells only; so[size()] = all slots)
+  std::vector<double> q, cx, cy, cz, wq;  ///< per slot: exponent, centre, wj / p (+ 8 finite padding slots)
+  std::vector<double> q0;                 ///< p[0] of every shell
+  std::size_t size() const noexcept { return cs.size(); }
+};
+JAuxSet make_jaux_set(std::span<const ShellPairData* const> cs, std::span<const std::size_t> col_off);
+/// coulomb_3c_jdens / coulomb_3c_jpot for the shells sel[0..n) of set (indices into it): the same results as the
+/// list overloads with the list set.cs[sel[i]] and offsets set.col[sel[i]] (bit-identical).
+void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh, std::size_t ldh, const double* Dp,
+                      const JAuxSet& set, std::span<const std::uint32_t> sel, std::size_t ldg, double omega,
+                      Workspace& ws, double* gamma);
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
+                     std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh, std::size_t ldh,
+                     double* Jrow);
 
 // ---- pair-reusing three-centre overlap (integrals/overlap_pair.hpp, overlap_3c.cpp) ----------
 // Same results (bit-identical: the ShellView kernel is implemented through it) and output layout as

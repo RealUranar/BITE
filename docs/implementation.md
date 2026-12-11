@@ -662,9 +662,9 @@ The scaled variant (`hermite_scaled_batch.cpp`) multiplies the per-lane scale in
 
 **Mathematics.** Same formula as section 7. Auxiliary shells are grouped by $l_c$ and processed in chunks of $n_I$ shells. Lanes are $(k, s)$, $k$ a bra primitive pair, $s$ an auxiliary primitive slot of the chunk. $R$ is evaluated for all lanes at once and scaled per lane by $(-1)^{l_c}2\pi^{5/2}w/(pq\sqrt{p+q})$. Lanes of a contracted shell are summed afterwards. The ket step writes $W[k][h][f\,n_I + i]$ and one product per chunk gives $C[\mathrm{row}][f\,n_I + i]$.
 
-The lane set-up (`lane_tables`, lines 286–299) is itself vectorised over the auxiliary slots: $\alpha = pq/(p+q)$, $\mathbf{PC} = \mathbf P_k - \mathbf C_s$ and the scale for $W$ slots per instruction. $R$ then comes from `hermite_r_batch_scaled` ($\omega = 0$) or `hermite_r_batch` plus scaling ($\omega \ne 0$).
+The lane set-up (`lane_tables`, lines 399–412) is itself vectorised over the auxiliary slots: $\alpha = pq/(p+q)$, $\mathbf{PC} = \mathbf P_k - \mathbf C_s$ and the scale for $W$ slots per instruction. $R$ then comes from `hermite_r_batch_scaled` ($\omega = 0$) or `hermite_r_batch` plus scaling ($\omega \ne 0$).
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 392–400
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 517–525
 ```cpp
       for (int h = 0; h < nhb; ++h) {
         const double* __restrict r = Rs + sz(idx[h]) * ldrs + roff;
@@ -679,7 +679,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 392–400
 
 The ket step's inner loop runs over the $n_I$ shells of the chunk (contiguous in the reduced $R$ rows).
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 709–719
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 945–955
 ```cpp
     while (i < e) {
       int nI = 0, S = 0;
@@ -1325,7 +1325,7 @@ The block is skipped if $B_{abP} < \tau$ or $B_{abP}\,w < \tau$, i.e. if $B_{abP
 
 **Code.**
 
-Source: `src/drivers/contracted_3c.cpp` lines 189–196
+Source: `src/drivers/contracted_3c.cpp` lines 227–234
 ```cpp
   /// Is block (pair r, auxiliary shell k) computed?
   bool compute_block(size_t r, size_t k, const drv::PairEnvelope& pe) const {
@@ -1565,7 +1565,7 @@ $V^h$ is accumulated over all surviving auxiliary shells of the pair and mapped 
 
 The driver side of $\gamma$ (one pair):
 
-Source: `src/drivers/contracted_3c.cpp` lines 324–338
+Source: `src/drivers/contracted_3c.cpp` lines 372–386
 ```cpp
         // pair density Dp[d][row]: D_ab + D_ba off the diagonal (both orders of the pair), D_ab on it
         double* Dp = st.ws.alloc(nd * drow);
@@ -1580,15 +1580,15 @@ Source: `src/drivers/contracted_3c.cpp` lines 324–338
         const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
         double* Dh = st.ws.alloc(nd * ldh);
         kernel::hermite_density(cpd, nd, Dp, ldh, Dh);
-        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, std::span<const kernel::ShellPairData* const>(clist, nl), coff,
-                                 naux, opt.omega, st.ws, buf);
+        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, jset, std::span<const std::uint32_t>(sel, nl), naux, opt.omega,
+                                 st.ws, buf);
 ```
 
-`clist` holds the surviving auxiliary shells of the pair (section 5.1), sorted by $l$ (`xorder`), because the kernel groups shells of equal $l$ into chunks that share one $R$ table set-up. `buf` is the chunk's $\gamma$ buffer of the ordered fold (`kFoldChunks` = 256 chunks; fewer than for $J$ because every chunk folds a whole $\gamma$-sized buffer). Because $D^p$ uses $D_{\mu\nu} + D_{\nu\mu}$, a non-symmetric $D$ gives exactly the result of $(D + D^T)/2$.
+`sel` holds the surviving auxiliary shells of the pair (section 5.1) as indices into `jset`, sorted by $l$, because the kernel groups shells of equal $l$ into chunks that share one $R$ table set-up. `jset` (`kernel::JAuxSet`, `build_jset`) is built once per call: $l$, kind (batched / AO block / empty) and slot offsets per shell, exponent, centre and $w/q$ per primitive slot, all contiguous, so the per-pair set-up reads these arrays instead of every shell's pair data (a run of consecutive shells is used in place, other selections are gathered). With screening, $\gamma$ orders each $l$ group by $Q_P$ descending: the shells a pair keeps are then a prefix of every group and `aux_sel` stops at the first one that fails (the same decisions as `compute_block`; every $\gamma$ element depends only on its own shell, so the order does not change any bit). $J$ keeps `xorder`, because $V^h$ accumulates in list order. `buf` is the chunk's $\gamma$ buffer of the ordered fold (`kFoldChunks` = 256 chunks; fewer than for $J$ because every chunk folds a whole $\gamma$-sized buffer). Because $D^p$ uses $D_{\mu\nu} + D_{\nu\mu}$, a non-symmetric $D$ gives exactly the result of $(D + D^T)/2$.
 
 The Hermite density itself:
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 729–748
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 965–984
 ```cpp
 void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh) {
   const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
@@ -1616,13 +1616,13 @@ $E$ is stored as `E[k*nherm + h][row]` with padded rows, so each $(k,h)$ is a do
 
 The potential side, coefficient folding into the ket (inside `jpot_chunk`):
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 571–581
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 716–727
 ```cpp
     for (int gi = 0; gi < ng; ++gi) {
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
       double* __restrict cl = Cl + sz(gi) * S8;
       for (int i = 0; i < nI; ++i) {
-        const double* ci = cv + cx.col_off[shells[i]];
+        const double* ci = cv + ch.col[i];
         double v = 0.0;
         for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
         if (j > 0) v *= lt.qp[j * nI + i];
@@ -1632,7 +1632,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 571–581
     }
 ```
 
-`kt` is the sparse ket table (entries $(f, \mathrm{Int}[f][g])$ of group $g$). The value is copied to every primitive slot of the shell and the slots are padded with zeros to a multiple of 8, so the following tile loop (`jp_tile`, 4-wide SIMD over 8 slots, horizontal sums in a fixed order) has no remainder. The driver (`run_j_jengine`, `contracted_3c.cpp` lines 347–376) zeroes $V^h$, calls `coulomb_3c_jpot` with all surviving auxiliary shells of the pair and then `hermite_apply` once. Its accumulator `acc` is the pair's $J$ block; `store_j_block` symmetrises a diagonal block (lower triangle master) and writes it and its mirror. Auxiliary shells that do not fit the batched scheme (general contractions, contracted cartesian shells with several degree groups) take the AO-block route inside the same kernel calls: the block is formed and contracted with $D^p$ or added to `acc` directly.
+`kt` is the sparse ket table (entries $(f, \mathrm{Int}[f][g])$ of group $g$). The value is copied to every primitive slot of the shell and the slots are padded with zeros to a multiple of 8, so the following tile loop (`jp_tile`, 4-wide SIMD over 8 slots, horizontal sums in a fixed order) has no remainder. The driver (`run_j_jengine`, `contracted_3c.cpp` lines 394–422) zeroes $V^h$, calls `coulomb_3c_jpot` with all surviving auxiliary shells of the pair and then `hermite_apply` once. Its accumulator `acc` is the pair's $J$ block; `store_j_block` symmetrises a diagonal block (lower triangle master) and writes it and its mirror. Auxiliary shells that do not fit the batched scheme (general contractions, contracted cartesian shells with several degree groups) take the AO-block route inside the same kernel calls: the block is formed and contracted with $D^p$ or added to `acc` directly.
 
 The overlap metric (`FitMetric::Overlap`) has no J-engine: each block ⟨abP⟩ is computed by the production kernel from pair data built once per pair, contracted immediately and dropped (`for_blocks`).
 
