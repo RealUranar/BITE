@@ -259,6 +259,12 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   invariance). Twice-differentiated shells must have `l <= 8` (`max_angular_momentum - 2`). Further second-derivative
   entry points (Coulomb classes, ECP, RI-J/K) may be added with the same layout and rules; every other class has
   first derivatives only.
+* Per-atom first-derivative matrices (`hessians.hpp`, for CPHF right-hand sides): `nuclear_deriv_atoms(b, q, qatom,
+  atoms)` = `dV_{mu nu}/dR_{atoms[k], x}` as `out[k][x][mu][nu]` (`[atoms.size()][3][nbf][nbf]`, overwritten, exactly
+  symmetric in `mu, nu`): the total derivative with respect to the atom, function centres (`Shell::atom`) and charge
+  positions (`qatom` as in `nuclear_gradient`, `-1` fixed) together. `sum D out[k][x]` = `nuclear_gradient`
+  component `3 atoms[k] + x`. Any non-negative atom indices in any order; each matrix depends only on its atom (not on
+  the rest of the list), so callers batch atoms to bound memory. Differentiated shells `l <= 9`.
 
 ## 7. Equality and symmetry guarantees
 

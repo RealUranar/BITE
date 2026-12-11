@@ -463,6 +463,17 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   rounding. Point charges only (no omega, no finite nucleus, as `nuclear_gradient`). The charge-charge block of a
   charge alone on its atom is `-q_k` times `contract_point_potential_hessian(b, C_k, D)`, contact term included.
   About 2.5 x `nuclear_gradient` (`docs/benchmarks.md`).
+* `nuclear_deriv_atoms(b, q, qatom, atoms)` returns the first-derivative MATRICES that CPHF right-hand sides need,
+  `out[k][x][mu][nu] = dV_{mu nu}/dR_{atoms[k], x}` (`[atoms.size()][3][nbf][nbf]`, `out` overwritten), with the
+  charge conventions of `nuclear_gradient`: the functions of the atom and the charges on it move, so the
+  operator-centre term is included (`nuclear_deriv` is the function part only). Each matrix is exactly symmetric;
+  `sum D_{mu nu} out[k][x]` is `nuclear_gradient(b, q, D, qatom)[3 atoms[k] + x]` to rounding (at most 1.7e-14 relative in the tests), and the sum
+  over every atom vanishes unless charges are fixed (then it is minus their charge derivative). `atoms` is any list
+  of atom indices (order and repeats kept; an atom without shells and charges gives zeros); results are
+  bit-identical for every thread count and do not depend on which other atoms are listed, so batches of atoms can
+  bound the memory: `3 natom nbf^2` doubles for all atoms (decane/def2-SVP: 32 atoms, 250 functions, 48 MB).
+  Point charges only, differentiated shells `l <= 9`. All atoms in one call cost about 2 x `nuclear_gradient`;
+  one atom per call about 0.4 x each (`docs/benchmarks.md`). The ECP counterpart (`ecp_deriv_atoms`) is planned.
 
 ```cpp
     std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]
@@ -470,6 +481,8 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
     for (std::size_t e = 0; e < H.size(); ++e) H[e] -= HS[e];         // d2/dR2 of Tr(D T) - Tr(W S)
     const std::vector<double> HV = bite::nuclear_hessian(basis, q, D); // nuclei q[k] on atom k
     for (std::size_t e = 0; e < H.size(); ++e) H[e] += HV[e];         // ... + Tr(D V)
+    const std::vector<int> batch = {0, 1, 2};                         // CPHF rhs: dV/dR of atoms 0-2
+    const std::vector<double> dV = bite::nuclear_deriv_atoms(basis, q, {}, batch);  // [3][3][nbf][nbf]
 ```
 
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite

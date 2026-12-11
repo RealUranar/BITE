@@ -1806,3 +1806,22 @@ Per (primitive pair, charge) the Hessian evaluates R to order L + 2 (the gradien
 numbers (d2/dA dC: 9, d2/dC2: 6) instead of 3, plus one d2/dA2 contraction per primitive pair over the summed R. The
 contracted second-derivative bra is built per primitive pair from the cartesian 1-D tables (no compile-time
 specialisation). At 2.5 x the gradient for 3N x 3N output this is inside the design estimate and has no backlog row.
+
+### Per-atom nuclear-attraction derivative matrices against the gradient (AKL007, 2026-12-11)
+
+`nuclear_deriv_atoms` (nuclei as charges, spherical) against `nuclear_gradient` (random non-symmetric density),
+decane/def2-SVP (32 atoms, 250 functions), minimum of 7 calls (3 for the per-atom loop), exclusive Slurm node AKL008
+(Xeon Platinum 8160, `OMP_PROC_BIND=close`), skipped test case `timing: nuclear_deriv_atoms` at 19c012e:
+
+| threads | gradient (ms) | all 32 atoms in one call (ms) | ratio | one atom per call, 32 calls (ms) |
+|---|---|---|---|---|
+| 1 | 51.6 | 102.7 | 1.99 | 642 |
+| 8 | 7.13 | 16.9 | 2.37 | 123 |
+
+The output is `3 natom nbf^2` doubles: 48 MB for all atoms of decane/def2-SVP, 1.5 MB per atom. Per (primitive pair,
+charge) the work is that of the gradient (R of order L + 1); instead of contracting with the density, the summed R
+of each listed atom goes through one product with the Hermite-to-AO table of the pair (`3 nherm(L) nrows` per atom
+and primitive pair). At 8 threads part of the time is writing the 48 MB (an earlier run at 03adf34, which also
+evaluated every charge for every pair, took 14.4 ms). A call for one atom visits every shell pair but evaluates only
+the charges on that atom for pairs without a shell there, about 0.4 gradients per atom; batches of several atoms
+amortise the pair setup. No backlog row.
