@@ -985,6 +985,59 @@ old path for l = 0..10, spherical and cartesian, deriv 0..2). New cases benzene 
 Intervals were at most ±0.016 (1 thread) and ±0.019 (8 threads). Raw rounds (AKL007 work area):
 `bench/20261210-215345-p5-ao-t1` and `bench/20261210-220923-p5-ao-t8`.
 
+### `ao_values`: one exponential per centre and exponent (AKL007, 2026-12-11)
+
+Profile of the P5 code (`prof.sh`, gperftools, 1 thread, benzene, all points, 70 passes under the profiler; the
+`eval<D>` samples without a source line are the inlined vector exp, by disassembly), share of the `ao_values` samples:
+
+| Part | def2-TZVP d2 | cc-pVQZ d2 |
+|---|---|---|
+| stores (`store_block`) | 39 % | 33 % |
+| exponentials | 19 % | 27 % |
+| `shell_out` (combination with R0, R1, R2) | 19 % | 16 % |
+| rest of the radial sums and the shell loop | 15 % | 14 % |
+| cart->sph | 4.5 % | 5.8 % |
+| cartesian polynomial and powers | 3.4 % | 4.1 % |
+
+At d0 / d1 (def2-TZVP) the exponentials and radial sums take 84 % / 54 % and the stores 8 % / 32 %. Both items left
+open by P5 are below 10 % of the d2 time: cart->sph is about 5 %, and l > 6 occurs in no case but water cc-pV6Z's
+single i shell. The Gaussian94 cc-pVQZ file repeats primitives across its segmented shells: 816 exponentials per
+point for 216 distinct (centre, exponent) pairs (water cc-pV6Z 127 for 91; def2-SVP / def2-TZVP none).
+
+Change: per call `plan_exp` maps every primitive of the shell list to the first one with the same centre and
+exponent (bit for bit); that one computes and keeps exp(-a r^2) of the batch, the later ones load it. Lists without
+a repeat run the plain loop (`batch_loop<D, false>`); the reuse loop is a separate function. Bit-identical to the old
+path: random bases l = 0..10 and benzene def2-TZVP / cc-pVQZ, water cc-pV6Z, spherical and cartesian, all points and
+shuffled shell lists with repeated shells, d0..d2, 7.2 million values, every one equal bit for bit.
+
+`ab.sh`, n = 10, old = integration-w4 6bb4603, shared node AKL008 (Xeon Platinum 8160), new / old:
+
+| Case (all points / shell list) | 1 thread | 8 threads |
+|---|---|---|
+| benzene cc-pVQZ d0 | 0.560 / 0.566 | 0.569 / 0.570 |
+| benzene cc-pVQZ d1 | 0.732 / 0.733 | 0.728 / 0.724 |
+| benzene cc-pVQZ d2 | 0.835 / 0.823 | 0.821 / 0.825 |
+| water cc-pV6Z d0 / d1 / d2 (all points) | 0.926, 0.973, 1.028 (n.d.) | 0.916, 0.945, 0.962 |
+| def2-SVP / def2-TZVP / decane cases (18) | 0.961 to 1.016; 2 slower: decane list d0 1.013 [1.007, 1.019], d2 1.016 [1.011, 1.022] | 0.959 to 1.019; 2 slower: decane list d0 1.011 [1.004, 1.017], d2 1.019 [1.001, 1.038] |
+| water18 threads cases (10) | 0.958 to 0.987 | 0.965 to 0.987 |
+
+After these runs `plan_exp` became a single pass over the shells (no counting pass; the hash table grows only when a
+list is longer than any before). Rerun of the decane def2-SVP cases (`--filter 'ao_values decane'`, n = 10, AKL008):
+1 thread 0.968 to 1.012, none slower; 8 threads 0.964 to 1.014, one slower: d2 shell list 1.014 [1.003, 1.024] (1.009
+[0.995, 1.023] at 1 thread). The def2 cases run the plain loop with unchanged arithmetic; their d1 ratios of 0.96 to
+0.99 show the size of code-placement effects on this node. Rerun rounds: `bench/20261211-045212-...` (1 thread) and
+`bench/20261211-045726-...` (8 threads).
+
+Tried and rejected: storing the batch buffer every 32 columns, so that it is read back from L1 (bit-identical):
+same-day `ab.sh` against the change above, benzene cases, 1 thread: d0 0.97 to 1.00, d1 1.05 to 1.10, d2 1.03 to
+1.81 (cc-pVQZ d2 all points 1.81); the many short bursts into 40 output rows cost more than the L2 reads saved.
+Also measured on the way: compiling both batch loops into `eval<D>` let clang keep `shell_ang<D, L>` out of line
+(two call sites each); def2 cases then ran 0.95 to 0.97 at d1 but 1.00 to 1.04 at d0, so `shell_ang` is now always
+inlined and the plain loop is compiled as before. Raw rounds:
+`bench/20261211-042041-integration-w4-vs-i36-aovalues-d2-scf` (1 thread),
+`bench/20261211-042048-integration-w4-vs-i36-aovalues-d2-scf` (8 threads),
+`bench/20261211-032052-i36-aovalues-d2-vs-i36-flush-scf` (flush).
+
 ## AKL007, 2026-12-10: `build_jk` thread scaling (issue #20)
 
 Shared nodes (Xeon Platinum 8160, 64 cpus = 32 cores with their hyperthreads), def2-SVP, one core density.

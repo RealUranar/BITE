@@ -26,9 +26,21 @@
 // (shell_ang_rt), so every value equals it up to the sign of zero (the runtime loop starts its sums at 0.0).
 // The runtime loop was the l >= 4 path until 2026-12-10 (hard-coded cart->sph existed for l <= 3 only); with
 // it, g functions cost about twice as much per function as f functions.
-// shortcut: l > 6 (k functions and up) keeps the runtime-l loop; exponentials are about 10 % at deriv 2.
+// EXPONENTIALS: one vector exp per (centre, exponent) and batch. Basis sets written as separate segmented
+// shells that repeat primitives (Dunning's cc-pVXZ in Gaussian94 files: cc-pVQZ benzene has 816 primitives per
+// point but 216 distinct (centre, exponent) pairs) evaluated the same exp several times. Per call, plan_exp
+// maps every primitive of the shell list to its first occurrence (same centre and exponent bit for bit, so the
+// same x, y, z, r^2 and a r^2): the first one computes and keeps it, the later ones load it. Bit-identical to
+// computing it again; a list without any repeat runs the plain loop. Profile before (2026-12-11, gperftools,
+// 1 thread, deriv 2): exp 19 % (benzene def2-TZVP, no repeats) and 27 % (benzene cc-pVQZ) of the ao_values
+// time; stores 39 / 33 %, shell_out 19 / 16 %, the other radial work about 15 %, cart->sph 4.5 / 5.8 %,
+// cartesian polynomial 3 / 4 %.
+// shortcut: l > 6 (k functions and up) keeps the runtime-l loop; cart->sph at deriv 2 (about 5 %) is not
+// specialised further (no skipping of the known-zero cartesian derivative components).
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -199,9 +211,11 @@ inline void shell_out(const vd (*S)[LD], int nf, vd x, vd y, vd z, const vd* R, 
   }
 }
 
-/// Angular part and output of one shell, l = L known at compile time.
+/// Angular part and output of one shell, l = L known at compile time. Always inlined: with two batch loops (with
+/// and without exponential reuse) every instance has two call sites, and clang then kept them out of line.
 template <int D, int L>
-inline void shell_ang(bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out, std::size_t col) {
+BITE_SIMD_INLINE void shell_ang(bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out,
+                                std::size_t col) {
   constexpr int nc = ao_ncomp(D), ncc = ncart(L), ns = nsph(L);
   vd px[L + 1], py[L + 1], pz[L + 1];
   px[0] = py[0] = pz[0] = simd::set1(1.0);
@@ -221,10 +235,11 @@ inline void shell_ang(bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* o
   }
 }
 
-/// Angular part and output of one shell, any l (runtime loops, generic sparse cart->sph); used for l > kLt.
+/// Angular part and output of one shell, any l (runtime loops, generic sparse cart->sph); used for l > kLt. Always
+/// inlined, as shell_ang.
 template <int D>
-void shell_ang_rt(int l, bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out,
-                  std::size_t col) {
+BITE_SIMD_INLINE void shell_ang_rt(int l, bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf,
+                                   std::size_t nbf_out, std::size_t col) {
   constexpr int nc = ao_ncomp(D);
   const int nf = sph ? nsph(l) : ncart(l);
   vd cart[nc][kMaxCart], sbuf[nc][kMaxSph];
@@ -271,28 +286,95 @@ void shell_ang_rt(int l, bool sph, vd x, vd y, vd z, const vd* R, int ncontr, vd
   }
 }
 
-// The two buffers of eval, kept in the calling thread's ThreadState so that release_memory() frees them.
+// The buffers of eval, kept in the calling thread's ThreadState so that release_memory() frees them.
 struct AoWork final : drv::Retained {
-  std::vector<vd> radial, obuf;
-  std::size_t doubles() const noexcept override { return (radial.capacity() + obuf.capacity()) * W; }
+  struct ExpKey {
+    std::uint64_t k[4];  // centre x, y, z and exponent, bit patterns
+    std::uint32_t pos, stamp;
+  };
+  std::vector<vd> radial, obuf, ecache;
+  std::vector<int> eplan;             // per primitive of the shell list, see plan_exp
+  std::vector<unsigned char> sreuse;  // per shell of the list: 1 if eplan has a non-zero entry for it
+  std::vector<ExpKey> etab;           // open-addressing hash table of plan_exp, entries valid when stamp matches
+  std::uint32_t stamp = 0;
+  std::size_t doubles() const noexcept override {
+    return (radial.capacity() + obuf.capacity() + ecache.capacity()) * W +
+           (eplan.capacity() * sizeof(int) + sreuse.capacity() + etab.capacity() * sizeof(ExpKey) + sizeof(double) -
+            1) / sizeof(double);
+  }
 };
 
+/// Reuse plan of the exponentials of one shell list: w.eplan[q] for primitive q (shells in list order, primitives
+/// in order) is 0 (compute), 2 * (slot + 1) (compute and keep in ecache[slot]) or 2 * (slot + 1) + 1 (load
+/// ecache[slot]: an earlier primitive of the list has the same centre and exponent, bit for bit). Returns the
+/// number of slots; if > 0, w.sreuse[s] tells whether shell s of the list has any non-zero entry. One pass over the
+/// shells, O(primitives) per call; the hash table only grows (and the pass restarts) when a list is longer than any
+/// before on this thread.
+std::size_t plan_exp(const Basis& basis, const std::size_t* shells, std::size_t nsh, AoWork& w) {
+  if (w.etab.empty()) w.etab.assign(256, AoWork::ExpKey{});
+  if (++w.stamp == 0) {  // wrapped: clear the stale stamps
+    for (AoWork::ExpKey& e : w.etab) e.stamp = 0;
+    w.stamp = 1;
+  }
+  const std::size_t mask = w.etab.size() - 1;
+  std::size_t nslot = 0, q = 0;
+  w.eplan.clear();
+  for (std::size_t s = 0; s < nsh; ++s) {
+    const ShellView sh = basis.shell(shells ? shells[s] : s);
+    if (2 * (q + static_cast<std::size_t>(sh.nprim)) > w.etab.size()) {  // load factor 1/2: grow, start again
+      w.etab.assign(2 * w.etab.size(), AoWork::ExpKey{});
+      w.stamp = 0;
+      return plan_exp(basis, shells, nsh, w);
+    }
+    w.eplan.resize(q + static_cast<std::size_t>(sh.nprim), 0);
+    const std::uint64_t c0 = std::bit_cast<std::uint64_t>(sh.center[0]);
+    const std::uint64_t c1 = std::bit_cast<std::uint64_t>(sh.center[1]);
+    const std::uint64_t c2 = std::bit_cast<std::uint64_t>(sh.center[2]);
+    const std::uint64_t hc = (c0 * 0x9E3779B97F4A7C15ull) ^ (c1 * 0xC2B2AE3D27D4EB4Full) ^ (c2 * 0x165667B19E3779F9ull);
+    for (int p = 0; p < sh.nprim; ++p, ++q) {
+      const std::uint64_t a = std::bit_cast<std::uint64_t>(sh.exps[p]);
+      std::uint64_t h = hc ^ (a * 0xFF51AFD7ED558CCDull);
+      h ^= h >> 29;
+      for (std::size_t i = static_cast<std::size_t>(h) & mask;; i = (i + 1) & mask) {
+        AoWork::ExpKey& e = w.etab[i];
+        if (e.stamp != w.stamp) {
+          e = AoWork::ExpKey{{c0, c1, c2, a}, static_cast<std::uint32_t>(q), w.stamp};
+          break;
+        }
+        if (e.k[0] == c0 && e.k[1] == c1 && e.k[2] == c2 && e.k[3] == a) {
+          int& first = w.eplan[e.pos];
+          if (first == 0) first = 2 * static_cast<int>(++nslot);
+          w.eplan[q] = first + 1;
+          break;
+        }
+      }
+    }
+  }
+  if (nslot > 0) {  // the plain loop does not read sreuse
+    w.sreuse.assign(nsh, 0);
+    q = 0;
+    for (std::size_t s = 0; s < nsh; ++s) {
+      const int np_s = basis.shell(shells ? shells[s] : s).nprim;
+      for (int p = 0; p < np_s; ++p, ++q) w.sreuse[s] |= w.eplan[q] != 0 ? 1 : 0;
+    }
+  }
+  return nslot;
+}
+
 // The values of one batch go to a [comp][column] buffer of vectors first and leave it row by row with
-// whole-vector stores (store_block).
-template <int D>
-void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
-          const double* pts, double* out) {
+// whole-vector stores (store_block). Reuse: the exponentials follow work.eplan / work.sreuse (plan_exp); without
+// it every primitive computes its own.
+template <int D, bool Reuse>
+BITE_SIMD_INLINE void batch_loop(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out,
+                                 std::size_t npts, const double* pts, double* out, AoWork& work) {
   constexpr int nc = ao_ncomp(D);
   const bool sph = basis.angular() == Angular::Spherical;
   const std::size_t plane = npts * nbf_out;
-  drv::detail::StateLease lease;  // the calling thread's kept state (a fresh one inside a driver task)
-  drv::ThreadState& st = lease.get();
-  if (!st.ao) st.ao = std::make_unique<AoWork>();
-  AoWork& work = static_cast<AoWork&>(*st.ao);
   std::vector<vd>& radial = work.radial;  // R0, R1, R2 per contraction
-  radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
-  std::vector<vd>& obuf = work.obuf;  // [comp][column] of one batch
-  obuf.resize(nc * nbf_out);
+  std::vector<vd>& obuf = work.obuf;      // [comp][column] of one batch
+  const int* const eplan = work.eplan.data();
+  const unsigned char* const sreuse = work.sreuse.data();
+  vd* const ecache = work.ecache.data();
   const vd zero = simd::set1(0.0);
 
   for (std::size_t g0 = 0; g0 < npts; g0 += W) {
@@ -312,28 +394,43 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
     }
     double* rows = out + g0 * nbf_out;
     std::size_t col = 0;
+    const int* ep = eplan;  // reuse plan of the primitives of shell s
     for (std::size_t s = 0; s < nsh; ++s) {
       const ShellView sh = basis.shell(shells ? shells[s] : s);
       const vd x = X - simd::set1(sh.center[0]), y = Y - simd::set1(sh.center[1]), z = Z - simd::set1(sh.center[2]);
       const vd r2 = x * x + y * y + z * z;
 
-      // radial sums
+      // radial sums; exp_of(p, a) gives exp(-a r^2) of primitive p, computed or taken from ecache
       vd* R = radial.data();
       std::fill(R, R + 3 * sh.ncontr, zero);
-      for (int p = 0; p < sh.nprim; ++p) {
-        const double a = sh.exps[p];
-        const vd e = kernel::exp_neg(simd::set1(a) * r2);
-        if constexpr (D == 0) {
-          for (int k = 0; k < sh.ncontr; ++k) R[3 * k] += simd::set1(sh.coefs[k * sh.nprim + p]) * e;
-        } else {
-          const vd e1 = simd::set1(-2.0 * a) * e, e2 = simd::set1(4.0 * a * a) * e;
-          for (int k = 0; k < sh.ncontr; ++k) {
-            const vd c = simd::set1(sh.coefs[k * sh.nprim + p]);
-            R[3 * k] += c * e;
-            R[3 * k + 1] += c * e1;
-            R[3 * k + 2] += c * e2;
+      const auto radial_sums = [&](auto exp_of) BITE_LAMBDA_INLINE {
+        for (int p = 0; p < sh.nprim; ++p) {
+          const double a = sh.exps[p];
+          const vd e = exp_of(p, a);
+          if constexpr (D == 0) {
+            for (int k = 0; k < sh.ncontr; ++k) R[3 * k] += simd::set1(sh.coefs[k * sh.nprim + p]) * e;
+          } else {
+            const vd e1 = simd::set1(-2.0 * a) * e, e2 = simd::set1(4.0 * a * a) * e;
+            for (int k = 0; k < sh.ncontr; ++k) {
+              const vd c = simd::set1(sh.coefs[k * sh.nprim + p]);
+              R[3 * k] += c * e;
+              R[3 * k + 1] += c * e1;
+              R[3 * k + 2] += c * e2;
+            }
           }
         }
+      };
+      // shells without repeated primitives keep the plain loop (no per-primitive branch)
+      if (Reuse && sreuse[s]) {
+        radial_sums([&](int p, double a) BITE_LAMBDA_INLINE {
+          const int code = ep[p];
+          if (code & 1) return ecache[(code >> 1) - 1];
+          const vd e = kernel::exp_neg(simd::set1(a) * r2);
+          if (code != 0) ecache[(code >> 1) - 1] = e;
+          return e;
+        });
+      } else {
+        radial_sums([&](int, double a) BITE_LAMBDA_INLINE { return kernel::exp_neg(simd::set1(a) * r2); });
       }
 
       // angular polynomial, its derivatives, cart->sph and the output of every contraction
@@ -350,8 +447,38 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
       }
       static_assert(kLt == 6, "the switch above covers l = 0..kLt");
       col += static_cast<std::size_t>(sh.nfunc);
+      if constexpr (Reuse) ep += sh.nprim;
     }
     for (int c = 0; c < nc; ++c) store_block(obuf.data() + c * nbf_out, nbf_out, nv, rows + c * plane, nbf_out);
+  }
+}
+
+/// The batch loop with exponential reuse, out of line: inlining it next to the plain loop changed what clang
+/// inlines into eval<D> (shell_ang<D, L> no longer inlined) and made basis sets without repeats up to 3 %
+/// slower at deriv 0.
+template <int D>
+[[gnu::noinline]] void batch_loop_reuse(const Basis& basis, const std::size_t* shells, std::size_t nsh,
+                                        std::size_t nbf_out, std::size_t npts, const double* pts, double* out,
+                                        AoWork& work) {
+  batch_loop<D, true>(basis, shells, nsh, nbf_out, npts, pts, out, work);
+}
+
+template <int D>
+void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::size_t nbf_out, std::size_t npts,
+          const double* pts, double* out) {
+  constexpr int nc = ao_ncomp(D);
+  drv::detail::StateLease lease;  // the calling thread's kept state (a fresh one inside a driver task)
+  drv::ThreadState& st = lease.get();
+  if (!st.ao) st.ao = std::make_unique<AoWork>();
+  AoWork& work = static_cast<AoWork&>(*st.ao);
+  work.radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
+  work.obuf.resize(nc * nbf_out);
+  const std::size_t nslot = plan_exp(basis, shells, nsh, work);
+  if (nslot > 0) {
+    work.ecache.resize(nslot);
+    batch_loop_reuse<D>(basis, shells, nsh, nbf_out, npts, pts, out, work);
+  } else {
+    batch_loop<D, false>(basis, shells, nsh, nbf_out, npts, pts, out, work);
   }
 }
 

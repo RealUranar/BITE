@@ -159,12 +159,13 @@ void suite_scf_ao(Ctx& c) {
     std::vector<Atom> atoms;
     const char* orb;
   };
-  const int reps = c.opt.quick ? 3 : 7;
   const auto env_set = [](const char* v) {
     const char* e = std::getenv(v);
     return e != nullptr && *e != '\0' && std::string(e) != "0";
   };
   const bool no_ref = env_set("BITE_BENCH_NO_REF") || env_set("CPUPROFILE");
+  // under the profiler (prof.sh) 10 times the passes, so that a case gives a few thousand samples
+  const int reps = c.opt.quick ? 3 : env_set("CPUPROFILE") ? 70 : 7;
   for (const Sys1& s : {Sys1{"benzene/def2-SVP", testing::benzene(), "def2-svp"},
                         Sys1{"benzene/def2-TZVP", testing::benzene(), "def2-tzvp"},
                         Sys1{"decane/def2-SVP", testing::decane(), "def2-svp"},
