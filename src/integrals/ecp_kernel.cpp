@@ -51,6 +51,18 @@ constexpr int kNw = 64;                  // most Gauss-Legendre points in w (x <
 // Rounding noise of the angular sums sits at a few 1e-15 of the relative scale.
 constexpr double kRadTol = 1e-13;
 constexpr double kAbsTol = 1e-15;
+// Rounding floor of a radial rule (used only at the last, 1024-point level of a single term, when kRadTol fails): a
+// node r carries the rounding error eps r, which the integrand amplifies by its logarithmic derivative: 2 p |r - r0|
+// for the envelope, about M sqrt(2 p) for the polynomial of degree M in (r - d) (|r - d| ~ 1/sqrt(2 p) where the
+// envelope lives). Hence the floor, relative to the largest absolute contribution,
+//     kRadRound * eps * (sum_i w_i |f_i| r_i (2 p |r_i - r0| + M sqrt(2 p))) / (sum_i w_i |f_i|).
+// It exceeds kRadTol for a tight function far from the ECP centre (p >~ 1e6 at a few bohr): e.g. p = 2e7 at 4 bohr
+// leaves changes of 1e-13 to 1.3e-12 between successive rules, however many points. Measured (AKL007, 2026-12-11;
+// 2460 changes 256 -> 512 and 512 -> 1024 points; s to f functions, exponents 1e4 to 1e9 at 1.5 to 20 bohr): every
+// change is <= 0.125 of eps times the weighted condition number, so kRadRound = 0.5 leaves a factor 4. Both of the
+// last two changes must lie below the floor: a rule that is still converging (truncation error) leaves a large first
+// change, and once that is below the floor the 1024-point value is far more accurate than the floor.
+constexpr double kRadRound = 0.5;
 
 void gauss_legendre(int n, std::vector<double>& x, std::vector<double>& w) {
   x.assign(static_cast<std::size_t>(n), 0.0);
@@ -678,13 +690,14 @@ struct RTerm {
 // values; eval(r, f, fa, acc, absacc) adds f v(r) to acc and fa times a bound of |v(r)| to absacc (fa >= |f|). M
 // bounds the polynomial degree of v. The interval is the union of the intervals where r^(M+npow) exp(-p (r-r0)^2)
 // exceeds exp(-60) of its maximum; Gauss-Legendre rules of 32, 64, ... (at most 32 << (levels-1)) points until two
-// agree to kRadTol of the largest absolute contribution plus atol. Negligible integrals are skipped (zeros) before
-// any evaluation: |v(r)| <= 4 pi (r + dext)^M (see the callers), so
+// agree to kRadTol of the largest absolute contribution plus atol (plateau: at the last level also if the last two
+// changes are within the rounding floor, see kRadRound). Negligible integrals are skipped (zeros)
+// before any evaluation: |v(r)| <= 4 pi (r + dext)^M (see the callers), so
 //     |res| <= B = sum_t |c_t| hi^npow_t exp(E0_t) sqrt(pi/p_t) 4 pi (hi + dext)^M,
 // and B <= atol / 100 gives zeros (atol: the smallest of the segments). The values are split into nseg segments
 // (values [end of the previous segment, end)), each tested with its own absolute tolerance; lower: v also has parts of
 // degree M - 2 (lowered shells). res (nval) is overwritten. Returns false if not converged (*last: the last relative
-// change).
+// change, *rfloor: the rounding floor of the last level if plateau).
 struct Seg {
   std::size_t end;
   double atol;
@@ -692,7 +705,7 @@ struct Seg {
 template <class Eval>
 bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, std::size_t nval, double* res,
             int levels, const Seg* seg, int nseg, std::vector<double>& prev, std::vector<double>& cur,
-            std::vector<double>& absv, double* last, Eval&& eval) {
+            std::vector<double>& absv, double* last, double* rfloor, bool plateau, Eval&& eval) {
   std::fill(res, res + nval, 0.0);
   const double Tcut = 60.0;
   double lo = 0.0, hi = 0.0;
@@ -738,7 +751,9 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
   const double mid = 0.5 * (hi + lo), half = 0.5 * (hi - lo);
   const Tables& T = tables();
   prev.assign(nval, 0.0);
+  double dprev[4] = {0.0, 0.0, 0.0, 0.0};  // change of the previous level per segment (nseg <= 4)
   for (int lev = 0; lev < levels; ++lev) {
+    const bool floor_level = plateau && lev == levels - 1;
     cur.assign(nval, 0.0);
     absv.assign(nval, 0.0);
     const std::vector<double>& X = T.rx[lev];
@@ -746,9 +761,10 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
     // radial weights of all nodes first, in SIMD lanes (exp by kernel::exp_neg, 2 ulp)
     const std::size_t nx = X.size();  // 32 << lev, a multiple of the SIMD width
     double rr[32 << (kRadLevels - 1)], ff[32 << (kRadLevels - 1)], fa[32 << (kRadLevels - 1)];
+    double fk[32 << (kRadLevels - 1)];  // floor_level: |f| times the condition number of the node (kRadRound)
     for (std::size_t i = 0; i < nx; i += static_cast<std::size_t>(simd::width)) {
       const simd::vd r = simd::set1(mid) + simd::set1(half) * simd::load(X.data() + i);
-      simd::vd f = simd::set1(0.0), af = simd::set1(0.0);
+      simd::vd f = simd::set1(0.0), af = simd::set1(0.0), ak = simd::set1(0.0);
       for (std::size_t k = 0; k < nt; ++k) {
         const RTerm& t = terms[k];
         if (t.E0 < -1000.0 || t.coef == 0.0) continue;
@@ -759,28 +775,44 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
         else if (t.npow == 2) e = e * (r * r);
         f = f + e;
         af = af + vabs(e);
+        if (floor_level)
+          ak = ak + vabs(e) * (simd::set1(2.0 * t.p) * vabs(d) + simd::set1(M * std::sqrt(2.0 * t.p)));
       }
       simd::store(rr + i, r);
       simd::store(ff + i, f);
       simd::store(fa + i, af);
+      if (floor_level) simd::store(fk + i, ak * r);
     }
     for (std::size_t i = 0; i < nx; ++i) {
       if (fa[i] == 0.0) continue;
       eval(rr[i], half * W[i] * ff[i], half * W[i] * fa[i], cur.data(), absv.data());
     }
+    double floor_rel = 0.0;  // rounding floor relative to the absolute contributions (floor_level only)
+    if (floor_level) {
+      double swa = 0.0, swk = 0.0;
+      for (std::size_t i = 0; i < nx; ++i) {
+        swa += W[i] * fa[i];
+        swk += W[i] * fk[i];
+      }
+      if (swa > 0.0) floor_rel = kRadRound * std::numeric_limits<double>::epsilon() * (swk / swa);
+      *rfloor = floor_rel;
+    }
     if (lev > 0) {
       *last = 0.0;
-      const auto converged = [&](std::size_t begin, std::size_t end, double atol) {
+      const auto converged = [&](int k, std::size_t begin, std::size_t end, double atol) {
         double dmax = 0.0, amax = 0.0;
         for (std::size_t e = begin; e < end; ++e) {
           dmax = std::max(dmax, std::abs(cur[e] - prev[e]));
           amax = std::max(amax, absv[e]);
         }
+        const double dlast = dprev[k];
+        dprev[k] = dmax;
         if (amax > 0.0) *last = std::max(*last, dmax / amax);
-        return dmax <= kRadTol * amax + atol;
+        if (dmax <= kRadTol * amax + atol) return true;
+        return floor_level && std::max(dmax, dlast) <= floor_rel * amax + atol;  // rounding plateau
       };
-      bool ok = true;
-      for (int k = 0; ok && k < nseg; ++k) ok = converged(k > 0 ? seg[k - 1].end : 0, seg[k].end, seg[k].atol);
+      bool ok = true;  // every segment is tested (each keeps its change for the plateau test)
+      for (int k = 0; k < nseg; ++k) ok = converged(k, k > 0 ? seg[k - 1].end : 0, seg[k].end, seg[k].atol) && ok;
       if (ok) {
         std::copy(cur.begin(), cur.end(), res);
         return true;
@@ -792,24 +824,27 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
 }
 
 // All terms of one radial function on one grid (up to 256 points); terms whose envelopes differ too much for that
-// fall back to one grid per term (up to 1024 points). res is overwritten; std::runtime_error if that fails too.
+// fall back to one grid per term (up to 1024 points, where a change at the rounding floor is accepted: radial(),
+// kRadRound). res is overwritten; std::runtime_error if that fails too.
 template <class Eval>
 void radial_sum(const std::vector<RTerm>& terms, int M, bool lower, double dext, std::size_t nval, const Seg* seg,
                 int nseg, double* res, std::vector<double>& tmp, std::vector<double>* buf, Eval&& eval) {
-  double last = 0.0;
-  if (radial(terms.data(), terms.size(), M, lower, dext, nval, res, 4, seg, nseg, buf[0], buf[1], buf[2], &last, eval))
+  double last = 0.0, rfloor = 0.0;
+  if (radial(terms.data(), terms.size(), M, lower, dext, nval, res, 4, seg, nseg, buf[0], buf[1], buf[2], &last,
+             &rfloor, false, eval))
     return;
   Seg at[4];  // the per-term errors add up
   for (int k = 0; k < nseg; ++k) at[k] = {seg[k].end, seg[k].atol / static_cast<double>(terms.size())};
   std::fill(res, res + nval, 0.0);
   tmp.resize(nval);
   for (const RTerm& t : terms) {
-    if (!radial(&t, 1, M, lower, dext, nval, tmp.data(), kRadLevels, at, nseg, buf[0], buf[1], buf[2], &last, eval)) {
-      char msg[200];
+    if (!radial(&t, 1, M, lower, dext, nval, tmp.data(), kRadLevels, at, nseg, buf[0], buf[1], buf[2], &last,
+                &rfloor, true, eval)) {
+      char msg[240];
       std::snprintf(msg, sizeof msg,
                     "bite::ecp: radial quadrature did not converge with 1024 points (p = %.6g, r0 = %.6g, M = %d, "
-                    "last relative change %.3g)",
-                    t.p, t.r0, M, last);
+                    "last relative change %.3g, tolerance %.3g, rounding floor %.3g)",
+                    t.p, t.r0, M, last, kRadTol, rfloor);
       throw std::runtime_error(msg);
     }
     for (std::size_t e = 0; e < nval; ++e) res[e] += tmp[e];
