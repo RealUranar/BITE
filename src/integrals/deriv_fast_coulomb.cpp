@@ -926,7 +926,7 @@ void nuclear_deriv_contracted(const ContractedBra& cb, std::span<const PointChar
 //   W[g][k][h] = sum_{c in g} (-q_c) (2 pi / p_k) R_h(p_k, P_k - C_c),  h in box(L+1);  W[ngroup]: every charge
 //   dA[x][r]   = sum_{k, h} W[ngroup][k][h] E^A[k][h][x nrows + r]          (derivative bra, one product)
 //   dC_g[x][r] = -sum_{k, h} W[g][k][h + e_x] E[k][h][r]                    (Hermite shift: d/dC_x R = -R_{+e_x})
-//   (g = ngroup with with_all: every charge). Every column of the products sums in the same order whatever the
+//   (g = ngroup with with_all: every charge; without it dA is skipped and so are the charges in no group). Every column of the products sums in the same order whatever the
 //   other columns are, so a block does not depend on the grouping of the other charges.
 void nuclear_deriv_groups(const DerivPair& ab, std::span<const PointCharge> q, const int* group, int ngroup,
                           bool with_all, Workspace& ws, double* dA, double* dC) {
@@ -956,15 +956,16 @@ void nuclear_deriv_groups(const DerivPair& ab, std::span<const PointCharge> q, c
     const double p = base.p[k], pref = 2.0 * md::pi / p;
     double* __restrict wa = Wall + sz(k) * sz(nh1);
     for (std::size_t c = 0; c < q.size(); ++c) {
-      if (q[c].charge == 0.0) continue;
+      const int g = group[c];
+      if (q[c].charge == 0.0 || (!with_all && g < 0)) continue;
       any = true;
       const double PC[3] = {base.Px[k] - q[c].position[0], base.Py[k] - q[c].position[1], base.Pz[k] - q[c].position[2]};
       const double R2 = PC[0] * PC[0] + PC[1] * PC[1] + PC[2] * PC[2];
       md::hermite_seeds_scaled(L1, p, R2, 0.0, pref, seeds);
       md::hermite_r_box(L1, seeds, PC, R, S);
       const double mq = -q[c].charge;
-      for (int h = 0; h < nh1; ++h) wa[h] += mq * R[h];
-      const int g = group[c];
+      if (with_all)
+        for (int h = 0; h < nh1; ++h) wa[h] += mq * R[h];
       if (g >= 0) {
         double* __restrict wg = W + sz(g) * wst + sz(k) * sz(nh1);
         for (int h = 0; h < nh1; ++h) wg[h] += mq * R[h];
@@ -972,8 +973,10 @@ void nuclear_deriv_groups(const DerivPair& ab, std::span<const PointCharge> q, c
     }
   }
   if (!any) return;
-  gemm_wt_e(1, npp * nh1, Wall, wst, d.E, nvp, XA);
-  for (int e = 0; e < 3 * nr; ++e) dA[e] = XA[e];
+  if (with_all) {
+    gemm_wt_e(1, npp * nh1, Wall, wst, d.E, nvp, XA);
+    for (int e = 0; e < 3 * nr; ++e) dA[e] = XA[e];
+  }
   if (ncol == 0) return;
   const int* sh = shift_plan(Lb).sh.data();
   for (int x = 0; x < 3; ++x)  // W rows 0..ngroup-1 are the groups, row ngroup every charge

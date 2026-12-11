@@ -2,7 +2,8 @@
 //     out[k][x][mu][nu] = d V_mn / dR_{atoms[k], x},   V = -sum_c q_c / |r - C_c|,
 // with every centre on the atom moving (function centres through Shell::atom, charge c through charge_atom[c]).
 // Per shell pair (i >= j) one kernel call (kernel::nuclear_deriv_groups) gives dV/dA (all charges) and, for every
-// listed atom with charges, the summed charge derivative dV/dC of the charges on that atom (one group each).
+// listed atom with charges, the summed charge derivative dV/dC of the charges on that atom (one group each). A pair
+// with no shell on a listed atom needs only the charges on listed atoms (no dA): calls with few atoms are cheap.
 // The B derivative follows from translational invariance, dB = -(dA + dC_all), with dC_all the charge derivative
 // summed over every charge (one more column, computed when a shell of the pair sits on a listed atom). Pairs on one
 // atom T (A and B move together): V^T = dC_T - dC_all; V^U = dC_U for every other listed atom U.
