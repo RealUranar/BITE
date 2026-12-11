@@ -292,7 +292,10 @@ bool close_rel(const std::vector<double>& a, const std::vector<double>& b, doubl
 // release, within a tolerance for the C library's per-thread caches. The heap count is the independent check: a
 // thread_local or static buffer that retained_bytes() does not know about would show up there. The plan and the
 // fitter are the caller's objects (built before the baseline); the immutable per-angular-momentum plan caches are
-// filled by the warm-up round before the baseline.
+// filled by the warm-up round before the baseline. MKL's idle per-thread work buffers (about 4 MiB for each pool
+// thread that ran a level-3 call of the density fitting) are freed by release_memory() too (mkl_free_buffers):
+// which threads hold one depends on the scheduling, so before i55 the heap after a release grew by 4 MiB steps
+// in later rounds under CPU load (ctest -j8); the check heap <= heap0 + tol below would show them again.
 TEST_CASE("release_memory: after ecp, ao_values, b_tensor, 4c and point potentials on several threads nothing is kept") {
   const auto at = testing::water();
   const Basis orb = testing::load_basis(at, "def2-svp"), aux = testing::load_basis(at, "def2-universal-jkfit");
@@ -372,7 +375,7 @@ TEST_CASE("release_memory: after ecp, ao_values, b_tensor, 4c and point potentia
     CHECK(kept > 0);
     CHECK(drv::retained_bytes() == 0);
     if (round == 0) {
-      heap0 = heap;  // baseline: every thread, the OpenMP team, the caches of the C library and BLAS are warm
+      heap0 = heap;  // baseline: every thread, the OpenMP team and the caches of the C library are warm
     } else if (heap0 > 0) {
       // the scratch freed in this round is far above the tolerance (checked), so a buffer that survived would show
       constexpr std::size_t tol = std::size_t{1} << 19;  // 512 KiB (observed growth between rounds: a few KiB)

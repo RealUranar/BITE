@@ -609,7 +609,7 @@ after a call returns:
 
 With 32 OpenMP threads this is at most about 2.8 GiB (in practice far less: the workspaces only grow to what
 the largest shell tuple needed). `bite::release_memory()` (`drivers.hpp`; C: `bite_release_memory()`)
-frees all of it, e.g. after the integral phase of a program; the next driver call allocates afresh. It is
+frees all of it (in MKL builds also MKL's idle per-thread work buffers, via `mkl_free_buffers()`), e.g. after the integral phase of a program; the next driver call allocates afresh. It is
 thread-safe, but call it while no driver is running (a buffer that a concurrent call is using is skipped and
 stays allocated). Per-call buffers (outputs, `build_jk` accumulators capped by `ExecOptions::buffer_bytes`,
 the contracted drivers' partial sums) are always freed before a driver returns.

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "core/result_buffer.hpp"
+#include "drivers/linalg.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
@@ -1076,6 +1077,7 @@ void release_memory() {
   drv::detail::release_thread_states();
   drv::detail::ArenaPool::get().clear();
   scratch4().clear();
+  la::release_buffers();  // MKL's idle per-thread buffers from the dense linear algebra (b_tensor, fits)
 }
 
 void drv::force_4c_fallback(bool on) { g_force_4c_fallback.store(on); }
