@@ -147,9 +147,9 @@ element unless said otherwise.
 | `multipole` order 3 and 4 (driver) | libcint `int1e_rrr`, `int1e_rrrr` | `ref.test_ref_point_potential` | 1.3e-13 |
 | derivative tensors (`*_deriv_orb`, `coulomb_3c_deriv_aux`, `nuclear_charge_deriv`, `multipole_deriv` 1-2), `DerivEngine` | libcint ip integrals | `ref.test_deriv_drivers`, `ref.test_deriv_blocks`, `ref.test_deriv_fast_*` | see those files |
 | `overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c_gradient`, `coulomb_3c_gradient`, `coulomb_4c_gradient` (J, K, omega 0 / erf / erfc) | libcint ip integrals, contracted in the test | `ref.test_ref_gradients` | 1e: 1.3e-12, 2c: 4.0e-12, 3c: 9.3e-13, 4c: 4.9e-13 |
+| `ri_jk_gradient` (RI-J/K gradient, omega 0 / erf / erfc, spherical and Cartesian, Cholesky and eigen path) | central finite differences (4 points, Richardson) of the RI energy from `DensityFitter::coulomb_matrix` and `b_tensor_packed` at displaced geometries; plain-loop contraction of the dense derivative tensors (`coulomb_3c_deriv_orb/aux`, `coulomb_2c_deriv`, themselves checked against libcint); J only at omega 0 against `coulomb_3c_gradient` / `coulomb_2c_gradient` | `properties.test_ri_jk_gradient` | FD: 7.4e-11 relative (Cholesky), 7.0e-9 (eigen path, omega 0.3); dense: 2.9e-12 / 2.0e-8; J only: 0 (bit-identical) |
 | `overlap_hessian`, `kinetic_hessian` | 5-point central differences (h = 1e-3 bohr) of `overlap_gradient` / `kinetic_gradient` and of gradients contracted from libcint `int1e_ipovlp` / `int1e_ipkin`; libcint `int1e_ipipovlp`, `ipovlpip`, `ipipkin`, `ipkinip`, every block directly; see the section below | `properties.test_hessian_1e`, `ref.test_ref_hessian_1e` | FD: 4.8e-11; libcint overlap 5.5e-14, kinetic and l <= 8: 4.0e-9 (libcint's digit loss, below) |
 | `nuclear_hessian` | 5-point central differences (h = 1e-3 bohr) of `nuclear_gradient`, shells and charges moved with their atom; libcint `int1e_ipipnuc`, `ipnucip` (function blocks) and `int1e_ipiprinv`, `iprinvip` per charge (charge blocks by invariance of each term); charge-charge blocks against `-q contract_point_potential_hessian`; see the section below | `properties.test_hessian_nuclear`, `ref.test_ref_hessian_nuclear` | FD: 3.2e-11; libcint molecules 1.4e-13, l <= 8: 1.8e-9; point potential 1.2e-15 |
-| `ri_jk_gradient` (RI-J/K gradient, omega 0 / erf / erfc, spherical and Cartesian, Cholesky and eigen path) | central finite differences (4 points, Richardson) of the RI energy from `DensityFitter::coulomb_matrix` and `b_tensor_packed` at displaced geometries; plain-loop contraction of the dense derivative tensors (`coulomb_3c_deriv_orb/aux`, `coulomb_2c_deriv`, themselves checked against libcint); J only at omega 0 against `coulomb_3c_gradient` / `coulomb_2c_gradient` | `properties.test_ri_jk_gradient` | FD: 7.4e-11 relative (Cholesky), 7.0e-9 (eigen path, omega 0.3); dense: 2.9e-12 / 2.0e-8; J only: 0 (bit-identical) |
 | `coulomb_2c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, l = 0..8) | libcint `int2c2e_ipip1` (both centres) and `int2c2e_ip1ip2`, every ordered shell pair, contracted in the test; 5-point central differences (h = 1e-3 bohr) of `coulomb_2c_gradient` | `ref.test_ref_hessian_2c`, `properties.test_hessian_coulomb_2c` | libcint 1.6e-12, FD 1.1e-11 (below) |
 | `coulomb_3c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, orbital s-g, aux to l = 8, coincident atoms) and its (ab\|c) second-derivative blocks (internal) | libcint `int3c2e_ipip1` / `ipvip1` / `ip1ip2` / `ipip2`, every ordered pair and aux shell, contracted in the test; 5-point central differences of `coulomb_3c_gradient`; blocks: libcint per block (l <= 4/4/5) and 5-point FD of `DerivEngine::coulomb` (l = 5..8) | `ref.test_ref_hessian_3c`, `ref.test_ref_hess_3c_blocks`, `properties.test_hessian_coulomb_3c`, `properties.test_hess_3c_blocks_fd` | libcint 1.7e-13, FD 1.4e-11; blocks 1.1e-12 / 2.2e-10 (below) |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
@@ -202,6 +202,19 @@ absolute error. Removing it would need the small parts computed separately (the 
 rest with expm1 and a binomial expansion of the polynomial), a second projection path for no change at the 1e-15 level
 of the matrix or gradient; it was not done (`bite/ecp.hpp`, ACCURACY).
 
+### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
+
+def2-SVP / def2-universal-jkfit, spherical, two terms (rank-4 PSD density with cj 0.5, ck -0.25; random non-symmetric
+density with cj 0.3, ck -0.5), step 2e-3 bohr, Richardson; max |analytic - FD| over all coordinates (a.u.), in
+brackets max |g|; every |sum over atoms| <= 7.5e-15. omega 0.3 takes the eigen path of the fitter (dropped
+eigenvectors in brackets) for water and ammonia, where the analytic result holds the kept space fixed.
+
+| Molecule | omega 0 | omega 0.3 (erf) | omega -0.3 (erfc) |
+|---|---|---|---|
+| H2 | 2.9e-12 (0.52) | 1.1e-11 (0.15, Cholesky) | 1.8e-12 (0.37) |
+| water | 8.6e-11 (3.25) | 6.7e-9 (1.25, 19 dropped) | 4.7e-11 (2.21) |
+| ammonia | 6.2e-11 (3.19) | 1.1e-8 (1.53, 18 dropped) | 2.9e-11 (1.66) |
+
 ### `overlap_hessian` and `kinetic_hessian` (AKL007, 2026-12-11)
 
 Random non-symmetric weight matrices; max |H - reference| relative to max |H|. FD: 5-point central difference of the
@@ -227,7 +240,8 @@ difference quotient amplifies the digit loss of its l = 8, 9 gradient integrals 
 gradient only. The test therefore holds libcint's second-derivative integrals to 1e-10 for the overlap of the
 molecules and to 1e-8 otherwise. In libcint's sum, the pairs on one atom (which BITE skips) cancel to 1.2e-15 of the
 magnitude of their terms. Row sums sum_B H[A x][B y] are at most 1.0e-16 max |H|, the matrix is exactly symmetric,
-and 1, 3 and 8 threads give bit-identical results (benzene/def2-TZVP).
+and 1, 3 and 8 threads give bit-identical results (benzene/def2-TZVP). The C entry points `bite_overlap_hessian` /
+`bite_kinetic_hessian` return the C++ result bit for bit (water/def2-SVP, 3 threads against 1).
 
 ### `nuclear_hessian` (AKL007, 2026-12-11)
 
@@ -254,19 +268,7 @@ diagonal d2/dC2 elements; the analytic block agrees there with `-q contract_poin
 shell-less atoms at an O and an H centre and off-centre, water/def2-TZVP: 8.7e-16 / 1.2e-15 of the block, sph / cart),
 so the FD case puts that charge 0.9 bohr away. Row sums are at most 9.5e-16 max |H| when every charge is on an atom,
 the matrix is exactly symmetric, and 1, 3 and 8 threads give bit-identical results (benzene/def2-TZVP).
-
-### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
-
-def2-SVP / def2-universal-jkfit, spherical, two terms (rank-4 PSD density with cj 0.5, ck -0.25; random non-symmetric
-density with cj 0.3, ck -0.5), step 2e-3 bohr, Richardson; max |analytic - FD| over all coordinates (a.u.), in
-brackets max |g|; every |sum over atoms| <= 7.5e-15. omega 0.3 takes the eigen path of the fitter (dropped
-eigenvectors in brackets) for water and ammonia, where the analytic result holds the kept space fixed.
-
-| Molecule | omega 0 | omega 0.3 (erf) | omega -0.3 (erfc) |
-|---|---|---|---|
-| H2 | 2.9e-12 (0.52) | 1.1e-11 (0.15, Cholesky) | 1.8e-12 (0.37) |
-| water | 8.6e-11 (3.25) | 6.7e-9 (1.25, 19 dropped) | 4.7e-11 (2.21) |
-| ammonia | 6.2e-11 (3.19) | 1.1e-8 (1.53, 18 dropped) | 2.9e-11 (1.66) |
+`bite_nuclear_hessian` returns the C++ result bit for bit, with and without `charge_atom` (water/def2-SVP).
 
 ### `coulomb_2c_hessian` against finite differences and libcint (AKL007, 2026-12-11)
 

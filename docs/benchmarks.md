@@ -214,14 +214,61 @@ data per call), and drivers at 8 threads (ms).
 | benzene/def2-SVP coulomb_4c_gradient J+K @1t | 18 | 3239 | 14649 | 0.221 | 0.219 – 0.223 | faster |
 | benzene/def2-SVP coulomb_4c_gradient J+K @8t | 18 | 482 | 2080 | 0.23 | 0.226 – 0.235 | faster |
 
-### Second derivatives: `coulomb_2c_hessian` (AKL007, 2026-12-11, indicative)
+## Second derivatives (`hessians.hpp`, indicative)
+
+Each Hessian helper against the gradient helper of the same class on the same weights (full 3N x 3N output). None of
+these is an `ab.sh` run (there is no old side); they place the cost of a Hessian in units of the gradient. A 5-point
+finite difference of a gradient needs 12 N gradients.
+
+### One-electron Hessians against the gradients (AKL007, 2026-12-11)
+
+`overlap_hessian` / `kinetic_hessian` (full 3N x 3N, random non-symmetric weights, spherical) against
+`overlap_gradient` / `kinetic_gradient` on the same weights, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160,
+16 cpus reserved, `OMP_PROC_BIND=close`), commit c55b3f1:
+
+| Molecule | threads | overlap gradient / Hessian (ms) | ratio | kinetic gradient / Hessian (ms) | ratio |
+|---|---|---|---|---|---|
+| benzene/def2-TZVP (222) | 1 | 2.55 / 3.61 | 1.41 | 4.79 / 4.55 | 0.95 |
+| benzene/def2-TZVP (222) | 8 | 0.35 / 0.55 | 1.56 | 0.75 / 0.69 | 0.93 |
+| decane/def2-SVP (250) | 1 | 3.55 / 5.82 | 1.64 | 7.54 / 7.47 | 0.99 |
+| decane/def2-SVP (250) | 8 | 0.47 / 0.85 | 1.82 | 0.98 / 1.04 | 1.06 |
+| decane/def2-TZVP (442) | 1 | 10.6 / 17.3 | 1.63 | 19.6 / 19.9 | 1.01 |
+| decane/def2-TZVP (442) | 8 | 1.32 / 2.34 | 1.76 | 2.72 / 2.90 | 1.07 |
+
+One Gauss-Hermite pass per shell pair gives all six second-derivative components (pairs on one atom skipped); the
+kinetic gradient builds its derivative from the l+-1 auxiliary shells and is not cheaper. The Hessian pass has no
+compile-time specialisation for l <= 3 (the gradient's overlap pass has); at these ratios that is not worth a backlog row.
+
+### Nuclear-attraction Hessian against the gradient (AKL007, 2026-12-11)
+
+`nuclear_hessian` (full 3N x 3N, nuclei as charges, random non-symmetric density, spherical) against `nuclear_gradient`
+on the same density, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160, 16 cpus reserved,
+`OMP_PROC_BIND=close`), commit 6943b21:
+
+| Molecule | threads | gradient (ms) | Hessian (ms) | ratio |
+|---|---|---|---|---|
+| benzene/def2-TZVP (222) | 1 | 31.9 | 58.7 | 1.84 |
+| benzene/def2-TZVP (222) | 8 | 4.50 | 8.64 | 1.92 |
+| decane/def2-SVP (250) | 1 | 65.1 | 155.4 | 2.39 |
+| decane/def2-SVP (250) | 8 | 9.05 | 22.4 | 2.48 |
+| decane/def2-TZVP (442) | 1 | 176.4 | 428.1 | 2.43 |
+| decane/def2-TZVP (442) | 8 | 24.4 | 61.7 | 2.53 |
+
+Per (primitive pair, charge) the Hessian evaluates R to order L + 2 (the gradient: L + 1) and contracts it into 15
+numbers (d2/dA dC: 9, d2/dC2: 6) instead of 3, plus one d2/dA2 contraction per primitive pair over the summed R. The
+contracted second-derivative bra is built per primitive pair from the cartesian 1-D tables (no compile-time
+specialisation). At 2.5 x the gradient for 3N x 3N output this is inside the design estimate and has no backlog row.
+
+### `coulomb_2c_hessian` against the gradient (AKL007, 2026-12-11)
+
 decane (32 atoms) / def2-universal-jkfit (382 shells, 1146 functions), random c, c2, best of 5, one Slurm job on a
 shared Xeon Platinum 8160 node (16 cpus = 8 cores with their hyperthreads), commit of S6-1: `coulomb_2c_hessian`
 58.5 ms at 1 thread and 8.4 ms at 8 threads, against `coulomb_2c_gradient` 42.9 ms and 6.1 ms: the Hessian costs
 1.36 and 1.39 gradients. A 5-point finite difference of the gradient needs 12 x 32 = 384 gradients (16 s at 1 thread).
 Not an `ab.sh` run (no old side); `properties.test_hessian_coulomb_2c` "timing" case (`--no-skip`).
 
-### Second derivatives: `coulomb_3c_hessian` (AKL007, 2026-12-11, indicative)
+### `coulomb_3c_hessian` against the gradient (AKL007, 2026-12-11)
+
 decane (32 atoms) def2-SVP (250 functions) / def2-universal-jkfit (1146 functions), random D and c, best of 2 (1
 thread) / 3 (8 threads), one Slurm job on an exclusive Xeon Platinum 8160 node (AKL008, OMP_PROC_BIND=close), S6-4:
 `coulomb_3c_hessian` 2132 ms at 1 thread and 304 ms at 8 threads, against `coulomb_3c_gradient` 1114 ms and 154 ms
@@ -1783,42 +1830,3 @@ A/B in that DUSK copy, same binary, test off / on (`I50_SKIP`), n = 10 paired ru
 Max gradient difference test on / off 9.7e-12 (max |g| 1.8e-2), between two unscreened runs 2.3e-15. The
 bounds cost 0.21 s at 1 thread, 0.03 s at 8 threads. Library code paths are unchanged: `ab.sh` (old = integration-w9 7e810cf), rigrad cases:
 n-octane engine loop 0.995 [0.992, 0.998] / 0.993 [0.982, 1.005], `ri_jk_gradient` J+K 0.998 [0.994, 1.003] / 0.993 [0.984, 1.001] at 1 / 8 threads; all 12 cases (water, benzene, n-octane): 3 faster (0.985 to 0.995, code layout), 9 no difference, none slower (n = 10, exclusive AKL018, `bench/20261211-170007-i50-rigrad`).
-
-### One-electron Hessians against the gradients (AKL007, 2026-12-11)
-
-`overlap_hessian` / `kinetic_hessian` (full 3N x 3N, random non-symmetric weights, spherical) against
-`overlap_gradient` / `kinetic_gradient` on the same weights, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160,
-16 cpus reserved, `OMP_PROC_BIND=close`), commit c55b3f1:
-
-| Molecule | threads | overlap gradient / Hessian (ms) | ratio | kinetic gradient / Hessian (ms) | ratio |
-|---|---|---|---|---|---|
-| benzene/def2-TZVP (222) | 1 | 2.55 / 3.61 | 1.41 | 4.79 / 4.55 | 0.95 |
-| benzene/def2-TZVP (222) | 8 | 0.35 / 0.55 | 1.56 | 0.75 / 0.69 | 0.93 |
-| decane/def2-SVP (250) | 1 | 3.55 / 5.82 | 1.64 | 7.54 / 7.47 | 0.99 |
-| decane/def2-SVP (250) | 8 | 0.47 / 0.85 | 1.82 | 0.98 / 1.04 | 1.06 |
-| decane/def2-TZVP (442) | 1 | 10.6 / 17.3 | 1.63 | 19.6 / 19.9 | 1.01 |
-| decane/def2-TZVP (442) | 8 | 1.32 / 2.34 | 1.76 | 2.72 / 2.90 | 1.07 |
-
-One Gauss-Hermite pass per shell pair gives all six second-derivative components (pairs on one atom skipped); the
-kinetic gradient builds its derivative from the l+-1 auxiliary shells and is not cheaper. The Hessian pass has no
-compile-time specialisation for l <= 3 (the gradient's overlap pass has); at these ratios that is not worth a backlog row.
-
-### Nuclear-attraction Hessian against the gradient (AKL007, 2026-12-11)
-
-`nuclear_hessian` (full 3N x 3N, nuclei as charges, random non-symmetric density, spherical) against `nuclear_gradient`
-on the same density, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160, 16 cpus reserved,
-`OMP_PROC_BIND=close`), commit 6943b21:
-
-| Molecule | threads | gradient (ms) | Hessian (ms) | ratio |
-|---|---|---|---|---|
-| benzene/def2-TZVP (222) | 1 | 31.9 | 58.7 | 1.84 |
-| benzene/def2-TZVP (222) | 8 | 4.50 | 8.64 | 1.92 |
-| decane/def2-SVP (250) | 1 | 65.1 | 155.4 | 2.39 |
-| decane/def2-SVP (250) | 8 | 9.05 | 22.4 | 2.48 |
-| decane/def2-TZVP (442) | 1 | 176.4 | 428.1 | 2.43 |
-| decane/def2-TZVP (442) | 8 | 24.4 | 61.7 | 2.53 |
-
-Per (primitive pair, charge) the Hessian evaluates R to order L + 2 (the gradient: L + 1) and contracts it into 15
-numbers (d2/dA dC: 9, d2/dC2: 6) instead of 3, plus one d2/dA2 contraction per primitive pair over the summed R. The
-contracted second-derivative bra is built per primitive pair from the cartesian 1-D tables (no compile-time
-specialisation). At 2.5 x the gradient for 3N x 3N output this is inside the design estimate and has no backlog row.

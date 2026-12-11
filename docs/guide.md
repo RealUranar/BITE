@@ -447,41 +447,35 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   drivers `coulomb_3c_deriv_*`, `overlap_3c_deriv_*` and `coulomb_4c_deriv` write a block as zeros if a rigorous bound of
   every derivative element is below the threshold. The one-electron and `coulomb_2c` derivative drivers, the engine and
   the other gradient helpers compute every block. Results are bit-identical for every thread count.
-* Second derivatives (`hessians.hpp`), result `[3 natom][3 natom]` row-major, `out[(3A+x)*3natom + 3B+y]` =
-  `d^2 E / dR_{A,x} dR_{B,y}` at fixed weights, exactly symmetric, total derivatives with respect to atom positions
-  (same `Shell::atom` rules as the gradient helpers), shells `l <= 8`. `coulomb_2c_hessian(aux, c, c2)` =
-  `sum_PQ c_P c2_Q d^2(P|Q)` (any `opt.omega`; with `c2 = c` it is `c^T M^xy c`, which enters the RI-J Hessian as
-  `-1/2 c^T M^xy c`); C: `bite_coulomb_2c_hessian` (same arguments as `bite_coulomb_2c_gradient`,
-  `nout >= 9 natom^2`). It costs about 1.4 `coulomb_2c_gradient` calls (decane / def2-universal-jkfit, 1 and 8
-  threads; `docs/benchmarks.md`), against 12 natom gradients for a 5-point finite difference. Checked against such
-  a finite difference and against libcint `int2c2e_ipip1` / `int2c2e_ip1ip2` (`docs/verification.md`).
-  `coulomb_3c_hessian(orb, aux, D, c)` = `sum_mnP D_mn c_P d^2(mn|P)` (the RI-J three-index term at fixed D and
-  c; D as in `coulomb_3c_gradient`: not required symmetric, every ordered pair counts; orb and aux of one Angular
-  type, both `l <= 8`; any `opt.omega`); C: `bite_coulomb_3c_hessian` (same arguments as
-  `bite_coulomb_3c_gradient`, `nout >= 9 natom^2`). The density is contracted into the second-derivative bra once
-  per orbital shell pair and the coefficients into the ket per auxiliary shell; only the AA, AC and CC centre
-  pairs are computed, the rest by translational invariance. No screening (`opt.screening` is ignored), no
-  memory beyond the per-thread workspaces and the accumulator's chunk buffers. It costs about 2 screened
-  `coulomb_3c_gradient` calls (1.9 / 2.0 at 1 / 8 threads, decane def2-SVP / def2-universal-jkfit;
-  `docs/benchmarks.md`). Checked against 5-point finite differences of `coulomb_3c_gradient` (s-g orbital, aux to
-  l = 8) and against libcint `int3c2e_ipip1` / `ipvip1` / `ip1ip2` / `ipip2` (`docs/verification.md`).
-  The other Hessian classes are planned (conventions.md section 6).
+* Second derivatives (`hessians.hpp`): contracted nuclear Hessians, result `[3 natom][3 natom]` row-major,
+  `out[(3A+x)*3natom + 3B+y]` = `d^2 E / dR_{A,x} dR_{B,y}` at fixed weights, with the conventions of the gradient
+  helpers (total derivatives with respect to atom positions through `Shell::atom`, both triangles of a weight matrix
+  used as given), shells `l <= 8`. Every result is exactly symmetric, its row sums over the atoms vanish to rounding
+  when every centre is on an atom, and it is bit-identical for every thread count. No screening (`opt.screening` is
+  ignored). Each has a C entry point `bite_<name>_hessian` with the arguments of the matching `bite_<name>_gradient`
+  and `nout >= 9 natom^2`. Costs are in units of the matching gradient (`docs/benchmarks.md`, a 5-point finite
+  difference needs 12 natom gradients); each is checked against 5-point finite differences of the gradient and
+  against libcint's second-derivative integrals (`docs/verification.md`).
+  * `overlap_hessian(b, W)` = `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}`, `kinetic_hessian(b, D)` the same with
+    `T`. One Gauss-Hermite pass per shell pair on two atoms gives all six components; about 1.4 to 1.8 (overlap) and
+    1.0 (kinetic) gradients.
+  * `nuclear_hessian(b, q, D, qatom)` = `sum D_{mu nu} d2V_{mu nu}/dR_{A x} dR_{B y}` for
+    `V = -sum_k q_k/|r - C_k|`, with the charge conventions of `nuclear_gradient`: charge `k` moves with atom
+    `qatom[k]` (empty `qatom`: atom `k`; `-1`: fixed, its rows and columns dropped). It contains the
+    function-function, function-charge and charge-charge blocks. Point charges only (no omega, no finite nucleus,
+    as `nuclear_gradient`). The charge-charge block of a charge alone on its atom is `-q_k` times
+    `contract_point_potential_hessian(b, C_k, D)`, contact term included. About 1.8 to 2.5 gradients.
+  * `coulomb_2c_hessian(aux, c, c2)` = `sum_PQ c_P c2_Q d^2(P|Q)` (any `opt.omega`; with `c2 = c` it is
+    `c^T M^xy c`, which enters the RI-J Hessian as `-1/2 c^T M^xy c`). About 1.4 gradients.
+  * `coulomb_3c_hessian(orb, aux, D, c)` = `sum_mnP D_mn c_P d^2(mn|P)` (the RI-J three-index term at fixed D and
+    c; D as in `coulomb_3c_gradient`: not required symmetric, every ordered pair counts; orb and aux of one Angular
+    type; any `opt.omega`). The density is contracted into the second-derivative bra once per orbital shell pair and
+    the coefficients into the ket per auxiliary shell; only the AA, AC and CC centre pairs are computed, the rest by
+    translational invariance. No memory beyond the per-thread workspaces and the accumulator's chunk buffers. About
+    2 screened `coulomb_3c_gradient` calls (it screens nothing).
 
-* Second derivatives (`hessians.hpp`): `overlap_hessian(b, W)` and `kinetic_hessian(b, D)` return
-  `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}` (and the same with `T`) as a `[3 natom][3 natom]` row-major matrix,
-  `out[(3A + x)*3*natom + 3B + y]`, at fixed weights, with the conventions of the gradient helpers (`Shell::atom`,
-  both triangles of the matrix used as given, `l <= 8`). The result is exactly symmetric, its row sums over the atoms
-  vanish to rounding, and it is bit-identical for every thread count. Every shell pair on two different atoms is
-  computed (no screening). Checked against finite differences of `overlap_gradient` / `kinetic_gradient` and
-  libcint's `int1e_ipipovlp`, `ipovlpip`, `ipipkin`, `ipkinip` (`docs/verification.md`). Other second-derivative
-  entry points (Coulomb classes, ECP, RI-J/K) are planned with the same layout.
-* `nuclear_hessian(b, q, D, qatom)` returns `sum D_{mu nu} d2V_{mu nu}/dR_{A x} dR_{B y}` for
-  `V = -sum_k q_k/|r - C_k|`, same layout and rules, with the charge conventions of `nuclear_gradient`: charge `k`
-  moves with atom `qatom[k]` (empty `qatom`: atom `k`; `-1`: fixed, its rows and columns dropped). It contains the
-  function-function, function-charge and charge-charge blocks; with every charge on an atom the row sums vanish to
-  rounding. Point charges only (no omega, no finite nucleus, as `nuclear_gradient`). The charge-charge block of a
-  charge alone on its atom is `-q_k` times `contract_point_potential_hessian(b, C_k, D)`, contact term included.
-  About 2.5 x `nuclear_gradient` (`docs/benchmarks.md`).
+  The ECP and RI-J/K Hessians and the per-atom derivative matrices for the CPHF right-hand sides are planned
+  (conventions.md section 6). A one-electron energy Hessian at frozen `D` and `W`:
 
 ```cpp
     std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]

@@ -250,28 +250,30 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   expression has: the library returns `sum W dS` and nothing else.
 * Differentiated shells must have `l <= 9` (`max_angular_momentum - 1`).
 * Second derivatives (`hessians.hpp`, BITE #17): contracted nuclear Hessians
-  `out[(3A+x)*3natom + 3B+y] = sum weights d^2 X / dR_{A,x} dR_{B,y}`, `3 natom x 3 natom` row-major. Total
-  derivatives with respect to atom positions (every centre on atom `A` moves with it; the `Shell::atom` rules of
-  the gradient helpers), weights held fixed and not required symmetric, output overwritten, exactly symmetric
-  (upper triangle computed and mirrored), bit-identical for every thread count, rows summing to zero over `B`
-  (translational invariance, to rounding). Differentiated shells must have `l <= 8` (`max_angular_momentum - 2`).
+  `out[(3A+x)*3natom + 3B+y] = sum weights d^2 X / dR_{A,x} dR_{B,y}`, `3 natom x 3 natom` row-major. The rules
+  of the gradient helpers above carry over: total derivatives with respect to atom positions (every centre on
+  atom `A` moves with it, through `Shell::atom` and, for point charges, `qatom` as in `nuclear_gradient`), weights
+  held fixed and not required symmetric, `out` overwritten. The result is exactly symmetric (upper triangle
+  computed and mirrored), bit-identical for every thread count, and its rows sum to zero over `B` (translational
+  invariance, to rounding) whenever every centre belongs to an atom. Twice-differentiated shells must have
+  `l <= 8` (`max_angular_momentum - 2`). Available:
+
+  | function | contracted quantity | C ABI |
+  |---|---|---|
+  | `overlap_hessian(b, W)` | `sum W_mn d^2 S_mn` | `bite_overlap_hessian` |
+  | `kinetic_hessian(b, D)` | `sum D_mn d^2 T_mn` | `bite_kinetic_hessian` |
+  | `nuclear_hessian(b, q, D, qatom)` | `sum D_mn d^2 V_mn`, `V = -sum_k q_k/\|r - C_k\|` (all blocks, charges included) | `bite_nuclear_hessian` |
+  | `coulomb_2c_hessian(aux, c, c2)` | `sum c_P c2_Q d^2(P\|Q)` | `bite_coulomb_2c_hessian` |
+  | `coulomb_3c_hessian(orb, aux, D, c)` | `sum D_mn c_P d^2(mn\|P)` (density convention of `coulomb_3c_gradient`) | `bite_coulomb_3c_hessian` |
+
+  `opt.omega` selects the operator of the Coulomb classes as everywhere; the one-electron classes ignore it.
   libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
-  libcint `int2c2e_ipip1`, `d^2/dA dB` = libcint `int2c2e_ip1ip2`; for `(ab|c)`: `int3c2e_ipip1` (AA),
-  `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). Available: `coulomb_2c_hessian(aux, c, c2)` =
-  `sum c_P c2_Q d^2(P|Q)` and `coulomb_3c_hessian(orb, aux, D, c)` = `sum D_mn c_P d^2(mn|P)` (the density
-  convention of `coulomb_3c_gradient`); the one-electron, ECP and RI-J/K Hessians follow (design:
-  `S6_HESSIAN_DESIGN.md`). Second derivatives with respect to point positions (not atoms) are
+  libcint `int1e_ipipovlp` / `ipipkin` / `ipipnuc` / `int2c2e_ipip1`, `d^2/dA dB` = `int1e_ipovlpip` / `ipkinip` /
+  `ipnucip` / `int2c2e_ip1ip2`, the charge blocks of `V` = `int1e_ipiprinv` / `iprinvip`; for `(ab|c)`:
+  `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). The ECP and RI-J/K Hessians and the
+  per-atom first-derivative matrices for the CPHF right-hand sides follow (design: `S6_HESSIAN_DESIGN.md`); every
+  other class has first derivatives only. Second derivatives with respect to point positions (not atoms) are
   `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
-* Second derivatives (`hessians.hpp`) exist for the overlap, the kinetic energy and the nuclear attraction:
-  `overlap_hessian(b, W)` = `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}`, `kinetic_hessian(b, D)` likewise with `T`,
-  `nuclear_hessian(b, q, D, qatom)` likewise with `V` (charge positions follow `qatom` as in `nuclear_gradient`;
-  translationally invariant when no charge is fixed with `-1`), result
-  `[3 natom][3 natom]` (`out[(3A + x)*3*natom + 3B + y]`), with the rules of the gradient helpers above (total
-  derivative with respect to atom positions through `Shell::atom`, matrices need not be symmetric, `out`
-  overwritten). The result is exactly symmetric and its row sums over `B` vanish to rounding (translational
-  invariance). Twice-differentiated shells must have `l <= 8` (`max_angular_momentum - 2`). Further second-derivative
-  entry points (Coulomb classes, ECP, RI-J/K) may be added with the same layout and rules; every other class has
-  first derivatives only.
 
 ## 7. Equality and symmetry guarantees
 
