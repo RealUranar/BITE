@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <thread>
 #include "common/portable_random.hpp"
 #include <vector>
@@ -115,7 +116,7 @@ TEST_CASE("point_potential: attenuated s pair at its centre for extreme omega") 
   const Basis basis({{0, {}, {1.0}, {1.0}}}, Angular::Cartesian, Normalization::Raw);
   const Vec points{0.0, 0.0, 0.0};
   const double coulomb = point_potential(basis, points, with(0.0))[0];
-  for (double omega : {1e-10, 0.4, 1e10, 1e155}) {
+  for (double omega : {1e-10, 0.4, 1e10, max_abs_omega}) {
     const double denom = std::hypot(omega, std::sqrt(2.0));
     const double theta = omega / denom;
     const double w = (std::sqrt(2.0) / denom) * (std::sqrt(2.0) / denom);
@@ -126,6 +127,10 @@ TEST_CASE("point_potential: attenuated s pair at its centre for extreme omega") 
     CHECK(std::abs(erf - erf_ref) <= 1e-14 * erf_ref);
     CHECK(std::abs(erfc - erfc_ref) <= 1e-14 * erfc_ref + 8.0 * std::numeric_limits<double>::denorm_min());
   }
+  // above max_abs_omega: rejected like every Coulomb class (1e155 was computed correctly here, but gave zeros in
+  // the two- to four-centre kernels)
+  CHECK_THROWS_AS((void)point_potential(basis, points, with(1e155)), std::invalid_argument);
+  CHECK_THROWS_AS((void)point_potential(basis, points, with(-1e155)), std::invalid_argument);
 }
 
 TEST_CASE("contract_point_potential equals the dense contraction") {

@@ -8,6 +8,7 @@
 
 #include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "integrals/ecp_kernel.hpp"
 #include "math/cart2sph.hpp"
@@ -219,6 +220,7 @@ EcpWork& ecp_work(ThreadState& st) {
 // element differs from the unscreened one by less than the threshold (up to the rounding of the bound). The
 // decision depends only on the pair, so results stay bit-identical for every thread count.
 void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::ecp");
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
   if (n != 0 && out == nullptr) throw std::invalid_argument("bite::ecp: output pointer is null");
@@ -281,6 +283,7 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
 // (number of shell pairs) x threshold per component.
 void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
                        const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::ecp_gradient");
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
   if (natom < 0) throw std::invalid_argument("bite::ecp_gradient: natom must be >= 0");

@@ -28,6 +28,7 @@
 #include "drivers/deriv_detail.hpp"
 #include "drivers/linalg.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "bite/density_fitting.hpp"
 #include "bite/derivatives.hpp"
 #include "bite/drivers.hpp"
@@ -58,6 +59,7 @@ struct Factor {
 
 void ri_jk_gradient(const Basis& orb, const DensityFitter& fit, std::size_t nterm, const double* D, const double* cj,
                     const double* ck, int natom, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::ri_jk_gradient");
   const FitOptions& fo = fit.options();
   if (fo.metric != FitMetric::Coulomb) fail("the fitter must use FitMetric::Coulomb");
   if (fo.conserve_charge) fail("fitters with conserve_charge are not supported (different energy functional)");

@@ -1213,7 +1213,7 @@ A group is a run of consecutive auxiliary shells on the same centre. Its Coulomb
 
 #### 2.3 Threshold and guarantee
 
-The threshold is `Screening::threshold`, default `1e-14` (`include/bite/drivers.hpp`), absolute, in the natural unit of the integral. The effective value is computed by `screen_threshold` in `drivers.cpp` (and the copies in `contracted_detail.hpp` and `deriv_drivers.cpp`): it is 0, meaning "off", if `enabled` is false, the threshold is $\le 0$ or not finite. `Screening::off()` sets `enabled = false`; every unique tuple is then computed.
+The threshold is `Screening::threshold`, default `1e-14` (`include/bite/drivers.hpp`), absolute, in the natural unit of the integral. The effective value is computed by `screen_threshold` in `drivers.cpp` (and the copies in `contracted_detail.hpp` and `deriv_drivers.cpp`): it is 0, meaning "off", if `enabled` is false, the threshold is $\le 0$ or $+\infty$. A NaN threshold with `enabled` set is rejected with `std::invalid_argument` at the entry point (`drv::check_screening`, `drivers/options_check.hpp`), which also checks `omega` (finite, $|\omega| \le$ `max_abs_omega` $= 10^{100}$). `Screening::off()` sets `enabled = false`; every unique tuple is then computed.
 
 **Error.** Thresholded. A skipped block satisfies (bound) $< \tau$, and the bound holds for every element, so
 

@@ -26,7 +26,8 @@
 // Conventions of the integrals: kinetic = <a|-1/2 nabla^2|b>; nuclear = <a| -sum_C q_C/|r-R_C| |b>
 // (q_C = +Z_C gives the usual attractive potential; an empty charge list gives zeros); multipole
 // = <a|(x-Ox)^i (y-Oy)^j (z-Oz)^k|b>, 0 <= order <= 4; coulomb is 1/r12 for omega = 0,
-// erf(omega r12)/r12 for omega > 0 and erfc(|omega| r12)/r12 for omega < 0.
+// erf(omega r12)/r12 for omega > 0 and erfc(|omega| r12)/r12 for omega < 0; omega must be finite with
+// |omega| <= max_abs_omega (bite/drivers.hpp), else std::invalid_argument.
 //
 // The ShellViews must come from Basis objects whose Angular equals the one given to the Engine
 // (their coefficients carry the matching normalisation). All methods throw std::invalid_argument

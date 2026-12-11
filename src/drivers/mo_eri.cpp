@@ -8,6 +8,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/mo_eri_plan.hpp"
 
 namespace bite {
@@ -153,6 +154,7 @@ void transform_ket(const Setup& s, size_t a, size_t b_end, MOCoefficients c3, MO
 void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
                  const std::function<void(size_t, size_t, std::span<const double>)>& sink,
                  const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::mo_eri_half");
   const size_t n = orb.nbf();
   for (const MOCoefficients& c : {c2, c3, c4}) check_coefficients(n, c);
   const bool empty = c2.nmo == 0 || c3.nmo == 0 || c4.nmo == 0;
@@ -196,6 +198,7 @@ void mo_eri_half(const Basis& orb, MOCoefficients c2, MOCoefficients c3, MOCoeff
 // the BLAS int range (drivers/mo_eri_plan.hpp), mo_eri is mo_eri_half plus the first-index product instead.
 void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
             std::span<double> out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::mo_eri");
   const size_t n = orb.nbf();
   for (const MOCoefficients& c : {c1, c2, c3, c4}) check_coefficients(n, c);
   const bool empty = c1.nmo == 0 || c2.nmo == 0 || c3.nmo == 0 || c4.nmo == 0;

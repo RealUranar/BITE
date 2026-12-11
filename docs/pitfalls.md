@@ -225,12 +225,13 @@ print(np.round(v / np.abs(v).max(), 3))   # [ 0.333  1.  0.625  0.5  -0.25 ]: xy
 
 ## 3. Signs and definitions
 
-Source: `include/bite/engine.hpp` lines 26–29
+Source: `include/bite/engine.hpp` lines 26–30
 ```cpp
 // Conventions of the integrals: kinetic = <a|-1/2 nabla^2|b>; nuclear = <a| -sum_C q_C/|r-R_C| |b>
 // (q_C = +Z_C gives the usual attractive potential; an empty charge list gives zeros); multipole
 // = <a|(x-Ox)^i (y-Oy)^j (z-Oz)^k|b>, 0 <= order <= 4; coulomb is 1/r12 for omega = 0,
-// erf(omega r12)/r12 for omega > 0 and erfc(|omega| r12)/r12 for omega < 0.
+// erf(omega r12)/r12 for omega > 0 and erfc(|omega| r12)/r12 for omega < 0; omega must be finite with
+// |omega| <= max_abs_omega (bite/drivers.hpp), else std::invalid_argument.
 ```
 
 ### S1. Derivatives are centre derivatives

@@ -93,8 +93,9 @@ namespace bite {
 /// Rigorous is small for 1/r and erf (the 1/R^{l+1} far field of (ab|P) is rarely below 1e-14) and
 /// largest for erfc with large |omega|. Other drivers treat Estimate like Rigorous.
 ///
-/// Screening::off() (or enabled = false, or threshold <= 0) computes every unique shell tuple:
-/// bit-exact unscreened reference.
+/// Screening::off() (or enabled = false, or threshold <= 0, or threshold = +inf) computes every unique shell
+/// tuple: bit-exact unscreened reference. A NaN threshold with enabled = true is rejected
+/// (std::invalid_argument) by every driver that screens.
 struct Screening {
   enum class Mode : std::uint8_t { Rigorous, Estimate };
   bool enabled = true;
@@ -108,9 +109,17 @@ struct Screening {
   }
 };
 
+/// Largest |omega| accepted by every Coulomb-class driver (ExecOptions::omega) and by the per-call omega of
+/// Engine / DerivEngine. A NaN, infinite or larger omega throws std::invalid_argument. Nothing useful is excluded:
+/// from |omega| ~ 1e8 on, erf(omega r)/r equals 1/r and erfc(|omega| r)/r vanishes to double precision for every
+/// supported exponent (bite/basis.hpp, max_exponent), and the bound keeps omega^2 and its products with exponents
+/// finite. One-electron drivers ignore omega and do not check it.
+inline constexpr double max_abs_omega = 1e100;
+
 struct ExecOptions {
   int nthreads = 0;       ///< threads of the OpenMP team; <= 0: the OpenMP default (omp_get_max_threads)
-  double omega = 0.0;     ///< range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r
+  /// range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r; finite, |w| <= max_abs_omega
+  double omega = 0.0;
   Screening screening{};  ///< see Screening (default: rigorous Schwarz, threshold 1e-14)
   /// build_jk: cap (bytes) on its per-chunk accumulation buffers alive at a time (each 8 x ndens x nbf^2 per
   /// requested J / K; at least one is always allowed). Fewer buffers than threads idle some threads; the

@@ -29,6 +29,7 @@
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
@@ -86,6 +87,9 @@ constexpr unsigned kGradNeed = kernel::kPairNeedA | kernel::kPairNeedB | kernel:
 template <PointMode mode = PointMode::Potential>
 void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt,
          const Plan* plan = nullptr) {
+  drv::check_exec(opt, mode == PointMode::Potential ? (F ? "bite::contract_point_potential" : "bite::point_potential")
+                                                 : (F ? "bite::contract_point_potential_hessian"
+                                                      : "bite::point_potential_hessian"));
   std::optional<Shells> own_shells;
   const Shells& S = plan ? plan->S : own_shells.emplace(basis);
   const size_t n = S.nbf, ns = S.size();
@@ -403,6 +407,7 @@ namespace {
 void gradient_run(const Basis& basis, std::span<const double> points, std::span<const double> left,
                   std::span<const double> right, std::span<double> basis_gradient, std::span<double> point_gradient,
                   const ExecOptions& opt, const Plan* plan) {
+  drv::check_exec(opt, "bite::contract_point_potential_gradient");
   std::optional<Shells> own_shells;
   const Shells& S = plan ? plan->S : own_shells.emplace(basis);
   const size_t n = S.nbf, np = points.size() / 3, natom = basis_gradient.size() / 3;

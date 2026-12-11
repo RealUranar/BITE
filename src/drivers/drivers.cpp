@@ -24,6 +24,7 @@
 
 #include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "bite/config.hpp"
 #include "integrals/kernels.hpp"
@@ -918,36 +919,44 @@ void multipole(const Basis& basis, const std::array<double, 3>& origin, int orde
 }
 
 void coulomb_2c(const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_2c");
   const Shells S(aux);
   run2_coulomb(S, S, true, out, opt);
 }
 
 void coulomb_2c(const Basis& bra, const Basis& ket, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_2c");
   const Shells A(bra), B(ket);
   run2_coulomb(A, B, false, out, opt);
 }
 
 void coulomb_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c");
   run3(orb, aux, Kind3::Coulomb, Layout3::Dense, out, opt);
 }
 
 void overlap_3c(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c");
   run3(orb, aux, Kind3::Overlap, Layout3::Dense, out, opt);
 }
 
 void coulomb_3c_packed(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_packed");
   run3(orb, aux, Kind3::Coulomb, Layout3::Packed, out, opt);
 }
 
 void overlap_3c_packed(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_packed");
   run3(orb, aux, Kind3::Overlap, Layout3::Packed, out, opt);
 }
 
 std::vector<ShellPair> coulomb_3c_significant_pairs(const Basis& orb, const Basis& aux, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_significant_pairs");
   return significant_pairs3(orb, aux, Kind3::Coulomb, opt);
 }
 
 std::vector<ShellPair> overlap_3c_significant_pairs(const Basis& orb, const Basis& aux, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_significant_pairs");
   return significant_pairs3(orb, aux, Kind3::Overlap, opt);
 }
 
@@ -965,15 +974,18 @@ std::size_t pair_blocks_size(const Basis& orb, const Basis& aux, std::span<const
 
 void coulomb_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs, double* out,
                       const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_pairs");
   pairs3(orb, aux, Kind3::Coulomb, pairs, out, opt);
 }
 
 void overlap_3c_pairs(const Basis& orb, const Basis& aux, std::span<const ShellPair> pairs, double* out,
                       const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_pairs");
   pairs3(orb, aux, Kind3::Overlap, pairs, out, opt);
 }
 
 void coulomb_4c(const Basis& orb, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_4c");
   const Shells O(orb);
   run4(O, out, opt.omega, opt);
 }

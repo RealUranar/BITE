@@ -27,6 +27,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "bite/fock.hpp"
 #include "integrals/kernels.hpp"
@@ -146,6 +147,7 @@ inline UpdateFn update_for(size_t dk, size_t dl) {
 }  // namespace
 
 void build_jk(const Basis& orb, std::size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::build_jk");
   const Shells O(orb);
   const size_t n = O.nbf, n2 = n * n;
   require_ptr(D, ndens * n2, "density");

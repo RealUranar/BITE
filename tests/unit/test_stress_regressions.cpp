@@ -316,12 +316,15 @@ TEST_CASE("NaN inputs do not hang and do not crash") {
   const std::vector<PointCharge> q = {{1.0, {nan, 0.0, 0.0}}, {nan, {0.0, 0.0, 0.0}}};
   CHECK_NOTHROW(nuclear(b, q, out.data()));
   CHECK_NOTHROW(multipole(b, {nan, 0, 0}, 2, out.data()));
+  // a NaN omega or screening threshold is rejected up front (they used to give all-zero integrals; i51,
+  // tests/unit/test_edge_inputs.cpp covers every entry point)
   ExecOptions o;
   o.omega = nan;
-  CHECK_NOTHROW(coulomb_4c(b, out.data(), o));
-  CHECK_NOTHROW(coulomb_3c(b, b, out.data(), o));
+  CHECK_THROWS_AS(coulomb_4c(b, out.data(), o), std::invalid_argument);
+  CHECK_THROWS_AS(coulomb_3c(b, b, out.data(), o), std::invalid_argument);
+  o.omega = 0.0;
   o.screening.threshold = nan;
-  CHECK_NOTHROW(coulomb_4c(b, out.data(), o));
+  CHECK_THROWS_AS(coulomb_4c(b, out.data(), o), std::invalid_argument);
 }
 
 TEST_CASE("an exception inside a parallel region propagates to the caller") {
