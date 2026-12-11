@@ -631,6 +631,7 @@ void suite_scf(Ctx& c) {
   scf_cases_moeri(c);
   scf_cases_pointpot(c);
   scf_cases_jengine(c);
+  scf_cases_engine2c(c);
   scf_cases_night(c);
   scf_cases_rigrad(c);
 }
