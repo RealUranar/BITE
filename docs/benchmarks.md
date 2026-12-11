@@ -1291,3 +1291,8 @@ Rejected variants of the same item (same cases): a register-blocked loop that ke
 (bit-identical) 1.47 / 1.44 (benzene) and 1.16 / 1.14 (water), with FMA 1.10 / 1.08 and 1.04 / 1.02: the
 per-quartet work is too small (s and p shells) for anything but a long gemm. Deviation of the gemm version from the
 old output at most 1.9e-15 of the block maximum; 1 and 8 threads bit-identical.
+The slab was first allowed the size of the scratch it fills (per-thread scratch up to twice the old
+bound); it is now capped at an eighth of that bound (or one maxdim^4 block), which changes neither case's grouping
+(cap >= nbf for every ket shell). Re-run benzene (ia\|jb), n = 10, AKL010 shared node at load 24-26
+(`bench/20261211-131038-i35-moeri-cap`): 0.872 [0.850, 0.894] at 1 thread, 0.886 [0.855, 0.918] at 8; same code
+path for this case, so the 1-thread difference to 0.797 is the busier node.

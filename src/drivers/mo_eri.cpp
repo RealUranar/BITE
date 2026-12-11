@@ -37,7 +37,8 @@ int blas_size(size_t n) {
 //   rows c (shells >= d):  T[c][s] += sum_{id} S[c][id] c4[d0+id][s]
 //   rows d:                T[d0+id][s] += sum_{c in shells > d} S[c][id] c4[c][s]
 // (same terms as the element-wise scatter this replaced, summed in the gemm's order). The slab is cut into groups
-// of c shells of at most max(maxdim, nbf * nmo4 / nd) functions, so it never exceeds max(maxdim^4, the size of T).
+// of c shells (drv::mo_eri_slab_functions), so it stays within max(maxdim^4, 1/8 of the maxdim^2 nbf nmo4 bound of
+// T); Setup's allocation guard counts both.
 void transform_fourth(const Shells& shells, const PairTable& table, size_t a, size_t b, MOCoefficients c4, double omega,
                       double threshold, ThreadState& st) {
   const size_t na = shells.dim[a], nb = shells.dim[b], n = shells.nbf, ns = c4.nmo, nsh = shells.size();
@@ -50,7 +51,7 @@ void transform_fourth(const Shells& shells, const PairTable& table, size_t a, si
 
   for (size_t dsh = 0; dsh < nsh; ++dsh) {
     const size_t nd = shells.dim[dsh], d0 = shells.v[dsh].offset;
-    const size_t cap = std::max(shells.maxdim, product(n, ns) / nd);  // functions per slab group
+    const size_t cap = drv::mo_eri_slab_functions(shells.maxdim, n, ns, nd);  // functions per slab group
     for (size_t cs = dsh; cs < nsh;) {
       // group of c shells [cs, ce) with nf functions from AO offset f0
       const size_t f0 = shells.v[cs].offset;
@@ -112,10 +113,13 @@ struct Setup {
   Setup(const Basis& orb, MOCoefficients c4, const ExecOptions& opt)
       : shells(orb), pairs(canonical_pairs(shells)), threshold(drv::ctr::screen_threshold(opt)),
         table(shells, pairs, opt.nthreads, threshold > 0.0, opt.omega) {
-    // per-thread fourth-index scratch of transform_fourth, maxdim^2 * nbf * nmo4 doubles per thread
+    // per-thread scratch of transform_fourth: maxdim^2 * nbf * nmo4 doubles plus the slab bound
+    const size_t scratch = product(product(shells.maxdim, shells.maxdim), product(shells.nbf, c4.nmo));
+    const size_t slab = drv::mo_eri_slab_bound(shells.maxdim, shells.nbf, c4.nmo);
+    if (slab > std::numeric_limits<size_t>::max() - scratch)
+      throw std::length_error("bite::mo_eri: tensor size overflow");
     detail::guard_double_allocation(
-        product(product(product(shells.maxdim, shells.maxdim), product(shells.nbf, c4.nmo)),
-                static_cast<size_t>(drv::resolve_threads(opt.nthreads))));
+        product(scratch + slab, static_cast<size_t>(drv::resolve_threads(opt.nthreads))));
   }
 
   static std::vector<drv::ctr::PairIJ> canonical_pairs(const Shells& shells) {
