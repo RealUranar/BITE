@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "common/random_shells.hpp"
+#include "drivers/jaux_screen.hpp"
 #include "integrals/kernels.hpp"
 #include "integrals/pair_data.hpp"
 
@@ -255,5 +256,70 @@ TEST_CASE("J-engine: results independent of the workspace contents (poisoned are
           CHECK(ri.g_je == r0.g_je);
           CHECK(rn.g_je == r0.g_je);
         }
+  }
+}
+
+// Driver screening of the gamma J-engine (contracted_3c.cpp aux_sel): the auxiliary list sorted by
+// gamma_aux_before and scanned per l group up to the first rejected shell keeps exactly the shells the full
+// test of every shell kept (compute_block: (Q_ab Q_P) w >= tau), also with NaN / infinite / zero Q_P and
+// Q_ab; the order is a strict weak ordering for such keys (a plain '>' on a NaN key is not: undefined
+// behaviour in std::stable_sort).
+TEST_CASE("J-engine gamma screening: sorted prefix scan == full scan, NaN / inf Q_P") {
+  using drv::ctr::aux_block_kept;
+  using drv::ctr::gamma_aux_before;
+  const double inf = HUGE_VAL, nan = std::nan("");
+  const std::vector<double> special = {nan, inf, -inf, 0.0, -0.0, 1e-300, 1e300};
+  std::mt19937_64 rng(7);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
+  for (int trial = 0; trial < 300; ++trial) {
+    const int n = 1 + trial % 40;
+    std::vector<int> l(static_cast<std::size_t>(n));
+    std::vector<double> q(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) {
+      l[static_cast<std::size_t>(k)] = static_cast<int>(rng() % 4);
+      q[static_cast<std::size_t>(k)] =
+          rng() % 3 == 0 ? special[rng() % special.size()] : std::pow(10.0, -14.0 * u(rng));
+    }
+    auto before = [&](int a, int b) {
+      return gamma_aux_before(l[static_cast<std::size_t>(a)], q[static_cast<std::size_t>(a)],
+                              l[static_cast<std::size_t>(b)], q[static_cast<std::size_t>(b)]);
+    };
+    if (n <= 20)  // strict weak ordering: irreflexive, asymmetric, transitive, incomparability transitive
+      for (int a = 0; a < n; ++a)
+        for (int b = 0; b < n; ++b) {
+          REQUIRE_FALSE(before(a, a));
+          if (before(a, b)) REQUIRE_FALSE(before(b, a));
+          for (int c = 0; c < n; ++c) {
+            if (before(a, b) && before(b, c)) REQUIRE(before(a, c));
+            const bool ab = !before(a, b) && !before(b, a), bc = !before(b, c) && !before(c, b);
+            if (ab && bc) REQUIRE((!before(a, c) && !before(c, a)));
+          }
+        }
+    std::vector<int> order(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) order[static_cast<std::size_t>(k)] = k;
+    std::stable_sort(order.begin(), order.end(), before);
+    for (const double qab : {0.0, 1e-8, 0.3, 1.0, inf, nan})
+      for (const double w : {1e-3, 1.0}) {
+        const double tau = 1e-10;
+        std::vector<int> full, prefix;
+        for (int k = 0; k < n; ++k) {
+          const double bound = qab * q[static_cast<std::size_t>(k)];  // the former compute_block
+          if (bound * w >= tau) full.push_back(k);
+        }
+        for (int t = 0; t < n;) {
+          int e = t;
+          while (e < n && l[static_cast<std::size_t>(order[static_cast<std::size_t>(e)])] ==
+                              l[static_cast<std::size_t>(order[static_cast<std::size_t>(t)])])
+            ++e;
+          for (int s = t; s < e && aux_block_kept(qab, q[static_cast<std::size_t>(order[static_cast<std::size_t>(s)])],
+                                                  w, tau);
+               ++s)
+            prefix.push_back(order[static_cast<std::size_t>(s)]);
+          t = e;
+        }
+        std::sort(prefix.begin(), prefix.end());
+        INFO("trial " << trial << " qab " << qab << " w " << w);
+        CHECK(prefix == full);
+      }
   }
 }

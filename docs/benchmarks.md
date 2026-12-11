@@ -1665,3 +1665,7 @@ bound); it is now capped at an eighth of that bound (or one maxdim^4 block), whi
 (cap >= nbf for every ket shell). Re-run benzene (ia\|jb), n = 10, AKL010 shared node at load 24-26
 (`bench/20261211-131038-i35-moeri-cap`): 0.872 [0.850, 0.894] at 1 thread, 0.886 [0.855, 0.918] at 8; same code
 path for this case, so the 1-thread difference to 0.797 is the busier node.
+Follow-up (review): the Q_P sort used `>` on the keys, undefined behaviour in `std::stable_sort` if a Q_P is NaN.
+`gamma_aux_before` (`drivers/jaux_screen.hpp`) orders NaN keys last in their l group; the prefix scan stops before
+them, so they are skipped as before. Fingerprints unchanged (`bench/20261211-131220-i44-nanfix-fp`, n = 1, 1 and 8
+threads); no timing change expected (one comparison per sort step, once per call).
