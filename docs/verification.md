@@ -148,6 +148,8 @@ element unless said otherwise.
 | derivative tensors (`*_deriv_orb`, `coulomb_3c_deriv_aux`, `nuclear_charge_deriv`, `multipole_deriv` 1-2), `DerivEngine` | libcint ip integrals | `ref.test_deriv_drivers`, `ref.test_deriv_blocks`, `ref.test_deriv_fast_*` | see those files |
 | `overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c_gradient`, `coulomb_3c_gradient`, `coulomb_4c_gradient` (J, K, omega 0 / erf / erfc) | libcint ip integrals, contracted in the test | `ref.test_ref_gradients` | 1e: 1.3e-12, 2c: 4.0e-12, 3c: 9.3e-13, 4c: 4.9e-13 |
 | `ri_jk_gradient` (RI-J/K gradient, omega 0 / erf / erfc, spherical and Cartesian, Cholesky and eigen path) | central finite differences (4 points, Richardson) of the RI energy from `DensityFitter::coulomb_matrix` and `b_tensor_packed` at displaced geometries; plain-loop contraction of the dense derivative tensors (`coulomb_3c_deriv_orb/aux`, `coulomb_2c_deriv`, themselves checked against libcint); J only at omega 0 against `coulomb_3c_gradient` / `coulomb_2c_gradient` | `properties.test_ri_jk_gradient` | FD: 7.4e-11 relative (Cholesky), 7.0e-9 (eigen path, omega 0.3); dense: 2.9e-12 / 2.0e-8; J only: 0 (bit-identical) |
+| `coulomb_2c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, l = 0..8) | libcint `int2c2e_ipip1` (both centres) and `int2c2e_ip1ip2`, every ordered shell pair, contracted in the test; 5-point central differences (h = 1e-3 bohr) of `coulomb_2c_gradient` | `ref.test_ref_hessian_2c`, `properties.test_hessian_coulomb_2c` | libcint 1.6e-12, FD 1.1e-11 (below) |
+| `coulomb_3c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, orbital s-g, aux to l = 8, coincident atoms) and its (ab\|c) second-derivative blocks (internal) | libcint `int3c2e_ipip1` / `ipvip1` / `ip1ip2` / `ipip2`, every ordered pair and aux shell, contracted in the test; 5-point central differences of `coulomb_3c_gradient`; blocks: libcint per block (l <= 4/4/5) and 5-point FD of `DerivEngine::coulomb` (l = 5..8) | `ref.test_ref_hessian_3c`, `ref.test_ref_hess_3c_blocks`, `properties.test_hessian_coulomb_3c`, `properties.test_hess_3c_blocks_fd` | libcint 1.7e-13, FD 1.4e-11; blocks 1.1e-12 / 2.2e-10 (below) |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
 | `inverse_root`, `apply_inverse_root`, `b_tensor_packed`, `b_tensor_pairs` (also a Q range) | the same; compared are X X^T with V^-1 and B B^T with (ab\|P) V^-1 (Q\|cd), since B is unique only up to a rotation | `ref.test_ref_fitting` | X X^T 2.4e-10; B B^T 3.2e-11 |
@@ -210,6 +212,52 @@ eigenvectors in brackets) for water and ammonia, where the analytic result holds
 | H2 | 2.9e-12 (0.52) | 1.1e-11 (0.15, Cholesky) | 1.8e-12 (0.37) |
 | water | 8.6e-11 (3.25) | 6.7e-9 (1.25, 19 dropped) | 4.7e-11 (2.21) |
 | ammonia | 6.2e-11 (3.19) | 1.1e-8 (1.53, 18 dropped) | 2.9e-11 (1.66) |
+
+### `coulomb_2c_hessian` against finite differences and libcint (AKL007, 2026-12-11)
+
+`sum_PQ c_P c2_Q d^2(P|Q) / dR_A dR_B` with random c, c2 (not equal). FD: 5-point central difference of
+`coulomb_2c_gradient` over whole-atom displacements, h = 1e-3 bohr (`tests/common/fd_hessian.hpp`); libcint: every
+ordered shell pair, the diagonal and one-atom pairs included, `int2c2e_ipip1` for both centres and `int2c2e_ip1ip2`,
+no translational invariance on the reference side. Largest |H - reference| / max|H| over omega 0, 0.3 (erf), -0.3
+(erfc); "synthetic" is the contracted l = 0..8 basis of `fd_hessian.hpp` (four atoms, two or three shells each, general
+contractions). Translational invariance: max |sum_B H[Ax][By]| <= 2.9e-16 max|H| in every FD case; H is exactly symmetric;
+1, 3 and 8 threads give bit-identical results (benzene / def2-universal-jkfit).
+
+| Aux basis | FD, spherical | FD, Cartesian | libcint, spherical | libcint, Cartesian |
+|---|---|---|---|---|
+| water / def2-universal-jkfit (s-g, contracted) | 3.2e-12 | 1.5e-12 | 7.1e-14 | 6.7e-14 |
+| HNCO / def2-universal-jkfit | - | - | 1.5e-13 | 1.2e-13 |
+| synthetic, l = 0..8 | 1.1e-11 | 3.7e-12 | 1.6e-12 | 7.6e-14 |
+
+The FD column is the truncation and rounding error of the stencil (the design probe found 1.6e-12 for (P|Q) with
+libcint's own first derivatives); the acceptance bounds are 1e-9 (FD) and 1e-10 (libcint).
+
+### `coulomb_3c_hessian` and the (ab|c) second-derivative blocks (AKL007, 2026-12-11)
+
+`sum_mnP D_mn c_P d^2(mn|P) / dR_A dR_B` with a random non-symmetric D and random c. FD: 5-point central difference
+of `coulomb_3c_gradient` (screening off), h = 1e-3 bohr, whole-atom displacements; libcint: every ordered orbital
+shell pair and every auxiliary shell, all 45 components direct (`int3c2e_ipip1` for AA and, from the swapped pair,
+BB; `ipvip1` AB; `ip1ip2` AC and BC; `ipip2` CC), no translational invariance on the reference side. Largest
+|H - reference| / max|H| over omega 0, 0.3 (erf), -0.3 (erfc). "synthetic": a contracted orbital basis l = 0..4
+(general contractions) on five atoms, atom 4 at the position of atom 0, with the synthetic aux basis l = 0..8 of
+`fd_hessian.hpp`. Every case: exactly symmetric, row sums <= 3.3e-15 max|H|; 1, 3 and 8 threads bit-identical
+(benzene def2-SVP / def2-universal-jkfit, row sums <= 7.2e-15); D and D^T give the same H to 1e-13.
+
+| Orbital / aux basis | FD, spherical | FD, Cartesian | libcint, spherical | libcint, Cartesian |
+|---|---|---|---|---|
+| water def2-SVP (s-d) / def2-universal-jkfit | 1.4e-12 | 1.7e-12 | 5.7e-14 | 2.4e-14 |
+| water cc-pVQZ (s-g) / def2-universal-jkfit | 8.8e-12 | 5.8e-12 (erfc only) | - | - |
+| HNCO def2-SVP / def2-universal-jkfit | - | - | 1.7e-13 | 5.0e-14 |
+| synthetic, orbital l <= 4, aux l <= 8 | 1.4e-11 | 5.7e-12 | - | - |
+
+The driver also equals the plain-loop contraction of the piece-3 blocks (every centre pair direct) on the synthetic
+system to 1.0e-14 max|H|. The blocks themselves (45 components of d^2(ab|c), random contracted shells with exponents
+0.08..60, separate, A = B and A = C centres): against libcint for la, lb <= 4, lc <= 5, 1.1e-12 of the block scale on
+the 325 of 450 blocks where libcint is self-consistent. On the other 125 (high total l, tight primitives, mostly erf)
+libcint's own blocks violate translational invariance by up to 2.5e-6 of the block scale and the difference to bite
+follows that residual, while bite's blocks satisfy it to 1e-13 absolute + 1e-11 relative (the test allows the
+libcint residual). For l = 5..8 (on every centre, exponents 0.25..4) against 5-point FD of `DerivEngine::coulomb`:
+2.2e-10 of the block scale, invariance 1.1e-13. Acceptance bounds: 1e-9 (FD), 1e-10 (libcint, driver).
 
 ## Known limitations
 - **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)

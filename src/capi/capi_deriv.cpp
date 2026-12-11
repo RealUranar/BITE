@@ -337,6 +337,35 @@ int bite_coulomb_2c_gradient(const bite_basis* aux, const int64_t* shell_atom, i
     bite::coulomb_2c_gradient(*x.b, c, c2, static_cast<int>(natom), out, op);
   });
 }
+int bite_coulomb_2c_hessian(const bite_basis* aux, const int64_t* shell_atom, int64_t natom, const double* c,
+                            int64_t nc, const double* c2, int64_t nc2, double* out, int64_t nout,
+                            const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis x(B(aux), shell_atom, natom);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(c, nc, nbf_of(*x.b), "c");
+    check_in(c2, nc2, nbf_of(*x.b), "c2");
+    const std::size_t na = count(natom, "natom");
+    require(natom <= std::numeric_limits<int>::max() / 3, "natom too large");
+    check_out(out, nout, mul(mul(3, na), mul(3, na)));
+    bite::coulomb_2c_hessian(*x.b, c, c2, static_cast<int>(natom), out, op);
+  });
+}
+int bite_coulomb_3c_hessian(const bite_basis* orb, const int64_t* orb_shell_atom, const bite_basis* aux,
+                            const int64_t* aux_shell_atom, int64_t natom, const double* D, int64_t nD, const double* c,
+                            int64_t nc, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis o(B(orb, "orb"), orb_shell_atom, natom);
+    const AtomBasis x(B(aux, "aux"), aux_shell_atom, natom);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(D, nD, mul(nbf_of(*o.b), nbf_of(*o.b)), "D");
+    check_in(c, nc, nbf_of(*x.b), "c");
+    const std::size_t na = count(natom, "natom");
+    require(natom <= std::numeric_limits<int>::max() / 3, "natom too large");
+    check_out(out, nout, mul(mul(3, na), mul(3, na)));
+    bite::coulomb_3c_hessian(*o.b, *x.b, D, c, static_cast<int>(natom), out, op);
+  });
+}
 
 int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
                       const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,

@@ -207,6 +207,7 @@ Derivative components come first: `[centre][xyz]` for blocks, `[xyz]` for the wh
 | `coulomb_4c_deriv` | `[3][mu][nu][la][si]` | |
 | `nuclear_charge_deriv` | `[ncharge][3]` | `3k + x` |
 | `*_gradient` helpers | `[natom][3]` | `3*atom + x` |
+| `*_hessian` helpers (`hessians.hpp`) | `[3 natom][3 natom]` | `(3*A + x)*3*natom + 3*B + y` |
 
 ### Contracted drivers (`density_fitting.hpp`, `fock.hpp`)
 
@@ -248,7 +249,19 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   need not be symmetric. An energy-weighted density enters `overlap_gradient` with the sign your energy
   expression has: the library returns `sum W dS` and nothing else.
 * Differentiated shells must have `l <= 9` (`max_angular_momentum - 1`).
-* Only first derivatives exist.
+* Second derivatives (`hessians.hpp`, BITE #17): contracted nuclear Hessians
+  `out[(3A+x)*3natom + 3B+y] = sum weights d^2 X / dR_{A,x} dR_{B,y}`, `3 natom x 3 natom` row-major. Total
+  derivatives with respect to atom positions (every centre on atom `A` moves with it; the `Shell::atom` rules of
+  the gradient helpers), weights held fixed and not required symmetric, output overwritten, exactly symmetric
+  (upper triangle computed and mirrored), bit-identical for every thread count, rows summing to zero over `B`
+  (translational invariance, to rounding). Differentiated shells must have `l <= 8` (`max_angular_momentum - 2`).
+  libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
+  libcint `int2c2e_ipip1`, `d^2/dA dB` = libcint `int2c2e_ip1ip2`; for `(ab|c)`: `int3c2e_ipip1` (AA),
+  `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). Available: `coulomb_2c_hessian(aux, c, c2)` =
+  `sum c_P c2_Q d^2(P|Q)` and `coulomb_3c_hessian(orb, aux, D, c)` = `sum D_mn c_P d^2(mn|P)` (the density
+  convention of `coulomb_3c_gradient`); the one-electron, ECP and RI-J/K Hessians follow (design:
+  `S6_HESSIAN_DESIGN.md`). Second derivatives with respect to point positions (not atoms) are
+  `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
 
 ## 7. Equality and symmetry guarantees
 
