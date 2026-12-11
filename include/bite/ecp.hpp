@@ -43,6 +43,15 @@
 //    primitive pairs of |c_a c_b| x their absolute radial-angular integrals) + n_prim_a n_prim_b (lmax + 1)
 //    x 1e-15 x rs_a rs_b, rs = largest row sum of |cart->sph| (1 for cartesian). Measured against the
 //    quadrature oracle: <= 5e-15 relative to the largest element.
+//  NEAR THE CENTRE (a function at distance d = 1e-16 ... 1e-3 bohr from C, exponents up to 1e5, l <= 4, matrix and
+//    gradient shells; quad-precision series reference, unit.test_ecp_nearcentre): <= 3e-15 x
+//    sqrt(max_i |U_ii| max_j |U_jj|) for a block between shells i and j (U_ii: the shell with itself), the same as on
+//    and far from the centre; no threshold or switch depends on d (the on-centre code runs only for d == 0 exactly,
+//    and d = 1e-16 agrees with it to rounding). Blocks that vanish by symmetry at d = 0 (e.g. s with p, or the
+//    gradient blocks of s with s, all near C) are only O(sqrt(alpha) d) of that scale: their error RELATIVE to their
+//    own size is about 1e-15 / (sqrt(alpha) d), e.g. 1e-10 for alpha = 1e3 bohr^-2, d = 3e-7 bohr - rounding of
+//    angular sums whose terms are O(1), not a quadrature error. At d = 0 the same blocks are rounding noise of that
+//    size instead of exact zeros.
 //  * angular integrals at each radial node (the projections <Y_lm|chi>(r) of the semi-local channels, and
 //    int chi_a chi_b dOmega of the local part with the product Gaussian): a Gaussian centred at P becomes
 //    exp(-a (r - |P-C|)^2) exp(-x w), x = 2 a |P-C| r, w = 1 - cos(angle to P-C). In a frame along P - C the
