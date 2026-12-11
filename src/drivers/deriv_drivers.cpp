@@ -919,6 +919,42 @@ void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, in
   });
 }
 
+// ---- element bounds for a consumer's DerivEngine::coulomb (ab|P) loop (derivatives.hpp) --------------------
+
+Coulomb3cDerivBounds coulomb_3c_deriv_bounds(const Basis& orb, std::span<const ShellPair> pairs, const Basis& aux,
+                                             const ExecOptions& opt) {
+  const Shells O(orb), X(aux);
+  require_same_angular(O, X);
+  require_deriv_l(O);
+  require_deriv_l(X);
+  for (const ShellPair& p : pairs)
+    if (p.i >= O.size() || p.j >= O.size())
+      throw std::invalid_argument("bite::coulomb_3c_deriv_bounds: shell index out of range");
+  Coulomb3cDerivBounds b;
+  const size_t np = pairs.size(), nx = X.size();
+  b.pair_q.resize(np);
+  b.pair_qd.resize(np);
+  b.aux_q.resize(nx);
+  b.aux_qd.resize(nx);
+  // the factors of coulomb_3c_gradient / coulomb_3c_deriv_aux (Q_P, Qd_P) and of coulomb_4c_gradient (Q_ab, Qd_ab)
+  drv::parallel_for(nx, opt.nthreads, [&](size_t k, ThreadState& st) {
+    Workspace::Scope sc(st.ws);
+    b.aux_q[k] = drv::schwarz_aux(kernel::make_one_centre_data(X.v[k], X.ang, st.ws), opt.omega, st.ws);
+    const kernel::DerivShell ds = kernel::make_deriv_shell(X.v[k], st.ws);
+    double q = drv::schwarz_aux(kernel::make_one_centre_data(ds.plus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+    if (ds.has_minus)
+      q += X.v[k].l * drv::schwarz_aux(kernel::make_one_centre_data(ds.minus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+    b.aux_qd[k] = cart2sph_rowsum(X.v[k].l, X.ang) * q;
+  });
+  drv::parallel_for(np, opt.nthreads, [&](size_t r, ThreadState& st) {
+    Workspace::Scope sc(st.ws);
+    const kernel::DerivPair dp = kernel::make_deriv_pair(O.v[pairs[r].i], O.v[pairs[r].j], O.ang, kernel::kPairNeedAll, st.ws);
+    b.pair_q[r] = view_schwarz(dp.base, opt.omega, st.ws);
+    b.pair_qd[r] = std::max(view_schwarz(dp.da, opt.omega, st.ws), view_schwarz(dp.db, opt.omega, st.ws));
+  });
+  return b;
+}
+
 // ---- weighted passes for the RI-J/K gradient (drivers/deriv_detail.hpp) -------------------------------------
 
 void detail::check_gradient_atoms(const Basis& b, int natom, const char* what) { check_atoms(Shells(b), natom, what); }

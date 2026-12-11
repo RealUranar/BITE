@@ -46,7 +46,7 @@ evaluation.
 | Primitive-triple threshold | three-centre overlap ⟨abc⟩ | relative threshold | 1e-20 | internal constant |
 | Rigorous Schwarz screening | `coulomb_2c`, `coulomb_3c*`, `overlap_3c*`, `coulomb_4c` and the 3c/4c derivative drivers | absolute threshold per output element, with a proven bound | default 1e-14; every element differs from the unscreened one by less than the threshold | `Screening::threshold`, `Screening::off()` |
 | Estimate mode | `coulomb_3c*` only, and only if requested | distance-dependent estimate, not a bound | measured at most 1 × threshold; the test allows 10 × threshold | off by default (`Screening::Mode::Estimate`) |
-| Density-weighted screening | `contract_3c_*`, `DensityFitter`, `coulomb_matrix_ri`, `build_jk`, `coulomb_3c_gradient` | absolute threshold on integral bound × density weight | each skipped block changes a result element by at most (functions in the block) × threshold × max(1, density weight); for `build_jk` the factor is (functions)² (part 2, section 5) | same `Screening` options |
+| Density-weighted screening | `contract_3c_*`, `DensityFitter`, `coulomb_matrix_ri`, `build_jk`, `coulomb_3c_gradient`, `ri_jk_gradient`; opt-in for a caller's `DerivEngine::coulomb` loop: `coulomb_3c_deriv_bounds` (section 5.4) | absolute threshold on integral bound × density weight | each skipped block changes a result element by at most (functions in the block) × threshold × max(1, density weight); for `build_jk` the factor is (functions)² (part 2, section 5) | same `Screening` options |
 | Fast Boys variant in batched kernels | batched 1/r Coulomb kernels with total angular momentum of 6 or more | rounding level | within the Boys accuracy above; not bit-identical to the scalar route | none needed |
 | Pseudo-inverse fallback | `DensityFitter`, when the Cholesky factorisation of the metric fails or its condition estimate exceeds `max_condition` (default 1e12) | discards small eigenvalues of the metric | method, condition and dropped vectors are reported in `FitInfo` | `Solver` option (part 2, section 9) |
 
@@ -1373,7 +1373,21 @@ Source: `src/drivers/deriv_drivers.cpp` lines 866–879
       }
 ```
 
-**Error.** Each skipped contribution is below $\tau$ (`derivatives.hpp`); the gradient error is at most the number of skipped contributions times $\tau$.
+**Error.** Each skipped contribution is below $\tau$ (`derivatives.hpp`); the gradient error is at most the number of skipped contributions times $\tau$. The three-index pass of `ri_jk_gradient` (`detail::coulomb_3c_gradient_weighted`) uses the same factors with the block sum of $|w|$ (no separate coefficient sum). Measured on the K part of the n-octane / def2-TZVP B3LYP gradient (SCF density from DUSK, def2-universal-jkfit, $\tau = 10^{-12}$, `audit/i50`): 23.9 % of the (pair, auxiliary shell) blocks skipped, max $|\text{screened} - \text{unscreened}| = 2.7\times10^{-12}$ against $\max|g| = 4.9\times10^{-2}$.
+
+#### 5.4 `coulomb_3c_deriv_bounds` (a caller's `DerivEngine::coulomb` loop)
+
+A consumer that contracts `DerivEngine::coulomb(a, b, P)` blocks itself (DUSK's RI-K gradient forms $\Gamma_{\mu\nu P}$ per shell pair and calls the engine for every significant pair and auxiliary shell) gets no screening from the engine. `coulomb_3c_deriv_bounds(orb, pairs, aux, opt)` returns the factors for an opt-in test in that loop. Unlike the `ShellPair` convention elsewhere ($i \ge j$), the pairs may be listed in either index order and in any list order. There is no C ABI counterpart yet.
+
+**Mathematics.** With the exact Schwarz factors of the derivative drivers (`derivatives.hpp`: $Q_{ab}$, $Q^d_{ab} = \max(\lVert\partial_A ab\rVert, \lVert a\,\partial_B b\rVert)$ from the derivative pair data, $Q_P$, $Q^d_P = r_s(Q_{P^+} + l\,Q_{P^-})$), Cauchy-Schwarz gives for every element of the nine blocks
+
+$$ |\partial_X (ab|P)| \le B_{abP} = \max(Q^d_{ab} Q_P,\ Q_{ab} Q^d_P). $$
+
+A triple adds to a gradient element one block contracted with $\Gamma$, or (two centres on one atom) minus the third block, or (three) zero, so its contribution to any element is at most $|w|\,B_{abP}\sum_{\text{block}}|\Gamma|$. The caller skips the triple when this is below $\tau$.
+
+**Error.** Rigorous up to rounding and underflow (a pair whose $(ab|ab)$ underflows gets $Q = 0$, hence $B = 0$, while its elements can be nonzero below about $10^{-160}$, e.g. s/s with exponent 1 at 30 bohr). Below $\tau$ per skipped triple and gradient element; the gradient changes by at most (skipped triples) $\times\,\tau$. Measured (`tests/unit/test_deriv_3c_bounds.cpp`): $\max|\text{element}|/B$ = 0.9975 to 0.999999 (water def2-SVP / jkfit, spherical and cartesian, $\omega$ = 0, $\pm 0.3$); propane def2-SVP / jkfit with the weight $u_\mu u_\nu v_P$: worst skipped triple 0.13 $\tau$ / 0.83 $\tau$, gradient error 0.13 $\tau$ / 1.39 $\tau$ at $\tau = 10^{-9}$ / $10^{-6}$. DUSK n-octane / def2-TZVP B3LYP gradient with the test in its RI-K loop (scratch copy, $\tau$ = DUSK's `integral_threshold` $10^{-12}$): 13.0 % of the triples skipped, max gradient difference 9.7e-12 (the same comparison between two unscreened runs: 2.3e-15).
+
+**Cost.** One diagonal $(ab|ab)$ evaluation of the plain and the derivative pair per listed pair and one $(P|P)$ per auxiliary shell: 0.21 s at 1 thread, 0.03 s at 8 threads for n-octane (10 707 pairs, 308 auxiliary shells), about 3 % of that RI-K gradient.
 
 ### 6. Task scheduling and bit-identical results
 
