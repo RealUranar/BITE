@@ -147,6 +147,7 @@ element unless said otherwise.
 | `multipole` order 3 and 4 (driver) | libcint `int1e_rrr`, `int1e_rrrr` | `ref.test_ref_point_potential` | 1.3e-13 |
 | derivative tensors (`*_deriv_orb`, `coulomb_3c_deriv_aux`, `nuclear_charge_deriv`, `multipole_deriv` 1-2), `DerivEngine` | libcint ip integrals | `ref.test_deriv_drivers`, `ref.test_deriv_blocks`, `ref.test_deriv_fast_*` | see those files |
 | `overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c_gradient`, `coulomb_3c_gradient`, `coulomb_4c_gradient` (J, K, omega 0 / erf / erfc) | libcint ip integrals, contracted in the test | `ref.test_ref_gradients` | 1e: 1.3e-12, 2c: 4.0e-12, 3c: 9.3e-13, 4c: 4.9e-13 |
+| `overlap_hessian`, `kinetic_hessian` | 5-point central differences (h = 1e-3 bohr) of `overlap_gradient` / `kinetic_gradient` and of gradients contracted from libcint `int1e_ipovlp` / `int1e_ipkin`; libcint `int1e_ipipovlp`, `ipovlpip`, `ipipkin`, `ipkinip`, every block directly; see the section below | `properties.test_hessian_1e`, `ref.test_ref_hessian_1e` | FD: 4.8e-11; libcint overlap 5.5e-14, kinetic and l <= 8: 4.0e-9 (libcint's digit loss, below) |
 | `ri_jk_gradient` (RI-J/K gradient, omega 0 / erf / erfc, spherical and Cartesian, Cholesky and eigen path) | central finite differences (4 points, Richardson) of the RI energy from `DensityFitter::coulomb_matrix` and `b_tensor_packed` at displaced geometries; plain-loop contraction of the dense derivative tensors (`coulomb_3c_deriv_orb/aux`, `coulomb_2c_deriv`, themselves checked against libcint); J only at omega 0 against `coulomb_3c_gradient` / `coulomb_2c_gradient` | `properties.test_ri_jk_gradient` | FD: 7.4e-11 relative (Cholesky), 7.0e-9 (eigen path, omega 0.3); dense: 2.9e-12 / 2.0e-8; J only: 0 (bit-identical) |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
@@ -197,6 +198,33 @@ noise of the same absolute size instead of exact zeros), and a gradient contract
 absolute error. Removing it would need the small parts computed separately (the on-centre part analytically, the
 rest with expm1 and a binomial expansion of the polynomial), a second projection path for no change at the 1e-15 level
 of the matrix or gradient; it was not done (`bite/ecp.hpp`, ACCURACY).
+
+### `overlap_hessian` and `kinetic_hessian` (AKL007, 2026-12-11)
+
+Random non-symmetric weight matrices; max |H - reference| relative to max |H|. FD: 5-point central difference of the
+gradient in every atom coordinate, h = 1e-3 bohr (criterion 1e-9). "libcint 2nd" contracts `int1e_ipipovlp` /
+`int1e_ipovlpip` (overlap) or `int1e_ipipkin` / `int1e_ipkinip` (kinetic) for every ordered shell pair, pairs on one
+atom included. Synthetic: three atoms with 3 to 4 shells each, general contractions, l = 0..8 (exponents 0.2 to 5 for
+FD, 0.1 to 30 for libcint).
+
+| System | FD of BITE gradient, S / T | FD of libcint gradient, S / T | libcint 2nd, S / T |
+|---|---|---|---|
+| water/cc-pVQZ sph | 1.0e-11 / 2.1e-11 | 5.4e-12 / 1.1e-11 | 1.5e-14 / 7.2e-10 |
+| water/cc-pVQZ cart | 2.8e-12 / 1.3e-11 | 8.3e-12 / 2.2e-11 | 2.6e-14 / 4.8e-10 |
+| COFNH2/cc-pVTZ sph | | 2.1e-12 / 1.8e-11 | 1.3e-14 / 8.9e-10 |
+| COFNH2/cc-pVTZ cart | | 4.2e-12 / 1.8e-11 | 5.4e-14 / 1.1e-9 |
+| synthetic l <= 8 sph | 1.2e-11 / 4.8e-11 | (not usable, see below) | 1.0e-9 / 4.0e-9 |
+| synthetic l <= 8 cart | 7.7e-12 / 2.0e-11 | | 1.3e-10 / 2.5e-9 |
+
+The kinetic Hessian from libcint's second-derivative integrals is 5e-10 to 1e-9 away from BITE for the molecules, while
+the derivative of libcint's own kinetic gradient (FD of `int1e_ipkin`) agrees with BITE to 2e-11: the gap is digit
+loss in `int1e_ipipkin` / `int1e_ipkinip` (both forms deviate alike), of the kind described in
+[libcint_accuracy_notes.md](libcint_accuracy_notes.md). For l = 8 the FD of libcint's gradient is off by 5e-7 (the
+difference quotient amplifies the digit loss of its l = 8, 9 gradient integrals by 1/h), so there FD uses BITE's
+gradient only. The test therefore holds libcint's second-derivative integrals to 1e-10 for the overlap of the
+molecules and to 1e-8 otherwise. In libcint's sum, the pairs on one atom (which BITE skips) cancel to 1.2e-15 of the
+magnitude of their terms. Row sums sum_B H[A x][B y] are at most 1.0e-16 max |H|, the matrix is exactly symmetric,
+and 1, 3 and 8 threads give bit-identical results (benzene/def2-TZVP).
 
 ### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
 

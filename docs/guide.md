@@ -448,6 +448,21 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   every derivative element is below the threshold. The one-electron and `coulomb_2c` derivative drivers, the engine and
   the other gradient helpers compute every block. Results are bit-identical for every thread count.
 
+* Second derivatives (`hessians.hpp`): `overlap_hessian(b, W)` and `kinetic_hessian(b, D)` return
+  `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}` (and the same with `T`) as a `[3 natom][3 natom]` row-major matrix,
+  `out[(3A + x)*3*natom + 3B + y]`, at fixed weights, with the conventions of the gradient helpers (`Shell::atom`,
+  both triangles of the matrix used as given, `l <= 8`). The result is exactly symmetric, its row sums over the atoms
+  vanish to rounding, and it is bit-identical for every thread count. Every shell pair on two different atoms is
+  computed (no screening). Checked against finite differences of `overlap_gradient` / `kinetic_gradient` and
+  libcint's `int1e_ipipovlp`, `ipovlpip`, `ipipkin`, `ipkinip` (`docs/verification.md`). Other second-derivative
+  entry points (nuclear attraction, Coulomb classes, ECP, RI-J/K) are planned with the same layout.
+
+```cpp
+    std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]
+    const std::vector<double> HS = bite::overlap_hessian(basis, W);   // sum W d2S
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] -= HS[e];         // d2/dR2 of Tr(D T) - Tr(W S)
+```
+
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
 
