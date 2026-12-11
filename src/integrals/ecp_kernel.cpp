@@ -686,6 +686,29 @@ struct RTerm {
   int npow;
 };
 
+// The rounding floor of one radial rule relative to the absolute contributions (kRadRound): nodes rr, |f| fa and
+// weights W of nx nodes. Out of line: only the last level of a single term needs it, and the template radial() stays
+// as small as before (its callers' eval lambdas are inlined into it).
+[[gnu::noinline, gnu::cold]] double rounding_floor(const RTerm* terms, std::size_t nt, int M, const double* rr,
+                                                   const double* fa, const double* W, std::size_t nx) {
+  double swa = 0.0, swk = 0.0;
+  for (std::size_t i = 0; i < nx; ++i) {
+    if (fa[i] == 0.0) continue;
+    double fk = 0.0;  // |f| times the condition number of the node
+    for (std::size_t k = 0; k < nt; ++k) {
+      const RTerm& t = terms[k];
+      if (t.E0 < -1000.0 || t.coef == 0.0) continue;
+      const double d = rr[i] - t.r0;
+      const double e =
+          std::abs(t.coef) * std::exp(t.E0 - t.p * d * d) * (t.npow > 0 ? std::pow(rr[i], t.npow) : 1.0);
+      fk += e * rr[i] * (2.0 * t.p * std::abs(d) + M * std::sqrt(2.0 * t.p));
+    }
+    swa += W[i] * fa[i];
+    swk += W[i] * fk;
+  }
+  return swa > 0.0 ? kRadRound * std::numeric_limits<double>::epsilon() * (swk / swa) : 0.0;
+}
+
 // Radial integral over [0, inf) of  sum_t c_t r^npow_t exp(E0_t - p_t (r - r0_t)^2) v(r)  for a vector v of nval
 // values; eval(r, f, fa, acc, absacc) adds f v(r) to acc and fa times a bound of |v(r)| to absacc (fa >= |f|). M
 // bounds the polynomial degree of v. The interval is the union of the intervals where r^(M+npow) exp(-p (r-r0)^2)
@@ -697,15 +720,16 @@ struct RTerm {
 // and B <= atol / 100 gives zeros (atol: the smallest of the segments). The values are split into nseg segments
 // (values [end of the previous segment, end)), each tested with its own absolute tolerance; lower: v also has parts of
 // degree M - 2 (lowered shells). res (nval) is overwritten. Returns false if not converged (*last: the last relative
-// change, *rfloor: the rounding floor of the last level if plateau).
+// change, *rfloor: the rounding floor of the last level if plateau). plateau is a template parameter so that the
+// common instantiation (one grid for all terms, plateau false) compiles to the plain convergence test.
 struct Seg {
   std::size_t end;
   double atol;
 };
-template <class Eval>
+template <bool plateau, class Eval>
 bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, std::size_t nval, double* res,
             int levels, const Seg* seg, int nseg, std::vector<double>& prev, std::vector<double>& cur,
-            std::vector<double>& absv, double* last, double* rfloor, bool plateau, Eval&& eval) {
+            std::vector<double>& absv, double* last, double* rfloor, Eval&& eval) {
   std::fill(res, res + nval, 0.0);
   const double Tcut = 60.0;
   double lo = 0.0, hi = 0.0;
@@ -784,25 +808,7 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
       eval(rr[i], half * W[i] * ff[i], half * W[i] * fa[i], cur.data(), absv.data());
     }
     double floor_rel = 0.0;  // rounding floor relative to the absolute contributions (floor_level only)
-    if (floor_level) {  // a separate pass: only at the last level of a single term (rare)
-      double swa = 0.0, swk = 0.0;
-      for (std::size_t i = 0; i < nx; ++i) {
-        if (fa[i] == 0.0) continue;
-        double fk = 0.0;  // |f| times the condition number of the node
-        for (std::size_t k = 0; k < nt; ++k) {
-          const RTerm& t = terms[k];
-          if (t.E0 < -1000.0 || t.coef == 0.0) continue;
-          const double d = rr[i] - t.r0;
-          const double e =
-              std::abs(t.coef) * std::exp(t.E0 - t.p * d * d) * (t.npow > 0 ? std::pow(rr[i], t.npow) : 1.0);
-          fk += e * rr[i] * (2.0 * t.p * std::abs(d) + M * std::sqrt(2.0 * t.p));
-        }
-        swa += W[i] * fa[i];
-        swk += W[i] * fk;
-      }
-      if (swa > 0.0) floor_rel = kRadRound * std::numeric_limits<double>::epsilon() * (swk / swa);
-      *rfloor = floor_rel;
-    }
+    if (floor_level) *rfloor = floor_rel = rounding_floor(terms, nt, M, rr, fa, W.data(), nx);
     if (lev > 0) {
       *last = 0.0;
       const auto converged = [&](int k, std::size_t begin, std::size_t end, double atol) {
@@ -837,16 +843,16 @@ template <class Eval>
 void radial_sum(const std::vector<RTerm>& terms, int M, bool lower, double dext, std::size_t nval, const Seg* seg,
                 int nseg, double* res, std::vector<double>& tmp, std::vector<double>* buf, Eval&& eval) {
   double last = 0.0, rfloor = 0.0;
-  if (radial(terms.data(), terms.size(), M, lower, dext, nval, res, 4, seg, nseg, buf[0], buf[1], buf[2], &last,
-             &rfloor, false, eval))
+  if (radial<false>(terms.data(), terms.size(), M, lower, dext, nval, res, 4, seg, nseg, buf[0], buf[1], buf[2], &last,
+                    &rfloor, eval))
     return;
   Seg at[4];  // the per-term errors add up
   for (int k = 0; k < nseg; ++k) at[k] = {seg[k].end, seg[k].atol / static_cast<double>(terms.size())};
   std::fill(res, res + nval, 0.0);
   tmp.resize(nval);
   for (const RTerm& t : terms) {
-    if (!radial(&t, 1, M, lower, dext, nval, tmp.data(), kRadLevels, at, nseg, buf[0], buf[1], buf[2], &last,
-                &rfloor, true, eval)) {
+    if (!radial<true>(&t, 1, M, lower, dext, nval, tmp.data(), kRadLevels, at, nseg, buf[0], buf[1], buf[2], &last,
+                      &rfloor, eval)) {
       char msg[240];
       std::snprintf(msg, sizeof msg,
                     "bite::ecp: radial quadrature did not converge with 1024 points (p = %.6g, r0 = %.6g, M = %d, "
