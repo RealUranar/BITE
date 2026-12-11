@@ -1297,3 +1297,19 @@ within 0.974-1.023, 26 inside their interval, decane packed 0.979 faster, eicosa
 [1.001, 1.024] slower (two rows, same time); the sucrose night rows at 32 threads (9) are 1.001-1.014, two of them
 outside 1 (1.006, 1.014): shared-node noise, the timed code did not change. Tile sizes from a head-node sweep (eicosane, 64/128 rows, 128/256 tiles: within
 10 %); the remaining thread-dependent pieces are the eigen path (`dsyevd`) and the condition estimate (`dpotrs`).
+
+## AKL007, 2026-12-11: `mo_eri` fourth-index transform as gemms (backlog row 18, I35)
+
+`ab.sh`, suite `scf`, filter `scf/mo_eri`, n = 10 paired rounds, AKL008 shared node (16 cpus, Xeon Platinum 8160),
+old = integration-w4 6bb4603, new = `transform_fourth` with a per-d-shell slab and two single-threaded gemms per bra
+row (`bench/20261211-044406-i35-moeri-gemm`), new / old with 95 % interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| `mo_eri` (ia\|jb) benzene/def2-SVP | 0.797 [0.791, 0.803] | 0.895 [0.891, 0.899] |
+| `mo_eri` full water/cc-pVTZ | 0.911 [0.891, 0.931] | 0.961 [0.952, 0.969] |
+
+Rejected variants of the same item (same cases): a register-blocked loop that keeps the old summation order
+(bit-identical) 1.47 / 1.44 (benzene) and 1.16 / 1.14 (water), with FMA 1.10 / 1.08 and 1.04 / 1.02: the
+per-quartet work is too small (s and p shells) for anything but a long gemm. Deviation of the gemm version from the
+old output at most 1.9e-15 of the block maximum; 1 and 8 threads bit-identical.
