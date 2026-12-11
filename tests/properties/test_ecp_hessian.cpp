@@ -298,7 +298,10 @@ void deriv_atoms_fd(const std::vector<Case>& list) {
         double* f = F.data() + (3 * static_cast<std::size_t>(A) + static_cast<std::size_t>(x)) * nn;
         for (int s = 0; s < 4; ++s) {
           std::vector<EcpCenter> cs;
-          const Vec U = ecp(displaced(c, A, x, step[s], cs), cs, opts(8));
+          // two statements: displaced() fills cs, and the order of evaluation of function arguments is unspecified
+          // (GCC built the span of the still empty cs first, so the FD side ran without ECP centres)
+          const Basis m = displaced(c, A, x, step[s], cs);
+          const Vec U = ecp(m, cs, opts(8));
           for (std::size_t e = 0; e < nn; ++e) f[e] += wt[s] * U[e];
         }
         for (std::size_t e = 0; e < nn; ++e) f[e] /= 12.0 * h;
