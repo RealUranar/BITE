@@ -10,12 +10,18 @@
 // Hermite-space potentials of all points into the
 // contracted (spherical) AO blocks (dense: A[point][row]; contracted: transposed At[row][point], so that the
 // products with F run along the points).
+// PointPotentialPlan holds the pair data of EVERY shell pair (packed lower triangle) and the pair envelopes; a
+// call with a plan forms the same surviving-pair list and the same chunk boundaries as a call without one and only
+// takes the pair data from the plan instead of building them, so the arithmetic is the same: bit-identical.
 #include "bite/point_potential.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -30,19 +36,38 @@
 #include "md/hermite_point_batch.hpp"
 
 namespace bite {
+
+/// Pair data of every shell pair (i >= j) at packed index i (i + 1) / 2 + j, built once (see file header).
+struct PointPotentialPlan::Impl {
+  Basis basis;
+  drv::ctr::Shells S;  // views into basis (Impl is never moved: it lives behind a unique_ptr)
+  std::vector<drv::PairEnvelope> env;
+  std::vector<std::unique_ptr<kernel::Workspace>> arena;  // own arenas: not taken from the process-wide pool
+  std::vector<kernel::ShellPairData> pd;
+  std::vector<kernel::ShellPairData> deriv;  // empty unless built with_gradient
+  bool gradient = false;
+
+  Impl(const Basis& b, bool with_gradient, const ExecOptions& opt);
+};
+
+const PointPotentialPlan::Impl& plan_impl(const PointPotentialPlan& p) noexcept { return *p.impl_; }
+
 namespace {
 
 using drv::ThreadState;
 using drv::ctr::Shells;
 using kernel::Workspace;
 using std::size_t;
+using Plan = PointPotentialPlan::Impl;
 
 constexpr size_t kBlock = 128;                       // points per task
 constexpr size_t kChunkDoubles = size_t{1} << 25;    // estimated pair-data doubles built at a time (256 MiB)
+std::atomic<size_t> g_chunk_doubles{kChunkDoubles};  // test hook drv::set_point_potential_chunk_doubles
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kHessianShifts[][3] = {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}};
 
 inline size_t sz(int n) { return static_cast<size_t>(n); }
+inline size_t packed(size_t i, size_t j) { return i * (i + 1) / 2 + j; }
 
 struct PairInfo {
   std::uint32_t i, j;
@@ -51,10 +76,15 @@ struct PairInfo {
 
 enum class PointMode { Potential, Hessian, ContractedHessian };
 
+constexpr unsigned kGradNeed = kernel::kPairNeedA | kernel::kPairNeedB | kernel::kPairNeedCombined;
+
 // For Potential, F is an optional grid-by-AO matrix. For ContractedHessian, F is the AO density.
+// plan (optional): pair data and envelopes prebuilt for basis == plan->basis.
 template <PointMode mode = PointMode::Potential>
-void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt) {
-  const Shells S(basis);
+void run(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt,
+         const Plan* plan = nullptr) {
+  std::optional<Shells> own_shells;
+  const Shells& S = plan ? plan->S : own_shells.emplace(basis);
   const size_t n = S.nbf, ns = S.size();
   constexpr bool hessian = mode != PointMode::Potential;
   constexpr bool contracted_hessian = mode == PointMode::ContractedHessian;
@@ -84,18 +114,21 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
   const double fglob = dense ? 1.0 : *std::max_element(fblk.begin(), fblk.end());
 
   // Shell pairs in natural order, with the point-independent bound when screening is active.
-  std::vector<drv::Envelope> env(tau > 0.0 ? ns : 0);
+  std::vector<drv::Envelope> env(tau > 0.0 && !plan ? ns : 0);
   for (size_t s = 0; s < env.size(); ++s) env[s] = drv::shell_envelope(S.v[s], S.ang);
   std::vector<PairInfo> pairs;
+  const size_t chunk_cap = g_chunk_doubles.load(std::memory_order_relaxed);
   std::vector<size_t> chunk{0};
   size_t acc = 0;
   for (size_t i = 0; i < ns; ++i)
     for (size_t j = 0; j <= i; ++j) {
-      const drv::PairEnvelope pe = env.empty() ? drv::PairEnvelope{} : drv::pair_envelope(env[i], env[j]);
+      const drv::PairEnvelope pe = tau <= 0.0 ? drv::PairEnvelope{}
+                                   : plan     ? plan->env[packed(i, j)]
+                                              : drv::pair_envelope(env[i], env[j]);
       if (tau > 0.0 && pe.S * 2.0 * std::sqrt(pe.p / kPi) * fglob < tau) continue;
       pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), pe});
       acc += sz(S.v[i].nprim * S.v[j].nprim * md::nherm(S.v[i].l + S.v[j].l)) * (S.dim[i] * S.dim[j] + 4);
-      if (acc >= kChunkDoubles) {
+      if (acc >= chunk_cap) {
         chunk.push_back(pairs.size());
         acc = 0;
       }
@@ -105,15 +138,22 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
   const double omega = opt.omega;
   for (size_t c = 0; c + 1 < chunk.size(); ++c) {
     const size_t c0 = chunk[c], c1 = chunk[c + 1];
-    // shortcut: pair data are rebuilt per call and chunk (profile: 0.3 % of the time at 4000 points, def2-SVP, 1 thread); a caller-held pair table would save it across SCF steps, upgrade if profiles at small point counts show it.
-    std::vector<drv::PooledArena> arena(static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
-    std::vector<kernel::ShellPairData> pd(c1 - c0);
+    // Without a plan the pair data are rebuilt per call and chunk (benzene / def2-SVP, 1 thread: about half of a
+    // one-point call, 2 % at 512 points); PointPotentialPlan keeps them across calls.
+    std::vector<drv::PooledArena> arena(plan ? 0 : static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
+    std::vector<kernel::ShellPairData> own(plan ? 0 : c1 - c0);
+    std::vector<const kernel::ShellPairData*> pd(c1 - c0);
     std::vector<std::vector<double>> density_h(contracted_hessian ? c1 - c0 : 0);
-    drv::parallel_for(c1 - c0, opt.nthreads, [&](size_t q, ThreadState& st) {
+    if (plan)
+      for (size_t q = 0; q < c1 - c0; ++q) pd[q] = &plan->pd[packed(pairs[c0 + q].i, pairs[c0 + q].j)];
+    if (!plan || contracted_hessian) drv::parallel_for(c1 - c0, opt.nthreads, [&](size_t q, ThreadState& st) {
       const PairInfo& p = pairs[c0 + q];
-      pd[q] = kernel::make_shell_pair_data(S.v[p.i], S.v[p.j], S.ang, *arena[static_cast<size_t>(st.tid)]);
+      if (!plan) {
+        own[q] = kernel::make_shell_pair_data(S.v[p.i], S.v[p.j], S.ang, *arena[static_cast<size_t>(st.tid)]);
+        pd[q] = &own[q];
+      }
       if constexpr (contracted_hessian) {
-        const auto& d = pd[q];
+        const auto& d = *pd[q];
         if (d.nprim == 0) return;
         const size_t oa = S.v[p.i].offset, ob = S.v[p.j].offset, da = S.dim[p.i], db = S.dim[p.j];
         const bool diag = p.i == p.j;
@@ -161,7 +201,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
       for (size_t q = c0; q < c1; ++q) {
         const PairInfo& pi = pairs[q];
         const double cap = tau > 0.0 ? 2.0 * std::sqrt(pi.env.p / kPi) : 0.0;
-        const kernel::ShellPairData& d = pd[q - c0];
+        const kernel::ShellPairData& d = *pd[q - c0];
         if (d.nprim == 0) continue;
         if constexpr (contracted_hessian)
           if (density_h[q - c0].empty()) continue;
@@ -283,7 +323,8 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
       }
       if (!dense)
         for (size_t i = 0; i < nb; ++i)
-          for (size_t f = 0; f < n; ++f) out[(g0 + i) * n + f] = Gt[f * nb + i];
+          // += (out was zeroed): with more than one pair chunk every chunk adds its pairs (an = kept only the last)
+          for (size_t f = 0; f < n; ++f) out[(g0 + i) * n + f] += Gt[f * nb + i];
     });
   }
 }
@@ -353,11 +394,14 @@ std::vector<double> contract_point_potential(const Basis& basis, std::span<const
   return r;
 }
 
-void contract_point_potential_gradient(const Basis& basis, std::span<const double> points,
-                                       std::span<const double> left, std::span<const double> right,
-                                       std::span<double> basis_gradient, std::span<double> point_gradient,
-                                       const ExecOptions& opt) {
-  const Shells S(basis);
+namespace {
+
+// plan (optional, built with_gradient): derivative pair data at the packed pair index (= the position in pairs).
+void gradient_run(const Basis& basis, std::span<const double> points, std::span<const double> left,
+                  std::span<const double> right, std::span<double> basis_gradient, std::span<double> point_gradient,
+                  const ExecOptions& opt, const Plan* plan) {
+  std::optional<Shells> own_shells;
+  const Shells& S = plan ? plan->S : own_shells.emplace(basis);
   const size_t n = S.nbf, np = points.size() / 3, natom = basis_gradient.size() / 3;
   const size_t factor_size = detail::result_size({np, n});
   if (points.size() % 3 || basis_gradient.size() % 3 || point_gradient.size() != points.size() ||
@@ -374,6 +418,7 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
   if (np == 0 || n == 0) return;
 
   std::vector<ShellPair> pairs;
+  const size_t chunk_cap = g_chunk_doubles.load(std::memory_order_relaxed);
   std::vector<size_t> chunks{0};
   size_t used = 0;
   for (size_t i = 0; i < S.size(); ++i)
@@ -382,11 +427,11 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
       // Approximate storage for the base pair and combined derivative view.
       const size_t cost = detail::result_size(
           {sz(a.nprim), sz(b.nprim), sz(md::nherm(a.l + b.l + 1)), 7, S.dim[i] * S.dim[j] + 8});
-      if (used && cost > kChunkDoubles - used) {
+      if (used && cost > chunk_cap - used) {
         chunks.push_back(pairs.size());
         used = 0;
       }
-      used += std::min(cost, kChunkDoubles);
+      used += std::min(cost, chunk_cap);
       pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
     }
   chunks.push_back(pairs.size());
@@ -396,14 +441,13 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
   auto partial = detail::result_buffer({partitions, basis_gradient.size()});
   for (size_t chunk = 0; chunk + 1 < chunks.size(); ++chunk) {
     const size_t first = chunks[chunk], count = chunks[chunk + 1] - first;
-    std::vector<drv::PooledArena> arena(static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
-    std::vector<kernel::ShellPairData> deriv(count);
-    drv::parallel_for(count, opt.nthreads, [&](size_t q, ThreadState& st) {
+    std::vector<drv::PooledArena> arena(plan ? 0 : static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
+    std::vector<kernel::ShellPairData> own(plan ? 0 : count);
+    const kernel::ShellPairData* deriv = plan ? plan->deriv.data() + first : own.data();
+    if (!plan) drv::parallel_for(count, opt.nthreads, [&](size_t q, ThreadState& st) {
       const auto [i, j] = pairs[first + q];
-      deriv[q] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang,
-                                       kernel::kPairNeedA | kernel::kPairNeedB | kernel::kPairNeedCombined,
-                                       *arena[static_cast<size_t>(st.tid)]).dab;
-      if (detail::result_size({sz(deriv[q].nprim), sz(deriv[q].nherm)}) > sz(std::numeric_limits<int>::max()))
+      own[q] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang, kGradNeed, *arena[static_cast<size_t>(st.tid)]).dab;
+      if (detail::result_size({sz(own[q].nprim), sz(own[q].nherm)}) > sz(std::numeric_limits<int>::max()))
         throw std::length_error("bite::contract_point_potential_gradient: shell pair exceeds BLAS integer range");
     });
 
@@ -461,6 +505,112 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
   for (size_t task = 0; task < partitions; ++task)
     for (size_t i = 0; i < basis_gradient.size(); ++i)
       basis_gradient[i] += partial[task * basis_gradient.size() + i];
+}
+
+}  // namespace
+
+void contract_point_potential_gradient(const Basis& basis, std::span<const double> points,
+                                       std::span<const double> left, std::span<const double> right,
+                                       std::span<double> basis_gradient, std::span<double> point_gradient,
+                                       const ExecOptions& opt) {
+  gradient_run(basis, points, left, right, basis_gradient, point_gradient, opt, nullptr);
+}
+
+// ---- PointPotentialPlan ------------------------------------------------------------------------------------------
+
+PointPotentialPlan::Impl::Impl(const Basis& b, bool with_gradient, const ExecOptions& opt)
+    : basis(b), S(basis), gradient(with_gradient) {
+  const size_t ns = S.size(), np = ns * (ns + 1) / 2;
+  if (with_gradient)
+    for (const ShellView& shell : S.v)
+      if (shell.l > kernel::deriv_max_l)
+        throw std::invalid_argument("bite::PointPotentialPlan: shell angular momentum exceeds derivative limit");
+  std::vector<drv::Envelope> e(ns);
+  for (size_t s = 0; s < ns; ++s) e[s] = drv::shell_envelope(S.v[s], S.ang);
+  env.resize(np);
+  for (size_t i = 0; i < ns; ++i)
+    for (size_t j = 0; j <= i; ++j) env[packed(i, j)] = drv::pair_envelope(e[i], e[j]);
+  // shortcut: the plan keeps the pair data of every shell pair, without the 256 MiB chunk cap of the calls without a
+  // plan and without dropping pairs that the screening of every call would skip; a memory cap (remaining chunks
+  // rebuilt per call) is the upgrade if a consumer needs plans for large bases (backlog row 7).
+  arena.resize(static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
+  for (auto& a : arena) a = std::make_unique<Workspace>();
+  pd.resize(np);
+  deriv.resize(with_gradient ? np : 0);
+  std::vector<std::uint32_t> row(np);  // shell i of packed pair k
+  for (size_t i = 0, k = 0; i < ns; ++i)
+    for (size_t j = 0; j <= i; ++j) row[k++] = static_cast<std::uint32_t>(i);
+  drv::parallel_for(np, opt.nthreads, [&](size_t k, ThreadState& st) {
+    const size_t i = row[k], j = k - packed(i, 0);
+    Workspace& ws = *arena[static_cast<size_t>(st.tid)];
+    pd[k] = kernel::make_shell_pair_data(S.v[i], S.v[j], S.ang, ws);
+    if (with_gradient) {
+      deriv[k] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang, kGradNeed, ws).dab;
+      if (detail::result_size({sz(deriv[k].nprim), sz(deriv[k].nherm)}) > sz(std::numeric_limits<int>::max()))
+        throw std::length_error("bite::PointPotentialPlan: shell pair exceeds BLAS integer range");
+    }
+  });
+}
+
+PointPotentialPlan::PointPotentialPlan(const Basis& basis, bool with_gradient, const ExecOptions& opt)
+    : impl_(std::make_unique<const Impl>(basis, with_gradient, opt)) {}
+PointPotentialPlan::~PointPotentialPlan() = default;
+PointPotentialPlan::PointPotentialPlan(PointPotentialPlan&&) noexcept = default;
+PointPotentialPlan& PointPotentialPlan::operator=(PointPotentialPlan&&) noexcept = default;
+
+const Basis& PointPotentialPlan::basis() const noexcept { return impl_->basis; }
+bool PointPotentialPlan::has_gradient() const noexcept { return impl_->gradient; }
+std::size_t PointPotentialPlan::memory_bytes() const noexcept {
+  size_t d = 0;
+  for (const auto& a : impl_->arena) d += a->capacity();
+  return sizeof(double) * d + sizeof(drv::PairEnvelope) * impl_->env.size() +
+         sizeof(kernel::ShellPairData) * (impl_->pd.size() + impl_->deriv.size());
+}
+
+void point_potential(const PointPotentialPlan& plan, std::size_t npts, const double* points, double* out,
+                     const ExecOptions& opt) {
+  const Plan& p = plan_impl(plan);
+  run(p.basis, npts, points, nullptr, out, opt, &p);
+}
+
+std::vector<double> point_potential(const PointPotentialPlan& plan, std::span<const double> points,
+                                    const ExecOptions& opt) {
+  const size_t np = npoints(points), n = plan.basis().nbf();
+  auto r = detail::result_buffer({np, n, n});
+  point_potential(plan, np, points.data(), r.data(), opt);
+  return r;
+}
+
+void contract_point_potential(const PointPotentialPlan& plan, std::size_t npts, const double* points, const double* F,
+                              double* G, const ExecOptions& opt) {
+  const Plan& p = plan_impl(plan);
+  if (F == nullptr && npts * p.basis.nbf() != 0) throw std::invalid_argument("bite: F pointer is null");
+  if (npts * p.basis.nbf() == 0) return;
+  run(p.basis, npts, points, F, G, opt, &p);
+}
+
+std::vector<double> contract_point_potential(const PointPotentialPlan& plan, std::span<const double> points,
+                                             std::span<const double> F, const ExecOptions& opt) {
+  const size_t np = npoints(points), n = plan.basis().nbf();
+  if (F.size() != detail::result_size({np, n}))
+    throw std::invalid_argument("bite::contract_point_potential: F.size() must be npts * nbf");
+  auto r = detail::result_buffer({np, n});
+  contract_point_potential(plan, np, points.data(), F.data(), r.data(), opt);
+  return r;
+}
+
+void contract_point_potential_gradient(const PointPotentialPlan& plan, std::span<const double> points,
+                                       std::span<const double> left, std::span<const double> right,
+                                       std::span<double> basis_gradient, std::span<double> point_gradient,
+                                       const ExecOptions& opt) {
+  const Plan& p = plan_impl(plan);
+  if (!p.gradient)
+    throw std::invalid_argument("bite::contract_point_potential_gradient: plan built without with_gradient");
+  gradient_run(p.basis, points, left, right, basis_gradient, point_gradient, opt, &p);
+}
+
+void drv::set_point_potential_chunk_doubles(std::size_t doubles) {
+  g_chunk_doubles.store(doubles ? doubles : kChunkDoubles, std::memory_order_relaxed);
 }
 
 }  // namespace bite

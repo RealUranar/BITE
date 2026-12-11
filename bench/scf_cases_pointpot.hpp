@@ -49,4 +49,29 @@ void scf_cases_pointpot(Ctx& c) {
              [&](int nt, double* A) { point_potential(b, np, P.data(), A, opt_nt(nt)); },
              {});
   }
+  // Many small calls (issue #29): 512 points per timed run in calls of k points, as a COSX build in small batches or
+  // an electrostatic potential point by point. The PointPotentialPlan is built once, outside the timed run.
+  {
+    const auto mol = testing::benzene();
+    const Basis b = load_basis(mol, "def2-svp");
+    const PointPotentialPlan plan(b, /*with_gradient=*/true);
+    const std::size_t n = b.nbf(), np = 512, natom = mol.size();
+    const std::vector<double> P = make_pts(mol, np);
+    std::vector<double> F(np * n), ga(3 * natom);
+    for (std::size_t i = 0; i < F.size(); ++i) F[i] = std::sin(0.37 * static_cast<double>(i) + 0.1);
+    for (std::size_t k : {1, 8, 64, 512})
+      scf_case(c, "pointpot small calls contract benzene/def2-SVP 512pt in " + std::to_string(k) + "pt", np * n,
+               static_cast<double>(np), "pt", {1, 8}, [&](int nt, double* G) {
+                 for (std::size_t g = 0; g < np; g += k)
+                   contract_point_potential(plan, k, P.data() + 3 * g, F.data() + g * n, G + g * n, opt_nt(nt));
+               }, {});
+    for (std::size_t k : {8, 64})
+      scf_case(c, "pointpot small calls gradient benzene/def2-SVP 512pt in " + std::to_string(k) + "pt", 3 * np,
+               static_cast<double>(np), "pt", {1, 8}, [&](int nt, double* out) {
+                 for (std::size_t g = 0; g < np; g += k) {
+                   const std::span<const double> f(F.data() + g * n, k * n), p(P.data() + 3 * g, 3 * k);
+                   contract_point_potential_gradient(plan, p, f, f, ga, std::span<double>(out + 3 * g, 3 * k), opt_nt(nt));
+                 }
+               }, {});
+  }
 }

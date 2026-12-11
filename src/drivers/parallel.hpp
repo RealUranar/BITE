@@ -215,6 +215,9 @@ std::size_t retained_bytes();
 /// Test hook (drivers.cpp): coulomb_4c behaves as if its packed scratch buffer could not be allocated and
 /// takes the direct-scatter fallback. Not for production use.
 void force_4c_fallback(bool on);
+/// Test hook (point_potential.cpp): pair-data doubles per chunk of the point-potential drivers; 0 restores the
+/// default (256 MiB). Small values force many chunks on small bases. Not for production use.
+void set_point_potential_chunk_doubles(std::size_t doubles);
 
 /// A Workspace taken from (and returned to) detail::ArenaPool.
 class PooledArena {
