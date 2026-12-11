@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <limits>
 #include <random>
+#include <thread>
 #include "common/portable_random.hpp"
 #include <vector>
 
@@ -289,4 +290,87 @@ TEST_CASE("density-contracted point Hessian handles empty bases and antisymmetri
   const Basis basis({{1, {}, {0.8}, {1.0}}}, Angular::Cartesian);
   const Vec antisymmetric{0.0, 0.25, -0.5, -0.25, 0.0, 1.0, 0.5, -1.0, 0.0};
   CHECK(contract_point_potential_hessian(basis, points, antisymmetric) == zero);
+}
+
+TEST_CASE("PointPotentialPlan: bit-identical to the calls without a plan (values, gradient, omega, threads)") {
+  const std::vector<Atom> atoms = ammonia();
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis b = load_basis(atoms, "def2-svp", ang);
+    const std::size_t n = b.nbf();
+    const PointPotentialPlan plan(b, /*with_gradient=*/true, with(0.0, true, 3));
+    CHECK(plan.has_gradient());
+    CHECK(plan.memory_bytes() > 0);
+    CHECK(plan.basis().nbf() == n);
+    Vec pts;
+    std::mt19937_64 rng(61);
+    bite::testing::uniform_real_distribution<double> u(-4.0, 4.0);
+    for (int i = 0; i < 3 * 300; ++i) pts.push_back(u(rng));  // > two point blocks
+    const Vec F = random_f(pts.size() / 3, n, 8), F2 = random_f(pts.size() / 3, n, 9);
+    for (double omega : {0.0, 0.4, -0.4})
+      for (bool screen : {true, false})
+        for (int nt : {1, 3}) {
+          const ExecOptions o = with(omega, screen, nt);
+          CAPTURE(omega);
+          CAPTURE(screen);
+          CAPTURE(nt);
+          for (std::size_t np : {std::size_t{1}, std::size_t{8}, std::size_t{300}}) {
+            const std::span<const double> p(pts.data(), 3 * np);
+            const std::span<const double> f(F.data(), np * n), f2(F2.data(), np * n);
+            CHECK(bit_equal(contract_point_potential(b, p, f, o), contract_point_potential(plan, p, f, o)));
+            if (np <= 8) CHECK(bit_equal(point_potential(b, p, o), point_potential(plan, p, o)));
+            Vec ga(3 * atoms.size()), gp(3 * np), ha(3 * atoms.size()), hp(3 * np);
+            contract_point_potential_gradient(b, p, f, f2, ga, gp, o);
+            contract_point_potential_gradient(plan, p, f, f2, ha, hp, o);
+            CHECK(bit_equal(ga, ha));
+            CHECK(bit_equal(gp, hp));
+          }
+        }
+  }
+}
+
+TEST_CASE("PointPotentialPlan: one plan used by several threads at once") {
+  const Basis b = load_basis(ammonia(), "def2-svp");
+  const std::size_t n = b.nbf();
+  const PointPotentialPlan plan(b);
+  constexpr int kThreads = 6;
+  std::vector<Vec> pts(kThreads), F(kThreads), ref(kThreads), got(kThreads);
+  for (int t = 0; t < kThreads; ++t) {
+    std::mt19937_64 rng(70 + static_cast<std::uint64_t>(t));
+    bite::testing::uniform_real_distribution<double> u(-3.0, 3.0);
+    for (int i = 0; i < 3 * (5 + 40 * t); ++i) pts[t].push_back(u(rng));
+    F[t] = random_f(pts[t].size() / 3, n, 80 + static_cast<std::uint64_t>(t));
+    ref[t] = contract_point_potential(b, pts[t], F[t], with(t % 2 ? -0.3 : 0.0, true, 1));
+  }
+  std::vector<std::thread> pool;
+  for (int t = 0; t < kThreads; ++t)
+    pool.emplace_back([&, t] {
+      for (int rep = 0; rep < 3; ++rep)
+        got[t] = contract_point_potential(plan, pts[t], F[t], with(t % 2 ? -0.3 : 0.0, true, 1 + t % 2));
+    });
+  for (auto& th : pool) th.join();
+  for (int t = 0; t < kThreads; ++t) CHECK(bit_equal(ref[t], got[t]));
+}
+
+TEST_CASE("PointPotentialPlan: argument checks, empty basis, move") {
+  const Vec points{0.1, 0.2, 0.3};
+  const Basis empty({}, Angular::Cartesian);
+  const PointPotentialPlan pe(empty, true);
+  CHECK(point_potential(pe, points).empty());
+  Vec atoms(3, 1.0), grid(3, 1.0);
+  contract_point_potential_gradient(pe, points, {}, {}, atoms, grid);
+  CHECK(atoms == Vec(3, 0.0));
+  CHECK(grid == Vec(3, 0.0));
+  const Basis b = load_basis(h2(), "sto-3g");
+  PointPotentialPlan values_only(b);
+  CHECK_FALSE(values_only.has_gradient());
+  Vec ga(6), gp(3);
+  const Vec f(b.nbf(), 0.5);
+  CHECK_THROWS_AS(contract_point_potential_gradient(values_only, points, f, f, ga, gp), std::invalid_argument);
+  CHECK_THROWS_AS(contract_point_potential(values_only, Vec{0.1, 0.2}, Vec{}), std::invalid_argument);
+  const PointPotentialPlan moved(std::move(values_only));
+  CHECK(bit_equal(point_potential(moved, points), point_potential(b, points)));
+  std::mt19937_64 rng(91);
+  const Basis high = random_basis(rng, {{10, 1, 1}}, Angular::Spherical);
+  CHECK_NOTHROW((PointPotentialPlan{high}));
+  CHECK_THROWS_AS((PointPotentialPlan{high, true}), std::invalid_argument);
 }

@@ -601,6 +601,7 @@ stored J/K and the four-centre gradient. The C++ headers describe layouts, signs
 | `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. For Coulomb the trace is the contact term, -4π times the density at the point, not zero; subtract a third of it from the diagonal for the traceless tensor. The derivative evaluates every shell pair and supports the same `omega` values. |
 | `point_potential.hpp` | `contract_point_potential_hessian` | Electronic electric-field gradient for a single AO density. Output is `[point][xx,xy,xz,yy,yz,zz]`. Projects the density once per shell pair and contracts directly in the Hermite basis. |
 | `point_potential.hpp` | `contract_point_potential_gradient` | Analytic integral contribution to the COSX gradient for two grid-by-AO factors. Returns the basis-centre response by atom and the operator response by point. |
+| `point_potential.hpp` | `PointPotentialPlan` | The shell-pair data of `point_potential`, `contract_point_potential` and `contract_point_potential_gradient`, built once per basis for many calls with few points each (see below). Overloads taking the plan instead of the basis give bit-identical results. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load`; `min_stream_buffer_bytes`, `open_streaming`, `create_streaming` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds. The streaming forms keep the values in a file and read them back on every `contract` with at most `buffer_bytes` in memory (bit-identical results), for tensors larger than RAM |
@@ -626,6 +627,30 @@ derivative to the atom that owns each point. Complete the response with
 positive sign for motion of the grid point and a negative sign for motion of the AO centre.
 The grid weight response and any overlap-fitting response belong to the caller's quadrature
 and choice of factors. Apply the exchange prefactor once to the complete result.
+
+### Many point-potential calls with few points each
+
+Each call without a plan rebuilds the shell-pair data of the basis first. For benzene / def2-SVP on one thread
+that is about 0.7 ms, about half of a call with one point, 40 % at 8 points and 2 % at 512 points. A caller that
+makes many small calls (COSX in small grid batches, an electrostatic potential point by point) builds a
+`bite::PointPotentialPlan` once per basis and passes it instead of the basis:
+
+```cpp
+const bite::PointPotentialPlan plan(orb, /*with_gradient=*/true);    // once per basis (geometry)
+for (const auto& batch : batches)                                   // any number of calls, any omega
+  bite::contract_point_potential(plan, batch.points, batch.F);
+```
+
+The results are bit-identical to the calls with the basis, for every `omega`, screening threshold and thread
+count, because the calls form the same pair list and chunks and only skip the rebuild. The plan copies the basis.
+`omega` and screening stay per call. One plan can be used by several threads at once; it is never changed after
+construction. `with_gradient = true` also keeps the derivative pair data for
+`contract_point_potential_gradient` (all shells `l <= 9`). The plan holds the pair data of every shell pair,
+reported by `memory_bytes()` (benzene / def2-SVP: 4 MB, 33 MB with the gradient data); a call without a plan
+builds at most 256 MiB of them at a time. Building a plan costs about as much as three to four calls' rebuilds
+(fresh memory). Build a new plan when the geometry changes. With the plan, a one-point call takes 0.52 of the time
+without it, an 8-point call 0.59, a 64-point call 0.86 and a 512-point call 0.98 (benzene / def2-SVP, one
+thread; `docs/benchmarks.md`, issue #29).
 
 Examples for water / def2-SVP with `n = 24` basis functions.
 

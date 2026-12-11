@@ -1184,3 +1184,41 @@ the loop control. `ab.sh`, AKL008 shared node, n = 10 (`bench/20261211-001215-i3
 | `StoredJK::contract` benzene def2-SVP | 1.60 (1 thread), 1.59 (8) | 1.028 [1.010, 1.045], slower | 1.032 [1.028, 1.036], slower |
 | `StoredJK::contract` water cc-pVTZ | 1.62 (1 thread), 1.60 (8) | 1.005 [0.990, 1.020] | 1.008 [0.991, 1.024] |
 | `StoredJK::contract` benzene, symmetric density | 1.00 | 1.023 [1.013, 1.033], slower | 1.035 [1.007, 1.063], slower |
+
+## AKL007, 2026-12-11: `PointPotentialPlan` for many small point-potential calls (backlog row 7)
+
+Without a plan every `point_potential` / `contract_point_potential` / `contract_point_potential_gradient` call rebuilds
+the shell-pair data. Set-up share of one call (head node, same binary, one thread pinned, minimum of 30-300 calls;
+set-up timed as the pair list and pair data alone): benzene / def2-SVP 50 % at 1 point, 41 % at 8, 13 % at 64, 2 % at
+512; decane / def2-SVP 72 %, 59 %, 21 %, 3 %. `PointPotentialPlan` builds the data once per basis; the overloads
+taking it give bit-identical values and gradients (tests: omega 0 / 0.4 / -0.4, screening on / off, 1 and 3 threads,
+six threads sharing one plan). Same binary, plan against no plan, one call of k points (head node, one sitting):
+
+| k points | benzene 1 thread | decane 1 thread | benzene 8 threads |
+|---|---|---|---|
+| 1 | 0.52 | 0.57 | 0.82 |
+| 8 | 0.59 | 0.63 | 0.82 |
+| 64 | 0.86 | 0.86 | 0.95 |
+| 512 | 0.98 | 0.97 | 0.98 |
+
+Plan size and build time: benzene 4 MB / 2.5 ms (with gradient data 33 MB / 13 ms), decane 34 MB / 11 ms (100 MB /
+76 ms), one thread. `ab.sh`, new bench cases "pointpot small calls" (512 points per run in calls of k points, plan
+built outside the timed run; the old side is integration-w3 plus the same cases without a plan, branch
+`claude/i29-pointpot-base`), AKL008 shared node, n = 10 (`bench/20261211-013257-i29-pointpot`), new / old with 95 %
+interval:
+
+| case | 1 thread | 8 threads |
+|---|---|---|
+| contract, calls of 1 point | 0.553 [0.544, 0.561] | 0.654 [0.639, 0.670] |
+| contract, calls of 8 points | 0.619 [0.610, 0.629] | 0.659 [0.639, 0.680] |
+| contract, calls of 64 points | 0.689 [0.658, 0.721] | 0.755 [0.725, 0.786] |
+| contract, one call of 512 points | 0.763 [0.738, 0.789] | 0.893 [0.798, 0.999] |
+| gradient, calls of 8 points | 0.262 [0.254, 0.271] | 0.610 [0.592, 0.629] |
+| gradient, calls of 64 points | 0.619 [0.603, 0.635] | 0.729 [0.717, 0.741] |
+
+The 0.76 at 512 points on the shared node is far below the 0.98 of the same-binary run on the head node (the
+set-up there is 2 % of the call); the no-plan side writes 4 MB of fresh pair data per call, which a shared node with
+other jobs on the same L3 seems to penalise more. Treat it as node-specific. With 8 threads the gain is smaller
+because the set-up is parallel while one call of up to 128 points is one task. The same change fixes
+`contract_point_potential` for bases whose pair data exceed one 256 MiB chunk: each chunk overwrote `G` instead of
+adding to it (only the last chunk's pairs survived); no test basis reaches that size.
