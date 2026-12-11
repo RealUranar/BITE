@@ -1588,3 +1588,44 @@ Suite `contracted`, filter `jkfit` (`bench/20261211-084422-i44-final-ctr`, 1 / 8
 0.864 [0.795, 0.940]. 18 faster, 0 slower, 12 no difference (all of them 8 or 32 threads on the shared node).
 Quick n = 3 run of the second step (shared node): the scatter order against the tables alone 0.941-0.948 (3 faster,
 TZVP 8 threads inside the interval).
+
+## AKL007, 2026-12-11: `StoredJK::contract` per-row kernels (I46, backlog row 13)
+
+J and K were already one pass per stored block (J then K on the same block, the values read from L1 the second
+time). Hardware counters (perf_event_open in a scratch build, P1_test J + K, 1 thread, AKL008): IPC 2.06, 570
+instructions per quartet, of which about 270 are the kernel arithmetic (static count of the 81 kernels weighted by
+the quartet shape histogram: 15.6 M quartets, 69 % of them with at most 15 values); 55 % retiring, 12 % front-end
+bound, 7 % bad speculation, 8.5 % of cycles stalled on memory. The other half was per-quartet overhead: the flags,
+threshold and row data reloaded through the lambda captures, address set-up of the density loop, and a call of a
+per-run kernel every 1.4 kets. Change: with one symmetric density and the values in memory, each bra row of s / p /
+d shells runs in one out-of-line function per bra shape (`row_one`, 9 instantiations) that holds the row data in
+locals and jumps per quartet into the nine ket-shape kernels inlined there (a precomputed shape byte per ket pair).
+The arithmetic is that of the previous kernels: all 110 outputs of the I41 comparison set (water cc-pVTZ, benzene /
+decane / P1_test def2-SVP, ethane def2-TZVP; J, K, J + K, screening off, difference density, two non-symmetric
+densities; 1 and 8 threads) bit-identical to the old build, 1 and 8 threads bit-identical. Storage and file format
+unchanged; several densities, non-symmetric densities and streamed values keep the per-run kernels.
+
+Tried and not kept (quick runs, n = 2-3, P1_test J + K): exchange update as element-wise FMAs over the whole ket
+row with the density spread over the lanes (worst deviation 1.8e-16) 1.005 / 0.995, no difference: clang already
+SLP-vectorises the old kernels, and the lane form needs more instructions (pppp 813 against 465); software prefetch
+of the values 2 KB ahead, every line 1.09 / 1.10 slower, one line per quartet 1.02 / 1.04; values read from an
+L2-resident window instead of the 3.2 GB store (diagnostic, wrong results) 0.91, so memory is not the limit; J / K
+mode as a template parameter (27 row functions) 0.790 / 0.781 against 0.782 / 0.808 without, no difference.
+
+`ab.sh`, AKL009 / AKL010 shared nodes (load about 65), n = 10, old = integration-w7 4215677,
+`bench/20261211-104031-i46-final` and `-104046-i46-final-sjk`; new / old with 95 % interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| J + K P1_test def2-SVP | 0.809 [0.787, 0.831] (1.390 -> 1.111 s) | 0.824 [0.774, 0.878] (0.216 -> 0.172 s) |
+| J + K benzene def2-SVP | 0.897 [0.868, 0.928] (77.6 -> 68.3 ms) | 0.857 [0.813, 0.904] |
+| J / K only, benzene | 0.780 / 0.785 | 0.853 / 0.800 |
+| J + K water cc-pVTZ | 0.929 [0.877, 0.983] | 0.945 [0.898, 0.996] |
+| J / K only, water | 1.072 [0.880, 1.307] no difference / 0.938 | 1.037 [0.873, 1.231] no difference / 0.936 |
+| `nonsymmetric_k`, symmetric D, benzene / water | 0.810 / 0.940 | 0.800 / 0.944 (no difference) |
+| `nonsymmetric_k`, two non-symmetric D, benzene / water (unchanged path) | 1.014 / 1.021, no difference | 1.039 / 1.059, no difference |
+| `stored_jk contract D` / `dD` benzene | 0.794 / 0.787 | 0.786 / 0.798 |
+| `stored_jk contract D` / `dD` water | 0.917 / 0.914 | 0.957 / 0.924 |
+
+23 of 30 rows faster, none slower. Quick exclusive-node run (AKL008, n = 3): P1_test 0.782 [0.766, 0.799] and
+0.808 [0.756, 0.864].
