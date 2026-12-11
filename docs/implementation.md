@@ -196,12 +196,12 @@ The division by $2T$ uses a double-double reciprocal $1/(2T) = r_\mathrm{hi} + r
 
 **Mathematics.** The same two branches. In addition, the default variant `boys_batch_simd` uses Taylor steps only at "anchor" orders $m = m_\mathrm{max}$ and the multiples of 8 below it, and fills the orders in between by the downward recursion $F_m = (2T F_{m+1} + e^{-T})/(2m+1)$. Between anchors there are at most 7 steps, so errors cannot accumulate. For $m_\mathrm{max} < 6$ it uses Taylor at every order. The variant `boys_batch_simd_exact` uses Taylor at every order in the scalar operation sequence and is bit-identical to `boys()` on the grid branch.
 
-Source: `src/math/boys_simd.cpp` lines 295–311
+Source: `src/math/boys_simd.cpp` lines 298–314
 ```cpp
   if (all_grid) {
-    grid_vec<Fast, NV>(tab, mmax, T, F, ldf);
+    grid_vec<Fast, NV>(tab, mmin, mmax, T, F, ldf);
   } else if (!any_grid) {
-    asym_vec<Fast, false, NV>(mmax, T, F, ldf, g);
+    asym_vec<Fast, false, NV>(mmin, mmax, T, F, ldf, g);
   } else {
     // Large-T branch first (its long dependency chains then overlap with the independent grid
     // work), the grid results are blended in.
@@ -212,8 +212,8 @@ Source: `src/math/boys_simd.cpp` lines 295–311
       Ta[j] = simd::select(g[j], set1(tsw), T[j]);
       a[j] = simd::mask_not(g[j]);
     }
-    asym_vec<Fast, false, NV>(mmax, Ta, F, ldf, nullptr);
-    grid_vec<Fast, NV, true>(tab, mmax, Tg, F, ldf, a);
+    asym_vec<Fast, false, NV>(mmin, mmax, Ta, F, ldf, nullptr);
+    grid_vec<Fast, NV, true>(tab, mmin, mmax, Tg, F, ldf, a);
   }
 ```
 
@@ -679,7 +679,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 517–525
 
 The ket step's inner loop runs over the $n_I$ shells of the chunk (contiguous in the reduced $R$ rows).
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 945–955
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1340–1350
 ```cpp
     while (i < e) {
       int nI = 0, S = 0;
@@ -1584,7 +1584,7 @@ Source: `src/drivers/contracted_3c.cpp` lines 372–386
 
 The Hermite density itself:
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 965–984
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1360–1379
 ```cpp
 void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh) {
   const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
@@ -1612,7 +1612,7 @@ $E$ is stored as `E[k*nherm + h][row]` with padded rows, so each $(k,h)$ is a do
 
 The potential side, coefficient folding into the ket (inside `jpot_chunk`):
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 716–727
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1111–1122
 ```cpp
     for (int gi = 0; gi < ng; ++gi) {
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
@@ -1629,6 +1629,10 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 716–727
 ```
 
 `kt` is the sparse ket table (entries $(f, \mathrm{Int}[f][g])$ of group $g$). The value is copied to every primitive slot of the shell and the slots are padded with zeros to a multiple of 8, so the following tile loop (`jp_tile`, 4-wide SIMD over 8 slots, horizontal sums in a fixed order) has no remainder. The driver (`run_j_jengine`, `contracted_3c.cpp` lines 394–422) zeroes $V^h$, calls `coulomb_3c_jpot` with all surviving auxiliary shells of the pair and then `hermite_apply` once. Its accumulator `acc` is the pair's $J$ block; `store_j_block` symmetrises a diagonal block (lower triangle master) and writes it and its mirror. Auxiliary shells that do not fit the batched scheme (general contractions, contracted cartesian shells with several degree groups) take the AO-block route inside the same kernel calls: the block is formed and contracted with $D^p$ or added to `acc` directly.
+
+**Spherical kets on the density side (`jdens_hobson`, I45).** A spherical auxiliary shell expands into Hermite functions of degree $l_c$ only, and its ket-table row $S_f(\mathbf y) = \sum_{|\mathbf a| = l_c} \mathrm{Int}[f][\mathbf a]\,\mathbf y^{\mathbf a}$ is a solid harmonic. Hobson's theorem, $S_f(\nabla) F(r^2) = 2^{l_c} S_f(\mathbf x) F^{(l_c)}(r^2)$, and Leibniz's rule then give $\gamma$ from the stage-$l_c$ table $R^{(l_c)}_{\mathbf h}$, $|\mathbf h| \le L_b$ (Boys orders $l_c \ldots L_b + l_c$ only, `math::boys_batch_simd_range`; `md::hermite_r_batch_scaled_sorted_m0`), instead of the full table up to $L_b + l_c$:
+$$\sum_{\mathbf a} \mathrm{Int}[f][\mathbf a]\,U[\mathbf a] = \sum_{\mathbf a} \mathrm{Int}[f][\mathbf a]\,\mathbf a!\,\tilde Q[\mathbf a],\qquad \tilde Q[\mathbf a] = \sum_{\mathbf h_1 \le \mathbf a,\ |\mathbf h_1| \le L_b} W[\mathbf h_1]\,\frac{\mathbf x^{\mathbf a - \mathbf h_1}}{(\mathbf a - \mathbf h_1)!},\qquad W[\mathbf h_1] = \sum_{\mathbf h_2} \binom{\mathbf h_1 + \mathbf h_2}{\mathbf h_1} D[\mathbf h_1 + \mathbf h_2]\,R^{(l_c)}_{\mathbf h_2},$$
+with $\mathbf x = \mathbf P_k - \mathbf C_s$ per lane (a single $\mathbf a!\,\tilde Q[\mathbf a]$ differs from $U[\mathbf a]$; only the harmonic combinations agree). The tables (`PlanH`, built by `hob_tables`) are compile-time constants for $L_b \le 3$, $l_c \le 4$ (`HobK`, every loop unrolled) and runtime tables otherwise. Cartesian kets, $l_c = 0$ and $\omega \ne 0$ keep the full-table path; the potential side ($J$) is unchanged. The result is not bit-identical to the full table: on malbacNi/def2-TZVP + jkfit $\max|\Delta\gamma| / \max|\gamma| = 1.0 \cdot 10^{-15}$.
 
 The overlap metric (`FitMetric::Overlap`) has no J-engine: each block ⟨abP⟩ is computed by the production kernel from pair data built once per pair, contracted immediately and dropped (`for_blocks`).
 

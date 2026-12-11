@@ -1588,3 +1588,34 @@ Suite `contracted`, filter `jkfit` (`bench/20261211-084422-i44-final-ctr`, 1 / 8
 0.864 [0.795, 0.940]. 18 faster, 0 slower, 12 no difference (all of them 8 or 32 threads on the shared node).
 Quick n = 3 run of the second step (shared node): the scatter order against the tables alone 0.941-0.948 (3 faster,
 TZVP 8 threads inside the interval).
+
+### J-engine density side: stage-l_c R tables for spherical kets (I45, AKL007, 2026-12-11)
+
+Measured first (rdtsc per chunk in `jdens_chunk`, I44 head, malbacNi/def2-TZVP + jkfit, 1 thread, head node): view /
+lane set-up / Boys / recursion are 76 % of the J-engine time; the cost per lane grows with L0 = Lb + lc mainly through the
+Boys orders (about 20 + 12 L0 reference cycles per lane up to L0 = 6), not through the recursion itself. Lanes:
+lc = 0 37 %, 1 31 %, 2 20 %, 3 6 %, 4 3 %; Lb <= 3 95 %. Ruled out: sharing R across auxiliary shells or bra pairs
+(def2-universal-jkfit has no exponent shared between l on one centre; bra pairs have distinct P).
+Change: a spherical ket of l = lc has Hermite components of degree lc only and its ket-table row is a solid harmonic, so
+by Hobson's theorem and Leibniz's rule gamma needs only the stage-lc table R^{(lc)}_h, |h| <= Lb (Boys orders lc..L0:
+new `math::boys_batch_simd_range`, bit-identical to the rows of `boys_batch_simd`; `md::hermite_r_batch_scaled_sorted_m0`)
+plus a contraction W[h1] = sum binom(h1+h2, h1) D[h1+h2] R^{(lc)}_{h2}, Qt[a] = sum W[h1] x^(a-h1)/(a-h1)! per lane
+(`jdens_hobson`; compile-time tables, all loops unrolled, for Lb <= 3, lc <= 4). lc = 0, cartesian kets, omega != 0 and
+the potential side (J) are unchanged. Not bit-identical: max|gamma_new - gamma_old| / max|gamma| = 3.4e-16 (SVP),
+1.0e-15 (TZVP) on the same machine (dumped vectors); gamma bit-identical between 1 and 8 threads (bench fingerprints).
+Unit tests: Boys range equals the full batch bit for bit; stage-m0 tables against `hermite_r_from_seeds` within 1e-13 per
+level; `test_jengine` (J-engine vs AO blocks, l_aux <= 8, 1e-12) unchanged and passing.
+
+`ab.sh` n = 10, old = integration-w7 (4215677), new / old with 95 % interval, exclusive nodes:
+
+| Case (`bench/20261211-102451-integration-w7-vs-i45-jengine-r-scf`, AKL008) | 1 thread | 8 threads |
+|---|---|---|
+| `jdens gamma` malbacNi/def2-SVP+jkfit | 0.859 [0.855, 0.862] (1.448 -> 1.245 s) | 0.867 [0.861, 0.874] (0.199 -> 0.175 s) |
+| `jdens gamma` malbacNi/def2-TZVP+jkfit | 0.847 [0.843, 0.850] (3.964 -> 3.388 s) | 0.859 [0.850, 0.868] (0.557 -> 0.493 s) |
+
+Suite `contracted`, filter `jkfit` (`bench/20261211-102630-integration-w7-vs-i45-jengine-r-contracted`, AKL018, 1 / 8 / 32
+threads): gamma benzene/def2-TZVP 0.900 [0.870, 0.931] / 0.910 [0.877, 0.944] / 0.942 [0.899, 0.987], gamma
+decane/def2-SVP 0.903 [0.890, 0.916] / 0.912 [0.906, 0.918] / 0.869 [0.713, 1.061], RI fit decane 0.919 [0.903, 0.935] /
+0.975 [0.916, 1.038] / 1.013 [0.908, 1.130], J(c) (unchanged code) 0.994-1.031, all inside the interval. 12 faster, 0
+slower, 18 no difference. Head-node check of the generic (runtime-table) kernel alone before the compile-time tables:
+TZVP 1 thread about 0.93.

@@ -69,6 +69,10 @@ void boys_batch_simd(int mmax, const double* T, std::size_t n, double* F) noexce
 /// F[m*ldf + i] = F_m(T[i]), ldf >= n.
 void boys_batch_simd(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept;
 
+/// F[(m - mmin)*ldf + i] = F_m(T[i]), mmin <= m <= mmax: the orders mmin..mmax of boys_batch_simd(mmax, ...), bit
+/// for bit (same branch switch T_sw(mmax), same Taylor anchors; the orders below mmin are not evaluated on the grid).
+void boys_batch_simd_range(int mmin, int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept;
+
 /// As boys_batch_simd, Taylor series at every order: bit-identical to boys() for T < T_sw(mmax);
 /// above, identical except where the vector exp differs from std::exp by an ulp AND that changes
 /// a rounding in the upward recursion (not observed in the tests; the effect is <= 1 ulp).
