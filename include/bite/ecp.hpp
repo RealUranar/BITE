@@ -38,19 +38,25 @@
 //        1e-13 x (sum of absolute contributions)  +  1e-15 / max|c_a c_b|
 //    (c_a c_b: internal coefficient products of the primitive pair, normalisation included, so the second part is
 //    an ABSOLUTE 1e-15 in the final matrix element). An integral whose rigorous a-priori bound is below 1e-17 in
-//    the final element is skipped (exact zeros). At the last level (1024 points, one term) a change below the
-//    ROUNDING FLOOR of the rule is accepted as well if the change before it (512 points) is below it too: a node r
-//    carries the rounding error eps r, amplified by the logarithmic derivative of the integrand, so the floor is
+//    the final element is skipped (exact zeros). The offsets of a node r from the envelope centre and from the
+//    shell centres (r - r0, r - |P - C|) are formed from the rule's midpoint, (mid - c) + (r - mid), so a rule is
+//    smooth to rounding eps (|mid - c| + |r - c|); formed as r - c they carried eps r, which the integrand amplifies
+//    by its logarithmic derivative (about r sqrt(2 p) for a tight primitive far from C), and two such noisy rules
+//    could agree within 1e-13 by chance (I54). At the last level (1024 points, one term) a change below the
+//    ROUNDING FLOOR of the rule is accepted as well if the change before it (512 points) is below it too:
 //        0.5 x eps x (weighted mean over the nodes of r (2 p |r - r0| + M sqrt(2 p))) x (sum of absolute contributions)
-//    (M: polynomial degree). It exceeds 1e-13 only for tight primitives far from C (p >~ 1e6 at a few bohr: core s / p
-//    functions of all-electron bases, exponents 1e7 and more, on a neighbour of an ECP atom), whose changes stay at
-//    1e-13 to 1e-12 however fine the rule. std::runtime_error if 1024 points do not converge even so.
+//    (M: polynomial degree; the node error eps r of the old evaluation, an upper bound since I54). Since I54 no tested
+//    case needs it (tight primitives far from C, which formerly reached it, converge by the 1e-13 test); kept as a
+//    safety net. std::runtime_error if 1024 points do not converge even so.
 //  ACCURACY per matrix element (convergence estimate, not a rigorous bound): |error| <= 1e-13 x (sum over the
 //    primitive pairs of |c_a c_b| x their absolute radial-angular integrals) + n_prim_a n_prim_b (lmax + 1)
-//    x 1e-15 x rs_a rs_b, rs = largest row sum of |cart->sph| (1 for cartesian); for tight primitives far from C
-//    the rounding floor above replaces 1e-13 where it is larger. Measured against the quadrature oracle: <= 5e-15
-//    relative to the largest element; tight s / p primitives (exponents 1e7 / 3e7 at 2 to 20 bohr, against fixed
-//    4096-point rules): <= 3e-14 of the largest element, <= 1.4e-12 of the primitive's own diagonal element.
+//    x 1e-15 x rs_a rs_b, rs = largest row sum of |cart->sph| (1 for cartesian). Measured against the quadrature
+//    oracle: <= 5e-15 relative to the largest element; tight s / p primitives (exponents 1e7 / 3e7 at 2 to 20 bohr,
+//    against fixed 4096-point rules): <= 3e-14 of the largest element, <= 1.4e-12 of the primitive's own diagonal
+//    element. 600 random cases (one or two ECP centres, up to 8 mixed-sign terms, exponents to 1e9; against fixed
+//    8192-point rules, I54): median errors at the noise of the references; what remains above it is the absolute
+//    1e-15 above (elements and matrices far below it) or rounding of the per-node evaluation (about eps of the
+//    absolute contributions) in elements or gradients that cancel to 1e-4 ... 1e-10 of those contributions.
 //  NEAR THE CENTRE (a function at distance d = 1e-16 ... 1e-3 bohr from C, exponents up to 1e5, l <= 4, matrix and
 //    gradient shells; quad-precision series reference, unit.test_ecp_nearcentre): <= 3e-15 x
 //    sqrt(max_i |U_ii| max_j |U_jj|) for a block between shells i and j (U_ii: the shell with itself), the same as on

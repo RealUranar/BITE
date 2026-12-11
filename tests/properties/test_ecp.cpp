@@ -772,6 +772,85 @@ TEST_CASE("ecp: tight s and p functions far from the ECP centre (radial rounding
   CHECK(ncase == 192);
 }
 
+// I54: two radial rules agreed by chance. Case 884 of the random p52 family B (two ECP centres with up to seven
+// mixed-sign terms per channel, a tight d (exponent 2e6) 1.8 bohr from the first centre): the gradient terms of the
+// d function converged at 128 / 256 points, whose rules carried rounding noise of eps r sqrt(2 p) ~ 1.5e-12 of their
+// absolute contributions (r - r0 and r - d formed by cancellation), and two successive rules happened to agree within
+// kRadTol. The gradient was off by 1.1e-9 (1.4e-10 of max|g|). The offsets are now formed without cancellation
+// (ecp_kernel.cpp, Node). Reference: fixed 32768-point radial rules per term (AKL007 2026-12-11; 8192 points agree to
+// 3e-12 of max|g|); the kernel now agrees to 2.4e-12 of max|g| and to 1.6e-14 of max|U|.
+TEST_CASE("ecp: no chance agreement of noisy radial rules (I54, p52 case B884)") {
+  std::vector<EcpCenter> c(2);
+  c[0].position = {0.0, 0.0, 0.0};
+  c[0].atom = 0;
+  c[0].potential.lmax = 4;
+  c[0].potential.local = {{1, 37.803825026134085, 13.999334751321577}, {2, 0.87020900954612712, 5.3329616835744034},
+                          {1, 110.22743646626309, 45.588305293541879}, {2, 0.22942772153927268, 8.9773369441489805},
+                          {2, 44.114485012321069, 36.53764706680073}, {2, 2.1668776014812567, -6.4937329614151587}};
+  c[0].potential.semilocal = {
+      {{2, 0.087036508971295376, 58.160800610132071}, {2, 21.907261262500942, -10.368741323950601},
+       {2, 9.0072293978221989, 54.312064886347216}, {1, 103.38471462682463, 14.733469720715114},
+       {1, 0.42941492584647262, -16.995820560604777}, {1, 14.078612363534427, 57.753650307419036},
+       {0, 5.2898716357475797, 34.053275167041008}},
+      {{2, 3.2527234239004694, 44.435950744968366}, {0, 217.77655146705166, 57.429952356639774},
+       {1, 0.46822861414313088, 26.347716943278421}},
+      {{1, 284.10137930427379, -9.0828427737123896}, {2, 384.39741228550139, 12.793815174288063},
+       {2, 3.7985647682524504, 59.460531282492354}, {0, 1045.2420201373038, 43.767981473464886}},
+      {{0, 99.682692833661818, -27.847713885157642}, {2, 9.3852196592943837, 48.777758745681226},
+       {1, 1332.9493017657633, 29.880062258175776}, {2, 1.6429608358829186, -26.070493962878853},
+       {0, 1.5680718429641751, 49.429709047120397}, {2, 1.827555546380041, 17.454685680980276},
+       {1, 1281.2527744354461, 50.754938592157828}}};
+  c[1].position = {-1.3886282395027341, 1.6437855466419107, 9.5361942583471251};
+  c[1].atom = 1;
+  c[1].potential.lmax = 1;
+  c[1].potential.local = {{2, 267.95745739775231, -9.3488352296327015}, {0, 118.38136566020268, -25.549973494795712},
+                          {2, 1715.0433216828769, 33.716904778700624}};
+  c[1].potential.semilocal = {{{2, 1201.4550554008249, -24.280976076248454}, {1, 1.6355037326620019, 12.775423325411815}}};
+  std::vector<Shell> sh(3);
+  sh[0].atom = 2;
+  sh[0].l = 2;
+  sh[0].center = {-0.31481701276951962, -1.7616490268486207, -0.16299881622228987};
+  sh[0].exponents = {2083450.3699738076};
+  sh[0].coefficients = {0.96002322898901293};
+  sh[1].atom = 3;
+  sh[1].l = 0;
+  sh[1].center = {2.6194668145208162, -3.5231687309166198, 12.441039591378544};
+  sh[1].exponents = {415508.58073339198};
+  sh[1].coefficients = {0.27916375202808541};
+  sh[2].atom = 4;
+  sh[2].l = 0;
+  sh[2].center = {0.0, 0.0, 0.0};
+  sh[2].exponents = {0.8463968930337975};
+  sh[2].coefficients = {0.39899627193262854};
+  const Basis b(sh, Angular::Spherical);
+  const std::size_t n = b.nbf();
+  REQUIRE(n == 7);
+  DVec D(n * n);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) D[i * n + j] = 1.0 / static_cast<double>(1 + i + j);
+  const double Uref[28] = {
+      4.5947471548031995, 1.8573139188007615e-07, 4.5947468922441157, -6.8910330264947629e-07,
+      -2.5162914437776653e-07, 4.594747280780906, 9.1966009368747651e-08, 1.3344390398638149e-07,
+      -4.4967604569641677e-08, 4.5947461693676326, -9.1485652477819539e-07, -5.3438733097449522e-07,
+      1.8664643381547058e-06, -7.3798375748916271e-08, 4.5947492949619786, 0, 0, 0, 0, 0, 1.0601387398283227e-13,
+      1.2336678429907071e-10, 6.3874056954079137e-11, -2.0223442183582054e-10, 1.1414668653288411e-11,
+      -3.3414395409674461e-10, 0, 114.02547055497325};
+  const double gref[15] = {-1.4048771883467801,     -7.8613939876691337,    -0.72738586389832049,
+                           0, 0, 0,
+                           1.404877188311251,       7.8613939876372125,     0.7273858638676246,
+                           -4.6872917274806325e-15, 6.3043820808912832e-15, -2.2262080830615495e-14,
+                           3.5533880787132634e-11,  3.1915045699947788e-11, 3.0718236051365003e-11};
+  const DVec U = ecp(b, c), g = ecp_gradient(b, c, D);
+  REQUIRE(g.size() == 15);
+  double eu = 0.0, eg = 0.0;
+  for (std::size_t i = 0, k = 0; i < n; ++i)
+    for (std::size_t j = 0; j <= i; ++j, ++k) eu = std::max(eu, std::abs(U[i * n + j] - Uref[k]));
+  for (std::size_t k = 0; k < 15; ++k) eg = std::max(eg, std::abs(g[k] - gref[k]));
+  MESSAGE("B884: max|U - ref| " << eu << ", max|g - ref| " << eg << " (formerly 1.1e-9)");
+  CHECK(eu <= 1e-13 * 114.02547055497325);
+  CHECK(eg <= 2e-11 * 7.8613939876691337);  // formerly 1.4e-10 of max|g|
+}
+
 TEST_CASE("ecp: screening stays below its threshold; off is exact") {
   const Def2& d = def2();
   const double A = bohr_per_angstrom;

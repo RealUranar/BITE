@@ -1796,3 +1796,16 @@ integrals and 11 to 91 for the others; every bin (factor sqrt 2) from 16 to 64 h
 (iodobenzene gradient), and starting such a bin at 64 points costs 192 instead of 96 node evaluations for the rest. The need for the third rule comes from the
 angular projections v(r), not from the envelope. Not pursued (gain below the 2 % threshold even with an oracle at
 the level of a whole SCF or gradient run).
+
+## AKL007, 2026-12-11: ECP radial node offsets without cancellation (I54, backlog row 11)
+
+Correctness change (`verification.md`, "ECP radial rules that agreed by chance"): the offsets of a radial node from
+the envelope centre and the shell distances are formed from the rule's midpoint, (mid - c) + h, instead of r - c.
+`ab.sh`, suite `scf`, `--quick`, filter `scf/ecp`, n = 10, AKL011 exclusive, old = claude/i52-ecp-radial 49bb35c
+(`bench/20261212-000948-i54-ecp2`): geometric mean 0.999, 15 of 16 cases no difference, CH3I `ecp_gradient`
+8 threads 1.015 [1.000, 1.031]. The cases of the review: iodobenzene `ecp` 1.006 [0.993, 1.019] (1 thread) /
+1.008 [0.992, 1.024] (8), `ecp_gradient` 1.001 [0.976, 1.027] / 1.001 [0.990, 1.012]; AuCl(PH3) `ecp` 1.002
+[0.995, 1.010] / 1.003 [0.995, 1.011], `ecp_gradient` 0.999 [0.994, 1.004] / 0.999 [0.990, 1.008]. A first version
+that stored the offsets h of all nodes in a stack array next to r (`bench/20261211-235535-i54-ecp`, bit-identical
+results) measured iodobenzene `ecp` 1 thread 1.020 [1.010, 1.030] and `ecp_gradient` 8 threads 1.021 [1.006, 1.036]
+(geometric mean 1.005); h is now recomputed as half x_i where the node is evaluated (the same product).
