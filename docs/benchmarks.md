@@ -1487,3 +1487,39 @@ the bench cases), `bench/20261211-061809-i40-rigrad`, new / old with 95 % interv
 
 The engine loop includes the bench's own contraction (about 14 % of its samples), so `DerivEngine::coulomb` alone
 gains about 10-11 %.
+
+## AKL007, 2026-12-11: `StoredJK::contract` shape-compiled block kernels (I41, backlog row 13)
+
+The NoSpherA2 end-to-end profile (`audit/E2E_PROFILE_NOS.md`, XCW def2-SVP on tests/P1_test) spends 53.5 % in
+`StoredJK::contract`. New bench case `StoredJK contract J+K P1_test/def2-SVP`: that molecule (23 atoms, 280
+functions), threshold 1e-12 at storage and contraction as in DUSK, one symmetric density, J + K: 3.22 GB stored,
+16.5 M quartets of 24.4 values on average. `prof.sh` (8 threads): the quartet update 62 %, J dot 11 %. Bytes read per
+call over time: 1.9 GB/s at 1 thread and 13.6 GB/s at 8 threads (nominal 128 GB/s per socket): compute-bound, 4.3 ns
+per stored value at 1 thread; the ket shape changes every 1.4 kets in Schwarz order (so per-quartet overhead counts).
+Change: quartets of s, p and spherical d shells run a kernel compiled for the shape (81 instantiations): density
+pieces gathered and J / K sums kept in registers per block, one update of the chunk buffer per block, FMA where the
+target has it, the value address computed inline. Other shapes keep the general per-element update. Results differ
+from the old order by at most 5.9e-15 of the output maximum (water cc-pVTZ, benzene / decane / P1_test def2-SVP,
+ethane def2-TZVP; J, K, J + K, screening off, difference density, two non-symmetric densities; 110 outputs);
+1 and 8 threads bit-identical; storage and file format unchanged. Steps (n = 3, P1_test 1 thread): register sums for
+the ket shape 0.79, all four shapes fixed 0.77, FMA 0.73, inline address 0.71; tried and dropped: kets grouped by
+shape in segments of 64 (0.89, locality of consecutive kets lost).
+
+`ab.sh`, AKL008 exclusive node, n = 10, old = 2315884 (bench case only), `bench/20261211-072208-i41-final` and
+`-072228-i41-final-sjk`; new / old with 95 % interval, time = median of the per-round minimum:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| J + K P1_test def2-SVP | 0.708 [0.704, 0.711] (1.720 -> 1.218 s) | 0.725 [0.720, 0.730] (0.236 -> 0.171 s) |
+| J + K benzene def2-SVP | 0.710 [0.707, 0.712] (95.8 -> 68.0 ms) | 0.691 [0.678, 0.705] (14.2 -> 9.8 ms) |
+| J + K water cc-pVTZ | 0.771 [0.764, 0.779] | 0.852 [0.782, 0.929] |
+| J / K only, benzene | 0.662 / 0.737 | 0.725 / 0.761 |
+| J / K only, water | 0.698 / 0.811 | 0.910 / 0.896 |
+| `nonsymmetric_k`, symmetric D, benzene / water | 0.670 / 0.770 | 0.697 / 0.846 |
+| `nonsymmetric_k`, two non-symmetric D, benzene / water | 0.607 / 0.754 | 0.622 / 0.824 |
+| `stored_jk contract D` / `dD` benzene | 0.669 / 0.682 | 0.707 / 0.710 |
+| `stored_jk contract D` / `dD` water | 0.769 / 0.769 | 0.887 / 0.873 |
+| `stored_jk build` benzene / water (unchanged code) | 1.001 / 0.994, no difference | 1.000 / 1.009, no difference |
+
+All 30 contraction rows faster (every interval below 1), the four `build` rows inside their intervals. After the change:
+2.6 GB/s at 1 thread and 18.8 GB/s at 8 threads on P1_test, still compute-bound, so float storage was not tried.
