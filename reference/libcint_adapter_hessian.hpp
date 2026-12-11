@@ -1,0 +1,27 @@
+// libcint second-derivative references in bite layout (TEST ONLY; S6 Hessian pieces).
+//
+// libcint's "ipip" / "ip1ip2" integrals apply two ELECTRON-coordinate gradients; each is minus the centre
+// derivative, so the signs cancel:  int2c2e_ipip1 = d^2/dA dA (a|b),  int2c2e_ip1ip2 = d^2/dA dB (a|b).
+// Blocks are returned as [9][a][b] (component 3 x + y, x: first operator, y: second), row-major functions.
+// omega < 0 (erfc) references are libcint(0) - libcint(erf, |omega|), as in libcint_adapter_deriv.hpp.
+// Every block is a direct libcint call (no translational invariance on the reference side).
+#pragma once
+
+#include <vector>
+
+#include "bite/basis.hpp"
+#include "libcint_adapter.hpp"
+#include "libcint_adapter_deriv.hpp"
+
+namespace bite::ref {
+
+std::vector<double> coulomb_2c_ipip1_block(CintEnv& env, ShellRef a, ShellRef b, double omega);   ///< [9][a][b]
+std::vector<double> coulomb_2c_ip1ip2_block(CintEnv& env, ShellRef a, ShellRef b, double omega);  ///< [9][a][b]
+
+/// out[(3A+x) 3natom + 3B+y] = sum_PQ c_P c2_Q d^2 (P|Q) / dR_{A,x} dR_{B,y}, assembled from int2c2e_ipip1 (both
+/// centres, the second one from the swapped shell pair) and int2c2e_ip1ip2 for EVERY ordered shell pair, the
+/// diagonal pairs and pairs on one atom included. Shell::atom must be set (natom = 1 + max atom).
+std::vector<double> coulomb_2c_hessian(const Basis& aux, const std::vector<double>& c, const std::vector<double>& c2,
+                                       double omega = 0.0);
+
+}  // namespace bite::ref
