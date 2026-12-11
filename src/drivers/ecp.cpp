@@ -245,9 +245,11 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
   });
 }
 
-// shortcut: 4 kernel calls (shells l+-1 of both functions) per shell pair and centre; they share the cached angular
-// tables (Scratch::ang) but not the radial nodes (the degree M, hence the interval, differs between l+1 and l-1),
-// and D is not folded in early.
+// shortcut: 2 fused kernel calls (shells l+1 and l-1 of one function each) per shell pair and centre; they share the
+// cached angular tables (Scratch::ang), and D is not folded in early.
+// Translational invariance: d/dA + d/dB + d/dC = 0. A function on the ECP atom (same atom index, same position) moves
+// with C, so its own derivative enters only as gs - gs and is not computed (gs = 0 for that side); a pair with both
+// functions on the ECP atom contributes nothing and is skipped.
 // Screening: per shell pair, centre C is skipped while the running sum over the skipped centres of
 //     G_C = sum_e |w_e| (bound <dA a|U_C|b> + bound <a|U_C|dB b>)      (w: the density weights of the pair)
 // stays below the threshold. G_C bounds |gs[0][x]| + |gs[1][x]|, so the skipped part of one shell pair changes every
@@ -320,8 +322,15 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
             continue;
           }
         }
-        double gs[2][3];
+        const auto on_centre = [&](const ShellView& sv) {
+          return c.atom >= 0 && sv.atom == c.atom && sv.center[0] == c.position[0] && sv.center[1] == c.position[1] &&
+                 sv.center[2] == c.position[2];
+        };
+        const bool on[2] = {on_centre(a), on_centre(b)};
+        if (on[0] && on[1]) continue;
+        double gs[2][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
         for (int side = 0; side < 2; ++side) {
+          if (on[side]) continue;
           dc.assign(3 * blk, 0.0);
           deriv_block(a, b, side, c, dc.data(), s, bp, bm);
           for (int x = 0; x < 3; ++x) {
