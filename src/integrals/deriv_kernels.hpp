@@ -188,6 +188,18 @@ void coulomb_3c_deriv_contracted(const ContractedBra& ab, const ShellPairData& c
 /// with the contracted bra of the pair (A derivative). Translational invariance: A + B + sum_c C = 0.
 void nuclear_deriv_contracted(const ContractedBra& ab, std::span<const PointCharge> q, Workspace& ws, double gAB[2][3],
                               double* gq);
+/// Density-contracted SECOND derivatives of the nuclear attraction of one pair (operator -sum_c q_c/|r-C_c|),
+/// Hermite method (nuclear_hess.cpp), w: [nrows] weights in the row order of the pair data, components
+/// (u, v) = xx, xy, xz, yy, yz, zz (6) or u row, v column (9):
+///   cc[6 c + uv]     = sum_r w[r] d2V[r] / dC_u dC_v          (charge c with itself; always)
+///   ac[9 c + 3 u + v]= sum_r w[r] d2V[r] / dA_u dC_v          (only if full)
+///   aa[uv]           = sum_r w[r] d2V[r] / dA_u dA_v, summed over all charges   (only if full)
+/// OVERWRITTEN (ac, aa only if full). The B blocks follow from translational invariance per charge:
+/// A + B + C_c = 0. full = false is enough when A and B move together (both shells on one atom).
+/// l <= hess_max_l, else std::invalid_argument.
+void nuclear_hess_contracted(const ShellView& a, const ShellView& b, Angular ang, const double* w,
+                             std::span<const PointCharge> q, bool full, Workspace& ws, double aa[6], double* ac,
+                             double* cc);
 
 // ---- three-centre overlap (auxiliary-shell method) ----------------------------------------------------
 template <class PairT>
