@@ -12,6 +12,7 @@
 #include "bite/stored_jk.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -438,6 +439,125 @@ inline void dispatch_shape(size_t key, F& f) {
 #undef BITE_SJK_L
 }
 
+/// One bra row of the single-density in-memory path (see row_one): everything the ket loop reads, resolved once
+/// per row instead of through the contraction's captures per quartet.
+struct RowCtx {
+  const double* v0;         // stored values of the row; ket block q at v0 + f_p * cum[q]
+  const uint64_t* cum;      // pair-packed offsets
+  const PairIJ* pairs;      // kept shell pairs
+  const size_t* off;        // first function of each shell
+  const double* qv;         // Schwarz factors of the pairs
+  const double* Dpair;      // screening: Dmax of the ket pair (J)
+  const double* Mp;         // screening: max(Dmax[i][k], Dmax[j][k]) per shell k (K)
+  double qp, wb, tau;       // bra Schwarz factor, bra density bound (J), threshold
+  bool scr, wantJ, wantK;
+  const double* Dp;         // pair-packed density
+  double* Jacc;             // pair-packed J accumulator of the chunk
+  size_t cp;                // cum[p]
+  const double* D;          // density (n x n)
+  double* Kacc;             // K accumulator of the chunk (n x n)
+  size_t n, oi, oj;         // nbf, first function of the bra shells
+};
+
+/// Kets q, q+1, ... of one bra row of shape FI x FJ, up to `end` or the first ket whose shape is not compiled
+/// (kshape 255); returns where it stopped. kshape[q] = shape(rows) * 3 + shape(cols) of ket pair q. One symmetric
+/// density, values in memory. Exactly the arithmetic of contract_impl's compiled-shape quartet update for density 0
+/// (bit-identical); the row data is resolved once per row and the ket shape switch is a jump per quartet into
+/// kernels inlined here, instead of a call per run of equal shapes and reloads through the captures per quartet.
+template <size_t FI, size_t FJ>
+size_t row_one(const RowCtx& r, const unsigned char* kshape, size_t q, size_t end) {
+  constexpr size_t FP = FI * FJ;
+  const bool scr = r.scr, wantJ = r.wantJ, wantK = r.wantK;
+  const double qp = r.qp, wb = r.wb, tau = r.tau;
+  const size_t n = r.n, oi = r.oi, oj = r.oj;
+  const double* const Db = wantJ ? r.Dp + r.cp : nullptr;
+  double* const Jb = wantJ ? r.Jacc + r.cp : nullptr;
+  const double* const Dd = r.D;
+  double* const Ka = r.Kacc;
+  auto quartet = [&]<size_t FK, size_t FL>(size_t k) {
+    constexpr size_t SKL = FK * FL;
+    const PairIJ ket = r.pairs[k];
+    if (scr) {
+      double w = 0.0;
+      if (wantJ) w = std::max(wb, r.Dpair[k]);
+      if (wantK) w = std::max(std::max(w, r.Mp[ket.i]), r.Mp[ket.j]);
+      if (qp * r.qv[k] * std::min(1.0, w) < tau) return;
+    }
+    const size_t ok = r.off[ket.i], ol = r.off[ket.j], cq = static_cast<size_t>(r.cum[k]);
+    const double* v = r.v0 + FP * cq;
+    if (wantJ) {
+      const double* Dk = r.Dp + cq;
+      double* Jk = r.Jacc + cq;
+      double tj[SKL] = {};
+      for (size_t ab = 0; ab < FP; ++ab) {
+        const double* row = v + ab * SKL;
+        const double dab = Db[ab];
+        const double s = dot4_madd<SKL>(row, Dk);
+        for (size_t cd = 0; cd < SKL; ++cd) tj[cd] = madd(row[cd], dab, tj[cd]);
+        Jb[ab] += s;
+      }
+      for (size_t cd = 0; cd < SKL; ++cd) Jk[cd] += tj[cd];
+    }
+    if (!wantK) return;
+    double dac[FI][FK], dad[FI][FL], dbc[FJ][FK], dbd[FJ][FL];
+    for (size_t a = 0; a < FI; ++a) {
+      for (size_t cc = 0; cc < FK; ++cc) dac[a][cc] = Dd[(oi + a) * n + ok + cc];
+      for (size_t dd = 0; dd < FL; ++dd) dad[a][dd] = Dd[(oi + a) * n + ol + dd];
+    }
+    for (size_t b = 0; b < FJ; ++b) {
+      for (size_t cc = 0; cc < FK; ++cc) dbc[b][cc] = Dd[(oj + b) * n + ok + cc];
+      for (size_t dd = 0; dd < FL; ++dd) dbd[b][dd] = Dd[(oj + b) * n + ol + dd];
+    }
+    double kac[FI][FK] = {}, kad[FI][FL] = {}, kbc[FJ][FK] = {}, kbd[FJ][FL] = {};
+    for (size_t a = 0; a < FI; ++a)
+      for (size_t b = 0; b < FJ; ++b) {
+        const double* vab = v + (a * FJ + b) * SKL;
+        for (size_t cc = 0; cc < FK; ++cc) {
+          double sac = 0.0, sbc = 0.0;
+          for (size_t dd = 0; dd < FL; ++dd) {
+            const double x = vab[cc * FL + dd];
+            sac = madd(x, dbd[b][dd], sac);                // K[a][c] += (ab|cd) D[b][d]
+            sbc = madd(x, dad[a][dd], sbc);                // K[b][c] += (ab|cd) D[a][d]
+            kbd[b][dd] = madd(x, dac[a][cc], kbd[b][dd]);  // K[b][d] += (ab|cd) D[a][c]
+            kad[a][dd] = madd(x, dbc[b][cc], kad[a][dd]);  // K[a][d] += (ab|cd) D[b][c]
+          }
+          kac[a][cc] += sac;
+          kbc[b][cc] += sbc;
+        }
+      }
+    for (size_t a = 0; a < FI; ++a) {
+      double* Kr = Ka + (oi + a) * n;
+      for (size_t cc = 0; cc < FK; ++cc) Kr[ok + cc] += kac[a][cc];
+      for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kad[a][dd];
+    }
+    for (size_t b = 0; b < FJ; ++b) {
+      double* Kr = Ka + (oj + b) * n;
+      for (size_t cc = 0; cc < FK; ++cc) Kr[ok + cc] += kbc[b][cc];
+      for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kbd[b][dd];
+    }
+  };
+  for (; q < end; ++q) {
+    switch (kshape[q]) {
+      case 0: quartet.template operator()<1, 1>(q); break;
+      case 1: quartet.template operator()<1, 3>(q); break;
+      case 2: quartet.template operator()<1, 5>(q); break;
+      case 3: quartet.template operator()<3, 1>(q); break;
+      case 4: quartet.template operator()<3, 3>(q); break;
+      case 5: quartet.template operator()<3, 5>(q); break;
+      case 6: quartet.template operator()<5, 1>(q); break;
+      case 7: quartet.template operator()<5, 3>(q); break;
+      case 8: quartet.template operator()<5, 5>(q); break;
+      default: return q;
+    }
+  }
+  return q;
+}
+
+using RowOne = size_t (*)(const RowCtx&, const unsigned char*, size_t, size_t);
+/// row_one for bra shape key i * 3 + j (dimension 2 i + 1 by 2 j + 1)
+constexpr std::array<RowOne, 9> kRowOne = {&row_one<1, 1>, &row_one<1, 3>, &row_one<1, 5>, &row_one<3, 1>, &row_one<3, 3>,
+                                           &row_one<3, 5>, &row_one<5, 1>, &row_one<5, 3>, &row_one<5, 5>};
+
 /// Streamed values of one contraction chunk: values lo .. hi-1 are in buf (counted in m.held while alive).
 struct ValueWindow {
   const StoredJK::Impl& m;
@@ -500,6 +620,18 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       ket_runs.back().end = q + 1;
     else
       ket_runs.push_back({q + 1, rows, cols});
+  }
+
+  // One symmetric density with the values in memory: rows of compiled shapes go through row_one (same arithmetic).
+  // shortcut: several densities, non-symmetric ones and streamed values keep the per-run kernels below
+  const bool one = m.file.empty() && ndens == 1 && ndk == 1;
+  std::vector<size_t> shell_off(ns);
+  for (size_t s = 0; s < ns; ++s) shell_off[s] = O.v[s].offset;
+  std::vector<unsigned char> kshape(one ? m.pairs.size() : 0);
+  for (size_t q = 0; q < kshape.size(); ++q) {
+    const size_t r = O.dim[m.pairs[q].i], c = O.dim[m.pairs[q].j];
+    const bool compiled = (r == 1 || r == 3 || r == 5) && (c == 1 || c == 3 || c == 5);
+    kshape[q] = compiled ? static_cast<unsigned char>((r / 2) * 3 + c / 2) : 255;
   }
 
   // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
@@ -724,15 +856,23 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       // shape index of a dimension: 1, 3, 5 -> 0, 1, 2; anything else -> general path
       auto shape = [](size_t f) -> int { return f == 1 ? 0 : f == 3 ? 1 : f == 5 ? 2 : -1; };
       const int sb = shape(di) < 0 || shape(dj) < 0 ? -1 : shape(di) * 3 + shape(dj);
+      RowCtx row{};
+      if (one && sb >= 0)
+        row = RowCtx{m.val.get() + m.rowoff[p], m.cum.data(), m.pairs.data(), shell_off.data(), m.q.data(),
+                     Dpair.data(), Mp.data(), m.q[p], wb, tau, scr, wantJ, wantK, Dp.data(), buf,
+                     static_cast<size_t>(m.cum[p]), Ds.data(), buf + lenJ, n, oi, oj};
       size_t q = 0;
       for (const KetRun& run : ket_runs) {
         if (q == end) break;
+        if (q >= run.end) continue;  // taken by row_one
         const size_t last = std::min(run.end, end);
         auto sweep = [&]<size_t FI, size_t FJ, size_t FK, size_t FL>() {
           for (; q < last; ++q) quartet.template operator()<FI, FJ, FK, FL>(q);
         };
         const int sk = shape(run.rows) < 0 || shape(run.cols) < 0 ? -1 : shape(run.rows) * 3 + shape(run.cols);
-        if (sb >= 0 && sk >= 0) {
+        if (one && sb >= 0 && sk >= 0) {
+          q = kRowOne[static_cast<size_t>(sb)](row, kshape.data(), q, end);
+        } else if (sb >= 0 && sk >= 0) {
           dispatch_shape(static_cast<size_t>(sb * 9 + sk), sweep);
         } else {
           // A fixed last dimension lets the compiler unroll the short exchange sum without
