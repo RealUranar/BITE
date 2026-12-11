@@ -159,6 +159,7 @@ element unless said otherwise.
 | `ao_values` (derivative order 0-2, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii`, `ao_shells_in_block` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`) | `ref.test_ref_ao_values` | 1.9e-14 of the column maximum. Values and derivatives of skipped shells are below the cutoff. |
 | Fourier shell blocks, density contraction and real adjoint | Closed form for 100,000 Gaussian reflections, real-space quadrature at nonzero wave vectors, libcint overlap at zero frequency | `properties.test_fourier`, `ref.test_ref_mo_fourier` | up to 2e-15 absolute per reflection in the large-batch test |
 | `ecp`, `ecp_gradient` | PySCF 2.15.1 (stored values, `data/pyscf/pyscf_ecp.txt`, written on the cluster by `tools/pyscf_ecp_ref.py`): HI, RbSr, AuHCl, channels s to f plus the local part, orbital functions up to g on and off the ECP centre, spherical and Cartesian. Also a brute-force quadrature written for the test and finite differences (`properties.test_ecp`). libcint has no ECP integrals; a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches the quadrature to 2e-13 (`docs/STATUS.md`) | `golden.test_golden_pyscf_ecp`, `properties.test_ecp` | matrix 1.4e-14 to 2.3e-14, gradient up to 1.5e-13; AuHCl 5.9e-13 and up to 7.4e-10 because PySCF returns exactly 0 for three small blocks (see below), without them 1.0e-14 and 1.55e-11 |
+| `ecp`, `ecp_gradient` kernel blocks for functions near and on the ECP centre (distance 0 and 1e-16 to 1e-3 bohr, exponents 1e3 to 1e5, l up to 4, def2 iodine ECP and a synthetic potential with powers 0 and 1, partners on the same point, on the centre and on another atom) | power series about the centre in quad precision with exact angular and closed-form radial integrals (`tools/ecp_nearcentre_ref.cpp`, stored in `tests/unit/data/ecp_nearcentre_ref.txt`) | `unit.test_ecp_nearcentre` | 3.4e-16 (test set), 2.6e-15 (3700 blocks, see below), relative to sqrt(max\|U_ii\| max\|U_jj\|) of the block's two shells |
 | `multipole_deriv` order 3-4, `overlap_3c_deriv_aux` | no direct libcint integral: finite differences, and translational invariance from the libcint-checked orbital derivatives | `ref.test_deriv_fast_misc`, `ref.test_deriv_blocks` | - |
 | Local power-2 ECP matrix and gradient | libcint three-centre overlap and centre derivatives on Cartesian water/def2-SVP | `ref.test_deriv_drivers` | checked elementwise |
 | basis and ECP file readers, C ABI | not integrals: unit tests; the C ABI is bit-identical to the C++ calls | `unit.test_basis_io`, `unit.test_ecp_io`, `unit.test_capi` | - |
@@ -175,6 +176,27 @@ and a 4-point difference of the quadrature oracle agree to 7 digits. PySCF's own
 translational sum rule to 3.4e-14, so it is consistent with its truncated matrix. BITE takes the derivative with
 respect to the ECP centre from that sum rule, so the rule is no check of BITE. One more pair (H s with Cl d)
 differs by 8.6e-11 on a contribution of 3e-4 and was not arbitrated.
+
+### ECP integrals near the ECP centre (AKL007, 2026-12-11)
+
+A review had seen about 1e-10 relative error for gradient blocks of tight functions 1e-10 to 1e-4 bohr off an ECP
+centre. Against the quad-precision reference of `tools/ecp_nearcentre_ref.cpp` (3700 kernel blocks: def2 iodine ECP
+and a synthetic potential, exponents 1e3 to 1e5, l 0 to 4 plus the l+1 / l-1 gradient shells, partners on the same
+point, on the centre (tight, and diffuse with exponent 0.15) and 0.6 to 2.2 bohr away) the largest error per distance is:
+
+| d (bohr) | 0 | 1e-16 | 1e-14 | 1e-12 | 1e-10 | 1e-8 | 1e-6 | 1e-5 | 1e-4 | 1e-3 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| of sqrt(max\|U_ii\| max\|U_jj\|) | 2.6e-15 | 1.3e-15 | 1.5e-15 | 2.0e-15 | 1.9e-15 | 1.7e-15 | 1.9e-15 | 1.9e-15 | 1.9e-15 | 1.9e-15 |
+| of the block's largest element | (zero blocks) | 12 | 0.16 | 5.5e-5 | 4.5e-7 | 5.2e-9 | 4.4e-11 | 1.8e-10 | 1.1e-11 | 9.2e-14 |
+
+Elements of at least a tenth of that scale are correct to <= 3.0e-15 of their own value at every d. The second row is
+large only for blocks that are exactly zero at d = 0 (s with p near the centre, the gradient blocks of s with s): they
+are O(sqrt(alpha) d) of the scale, while the angular sums that give them have O(1) terms, so their relative error is
+about 1e-15 / (sqrt(alpha) d). That is the rounding floor of the method at any distance (at d = 0 these blocks are
+noise of the same absolute size instead of exact zeros), and a gradient contracted with a density inherits only the
+absolute error. Removing it would need the small parts computed separately (the on-centre part analytically, the
+rest with expm1 and a binomial expansion of the polynomial), a second projection path for no change at the 1e-15 level
+of the matrix or gradient; it was not done (`bite/ecp.hpp`, ACCURACY).
 
 ### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
 

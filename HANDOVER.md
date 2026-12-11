@@ -621,9 +621,9 @@ Suites: `1e 2c 3c 4c micro batch mt deriv contracted all`; `-Pin <cpu>` pins a s
 and `speed-*.json` are tracked. Ratio = bite time / libcint time, below 1 means bite is faster.
 
 Other tools: `tools\regen_golden.ps1` (regenerate `data/golden` from libcint), `tools/boys_ref.py`,
-`tests/stress/hp_ref.py`, `tests/stress/erfc_boys_ref.py` (high-precision references),
-`tools/gen_cart2sph.py`, `tools/gen_gauss_hermite.py` (generated tables), `tools/libcint_check`
-(the independent libcint accuracy scan).
+`tests/stress/hp_ref.py`, `tests/stress/erfc_boys_ref.py`, `tools/ecp_nearcentre_ref.cpp` (high-precision
+references; the last needs GCC or clang with libquadmath), `tools/gen_cart2sph.py`, `tools/gen_gauss_hermite.py`
+(generated tables), `tools/libcint_check` (the independent libcint accuracy scan).
 
 NoSpherA2: `D:\NoSpherA2_work\build_win.cmd configure|build`; 32 libcint tests pass there.
 
