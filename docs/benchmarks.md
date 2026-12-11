@@ -1184,3 +1184,26 @@ the loop control. `ab.sh`, AKL008 shared node, n = 10 (`bench/20261211-001215-i3
 | `StoredJK::contract` benzene def2-SVP | 1.60 (1 thread), 1.59 (8) | 1.028 [1.010, 1.045], slower | 1.032 [1.028, 1.036], slower |
 | `StoredJK::contract` water cc-pVTZ | 1.62 (1 thread), 1.60 (8) | 1.005 [0.990, 1.020] | 1.008 [0.991, 1.024] |
 | `StoredJK::contract` benzene, symmetric density | 1.00 | 1.023 [1.013, 1.033], slower | 1.035 [1.007, 1.063], slower |
+
+## AKL007, 2026-12-11: `pnucp` contraction (issue #25, backlog row 9)
+
+Profile of the fused kernel (`prof.sh`, benzene def2-TZVP, 1 thread, 400 calls): contraction 25 %, derivative tables 6 %,
+E table (la+1, lb+1) 10 %, charge-summed Hermite R up to la+lb+2 with Boys about 35 %, set-up / accumulation / cart->sph 9 %.
+The R part is intrinsic (the derivatives raise L by 2). The contraction cost came from loop overhead on the frequent s and p
+pairs: factorising it alone (z sums once per (ka, kb), shared by all cartesian pairs) gained only 3 %. With every
+(la, lb) <= (3, 3) instantiated separately (E table, derivative tables and contraction with compile-time bounds) the profiled
+time fell from 16.0 to 11.1 ms. Results are bit-identical between the two steps; against the old kernel the largest
+deviation is 7.8e-14 of sqrt(|W_ii W_jj|) (random shells l = 0..9 on both sides, sph and cart, general contractions, coincident
+centres, positive charges; relative to the block maximum up to 1.9e-11 on near-zero off-diagonal blocks, the same size as the
+old kernel's own deviation from libcint there); against libcint `int1e_pnucp` the deviations of `tests/ref/test_pnucp.cpp` are
+those of the old kernel (largest ratio new / old deviation 2.0, at 1.9e-16).
+
+`ab.sh` integration-w2 (97034d3) -> i25-pnucp, `scf --filter "pnucp A/B"`, n = 10, AKL008 shared node
+(`bench/20261211-004151-i25-pnucp`); `pnucp` / `nuclear` from the same binary per round (geometric mean, 95 % interval):
+
+| Case | new / old [95 %] | `pnucp` / `nuclear` before -> after |
+|---|---|---|
+| benzene def2-SVP, 1 thread | 0.660 [0.585, 0.744] | 2.17 [2.16, 2.18] -> 1.50 [1.50, 1.51] |
+| benzene def2-SVP, 8 threads | 0.743 [0.710, 0.777] | 2.01 [1.99, 2.04] -> 1.42 [1.41, 1.44] |
+| benzene def2-TZVP, 1 thread | 0.677 [0.638, 0.719] | 2.18 [2.18, 2.19] -> 1.50 [1.50, 1.51] |
+| benzene def2-TZVP, 8 threads | 0.691 [0.644, 0.741] | 2.09 [2.08, 2.10] -> 1.49 [1.48, 1.49] |

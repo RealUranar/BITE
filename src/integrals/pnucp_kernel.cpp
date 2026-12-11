@@ -5,15 +5,17 @@
 //   D_t^{ij} = 4ab E_t^{i+1,j+1} - 2a j E_t^{i+1,j-1} - 2b i E_t^{i-1,j+1} + ij E_t^{i-1,j-1},  t <= i+j+2,
 // all from the one table E(la+1, lb+1). With the charge-summed Rsum_{tuv} (L = la+lb+2, as in nuclear_batch.cpp):
 //   W_ab = (2 pi / p) sum_{tuv} (Dx Ey Ez + Ex Dy Ez + Ex Ey Dz)_{tuv} Rsum_{tuv},
-// contracted in one pass over (t, u, v) per cartesian component pair.
+// contracted in three stages (contract() below): the z sums depend only on (ka, kb) and are shared by every
+// cartesian pair with those z powers, the y and x sums run per pair over the shared z intermediates.
 #include "integrals/pnucp_kernel.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <utility>
 #include <vector>
 
 #include "math/cart2sph.hpp"
-#include "math/simd.hpp"
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
 #include "md/hermite_box.hpp"
@@ -37,82 +39,105 @@ const std::vector<int>& box_to_herm(int L) {
   return maps[sz(L)];
 }
 
-double dot(const double* a, const double* r, int n) noexcept {
+inline double dot(const double* a, const double* r, int n) noexcept {
   double sum = 0.0;
-  int i = 0;
-  if constexpr (simd::width > 1) {
-    if (n >= 2 * simd::width) {
-      simd::vd lanes = simd::set1(0.0);
-      for (; i + simd::width <= n; i += simd::width)
-        lanes = lanes + simd::load(a + i) * simd::load(r + i);
-      sum = simd::hsum(lanes);
-    }
-  }
-  for (; i < n; ++i) sum += a[i] * r[i];
+  for (int i = 0; i < n; ++i) sum += a[i] * r[i];
   return sum;
 }
 
 // D tables of the three directions from E (both in the layout of e_size(la+1, lb+1)); entries t > i+j+2 untouched.
-void derivative_tables(int la, int lb, double a, double b, const double* E, double* D) noexcept {
+// Each term is added only over the t range where its E factor can be nonzero (E^{i'j'}_t = 0 for t > i'+j'), so the
+// result equals the full-range sum bit for bit and the inner loops carry no branches. LA, LB >= 0 fix la, lb at
+// compile time (see primitive_loop); -1 takes them from the arguments.
+template <int LA, int LB>
+[[gnu::always_inline]] inline void derivative_tables(int la_rt, int lb_rt, double a, double b, const double* E,
+                                                     double* D) noexcept {
+  const int la = LA >= 0 ? LA : la_rt, lb = LB >= 0 ? LB : lb_rt;
   const int La = la + 1, Lb = lb + 1;
   const std::size_t n1 = md::e_size(La, Lb);
+  const double cpp = 4.0 * a * b;
   for (int d = 0; d < 3; ++d) {
     const double* e = E + sz(d) * n1;
     double* o = D + sz(d) * n1;
     for (int i = 0; i <= la; ++i)
       for (int j = 0; j <= lb; ++j) {
         const double* pp = e + md::e_index(La, Lb, i + 1, j + 1, 0);
-        const double* pm = j > 0 ? e + md::e_index(La, Lb, i + 1, j - 1, 0) : nullptr;
-        const double* mp = i > 0 ? e + md::e_index(La, Lb, i - 1, j + 1, 0) : nullptr;
-        const double* mm = i > 0 && j > 0 ? e + md::e_index(La, Lb, i - 1, j - 1, 0) : nullptr;
         double* oo = o + md::e_index(La, Lb, i, j, 0);
-        const double cpp = 4.0 * a * b, cpm = -2.0 * a * j, cmp = -2.0 * b * i, cmm = static_cast<double>(i * j);
-        for (int t = 0; t <= i + j + 2; ++t) {
-          double v = cpp * pp[t];
-          if (pm) v += cpm * pm[t];
-          if (mp) v += cmp * mp[t];
-          if (mm) v += cmm * mm[t];
-          oo[t] = v;
+        for (int t = 0; t <= i + j + 2; ++t) oo[t] = cpp * pp[t];
+        if (j > 0) {
+          const double* pm = e + md::e_index(La, Lb, i + 1, j - 1, 0);
+          const double c = -2.0 * a * j;
+          for (int t = 0; t <= i + j; ++t) oo[t] += c * pm[t];
+        }
+        if (i > 0) {
+          const double* mp = e + md::e_index(La, Lb, i - 1, j + 1, 0);
+          const double c = -2.0 * b * i;
+          for (int t = 0; t <= i + j; ++t) oo[t] += c * mp[t];
+        }
+        if (i > 0 && j > 0) {
+          const double* mm = e + md::e_index(La, Lb, i - 1, j - 1, 0);
+          const double c = static_cast<double>(i * j);
+          for (int t = 0; t <= i + j - 2; ++t) oo[t] += c * mm[t];
         }
       }
   }
 }
 
-// prim[ca*ncb + cb] = sum_{tuv} (Dx Ey Ez + Ex Dy Ez + Ex Ey Dz) R, E and D in the (la+1, lb+1) layout.
-// Every R index read has t+u+v <= la+lb+2 (an E factor is zero beyond i+j, a D factor beyond i+j+2).
-void contract(int la, int lb, const double* E, const double* D, const double* R, const int* pa, const int* pb,
-              double* prim) noexcept {
-  const int La = la + 1, Lb = lb + 1, nca = ncart(la), ncb = ncart(lb);
+// prim[ca*ncb + cb] = sum_{tuv} (Dx Ey Ez + Ex Dy Ez + Ex Ey Dz) R, E and D in the (la+1, lb+1) layout, factorised:
+//   G[t][u] = sum_v Ez[v] R_tuv (t+u <= T),  H[t][u] = sum_v Dz[v] R_tuv (t+u <= T-2),  T = L - ka - kb,
+// once per z-power pair (ka, kb), then per cartesian pair with those z powers
+//   W = sum_t Dx[t] sum_u Ey[u] G[t][u] + sum_t Ex[t] sum_u (Ey[u] H[t][u] + Dy[u] G[t][u]).
+// Every R index read has t+u+v <= L (an E factor is zero beyond i+j, a D factor beyond i+j+2). ca_of / cb_of map
+// (j, k) to the cartesian index (j * (l+1) + k); G and H hold (L+1)^2 doubles each.
+template <int LA, int LB>
+[[gnu::always_inline]] inline void contract(int la_rt, int lb_rt, const double* E, const double* D, const double* R,
+                                            const int* ca_of, const int* cb_of, double* G, double* H,
+                                            double* prim) noexcept {
+  const int la = LA >= 0 ? LA : la_rt, lb = LB >= 0 ? LB : lb_rt;
+  const int La = la + 1, Lb = lb + 1, ncb = ncart(lb);
   const int L = la + lb + 2;
   const std::size_t n1 = md::e_size(La, Lb);
-  for (int ca = 0; ca < nca; ++ca)
-    for (int cb = 0; cb < ncb; ++cb) {
-      const int* A = pa + 3 * ca;
-      const int* B = pb + 3 * cb;
-      const std::size_t ox = md::e_index(La, Lb, A[0], B[0], 0), oy = md::e_index(La, Lb, A[1], B[1], 0),
-                        oz = md::e_index(La, Lb, A[2], B[2], 0);
-      const double *ex = E + ox, *ey = E + n1 + oy, *ez = E + 2 * n1 + oz;
-      const double *dx = D + ox, *dy = D + n1 + oy, *dz = D + 2 * n1 + oz;
-      const int tx = A[0] + B[0], ty = A[1] + B[1], tz = A[2] + B[2];
-      double acc = 0.0;
-      for (int t = 0; t <= tx + 2; ++t) {
-        const bool xe = t <= tx;  // Ex[t] may be nonzero
-        double aee = 0.0, ax = 0.0;  // sum_u Ey Ez R  and  sum_u (Ey Dz + Dy Ez) R
+  const double *Ex = E, *Ey = E + n1, *Ez = E + 2 * n1;
+  const double *Dx = D, *Dy = D + n1, *Dz = D + 2 * n1;
+  for (int ka = 0; ka <= la; ++ka)
+    for (int kb = 0; kb <= lb; ++kb) {
+      const int nz = ka + kb, T = L - nz, S = T + 1;  // S: row stride of G and H
+      const double* ez = Ez + md::e_index(La, Lb, ka, kb, 0);
+      const double* dz = Dz + md::e_index(La, Lb, ka, kb, 0);
+      for (int t = 0; t <= T; ++t) {
         const double* line = R + md::box_off(L, t, 0);
-        for (int u = 0; u <= (xe ? ty + 2 : ty); ++u) {
-          const bool ye = u <= ty;
-          const double se = dot(ez, line, tz + 1);
-          if (ye) {
-            aee += ey[u] * se;
-            if (xe) ax += ey[u] * dot(dz, line, tz + 3);
-          }
-          if (xe) ax += dy[u] * se;
+        double* g = G + sz(t) * sz(S);
+        double* h = H + sz(t) * sz(S);
+        for (int u = 0; u <= T - t; ++u) {
+          g[u] = dot(ez, line, nz + 1);
+          if (t + u <= T - 2) h[u] = dot(dz, line, nz + 3);
           line += L - t - u + 1;
         }
-        acc += dx[t] * aee;
-        if (xe) acc += ex[t] * ax;
       }
-      prim[sz(ca) * sz(ncb) + sz(cb)] = acc;
+      for (int ja = 0; ja <= la - ka; ++ja) {
+        const int ia = la - ka - ja;
+        const int ca = ca_of[ja * (la + 1) + ka];
+        for (int jb = 0; jb <= lb - kb; ++jb) {
+          const int ib = lb - kb - jb;
+          const int tx = ia + ib, ty = ja + jb;
+          const std::size_t ox = md::e_index(La, Lb, ia, ib, 0), oy = md::e_index(La, Lb, ja, jb, 0);
+          const double *ex = Ex + ox, *dx = Dx + ox, *ey = Ey + oy, *dy = Dy + oy;
+          double acc = 0.0;
+          for (int t = 0; t <= tx; ++t) {
+            const double* g = G + sz(t) * sz(S);
+            const double* h = H + sz(t) * sz(S);
+            double ye = 0.0, yd = 0.0;
+            for (int u = 0; u <= ty; ++u) {
+              ye += ey[u] * g[u];
+              yd += ey[u] * h[u] + dy[u] * g[u];
+            }
+            yd += dy[ty + 1] * g[ty + 1] + dy[ty + 2] * g[ty + 2];
+            acc += dx[t] * ye + ex[t] * yd;
+          }
+          for (int t = tx + 1; t <= tx + 2; ++t) acc += dx[t] * dot(ey, G + sz(t) * sz(S), ty + 1);
+          prim[sz(ca) * sz(ncb) + sz(cb_of[jb * (lb + 1) + kb])] = acc;
+        }
+      }
     }
 }
 
@@ -134,6 +159,93 @@ void accumulate_pair(const ContractionIndex& a, const ContractionIndex& b, doubl
     }
   }
 }
+// md::hermite_e_1d(la, lb, ...) with the same operations in the same order (bit-identical), inlined so that fixed
+// LA, LB unroll it; -1 calls md::hermite_e_1d.
+template <int LA, int LB>
+[[gnu::always_inline]] inline void e_1d(int la_rt, int lb_rt, double a, double b, double XAB, double* E) noexcept {
+  if constexpr (LA < 0 || LB < 0) {
+    md::hermite_e_1d(la_rt, lb_rt, a, b, XAB, E);
+  } else {
+    constexpr int la = LA, lb = LB;
+    std::fill_n(E, md::e_size(la, lb), 0.0);
+    const double p = a + b;
+    const double oo2p = 0.5 / p;
+    const double XPA = -(b / p) * XAB;
+    const double XPB = (a / p) * XAB;
+    const double mu = a * b / p;
+    auto at = [&](int i, int j) noexcept { return E + md::e_index(la, lb, i, j, 0); };
+    at(0, 0)[0] = std::exp(-mu * XAB * XAB);
+    for (int i = 0; i < la; ++i) {  // raise i with j = 0
+      const double* s = at(i, 0);
+      double* d = at(i + 1, 0);
+      for (int t = 0; t <= i + 1; ++t) {
+        double v = XPA * s[t];  // s[i+1] == 0
+        if (t > 0) v += oo2p * s[t - 1];
+        if (t + 1 <= i) v += (t + 1) * s[t + 1];
+        d[t] = v;
+      }
+    }
+    for (int i = 0; i <= la; ++i)  // raise j for every i
+      for (int j = 0; j < lb; ++j) {
+        const double* s = at(i, j);
+        double* d = at(i, j + 1);
+        const int tmax = i + j;  // s[t] = 0 for t > tmax
+        for (int t = 0; t <= tmax + 1; ++t) {
+          double v = (t <= tmax) ? XPB * s[t] : 0.0;
+          if (t > 0) v += oo2p * s[t - 1];
+          if (t + 1 <= tmax) v += (t + 1) * s[t + 1];
+          d[t] = v;
+        }
+      }
+  }
+}
+
+struct Buffers {
+  std::size_t nq;
+  const double *cx, *cy, *cz, *w;  // charges with q != 0 (structure of arrays), w = -q
+  const int *ca_of, *cb_of, *permutation;
+  double *G, *H, *E, *D, *prim, *Rsum, *Rbox, *scratch;
+};
+
+// All primitive pairs of the shell pair, accumulated into contr. LA, LB >= 0: a.l, b.l fixed at compile time, so the
+// small loops of the frequent low-l pairs have constant bounds; -1: any l.
+template <int LA, int LB>
+void primitive_loop(const ShellView& a, const ShellView& b, const Buffers& f, double* contr,
+                    std::size_t contr_stride) noexcept {
+  const int la = LA >= 0 ? LA : a.l, lb = LB >= 0 ? LB : b.l, L = la + lb + 2;
+  const std::size_t esz = md::e_size(la + 1, lb + 1);
+  const int nh = md::nherm(L);
+  double* E = f.E;
+  for (int ia = 0; ia < a.nprim; ++ia)
+    for (int ib = 0; ib < b.nprim; ++ib) {
+      const double ea = a.exps[ia], eb = b.exps[ib];
+      const double p = ea + eb;
+      for (int d = 0; d < 3; ++d)  // as md::hermite_e_3d(la + 1, lb + 1, ...)
+        e_1d<LA < 0 ? -1 : LA + 1, LB < 0 ? -1 : LB + 1>(la + 1, lb + 1, ea, eb, a.center[d] - b.center[d],
+                                                         E + sz(d) * esz);
+      if (E[0] * E[esz] * E[2 * esz] == 0.0) continue;  // Gaussian product underflows
+      double P[3];
+      for (int d = 0; d < 3; ++d) {  // as nuclear_batch.cpp: P = A exactly for coincident centres
+        const double XAB = a.center[d] - b.center[d];
+        P[d] = ea >= eb ? a.center[d] - (eb / p) * XAB : b.center[d] + (ea / p) * XAB;
+      }
+      md::hermite_r_batch_sum(L, p, P, f.nq, f.cx, f.cy, f.cz, f.w, 0.0, f.Rsum, f.scratch);
+      for (int h = 0; h < nh; ++h) f.Rbox[h] = f.Rsum[f.permutation[h]];
+      derivative_tables<LA, LB>(la, lb, ea, eb, E, f.D);
+      contract<LA, LB>(la, lb, E, f.D, f.Rbox, f.ca_of, f.cb_of, f.G, f.H, f.prim);
+      accumulate_pair(contraction_index(a, ia), contraction_index(b, ib), 2.0 * md::pi / p, f.prim, contr,
+                      contr_stride);
+    }
+}
+
+using LoopFn = void (*)(const ShellView&, const ShellView&, const Buffers&, double*, std::size_t) noexcept;
+constexpr int fixed_l = 3;  // every (la, lb) <= (3, 3) has its own instantiation (up to f: def2-TZVP, cc-pVTZ)
+
+template <int... I>
+constexpr std::array<LoopFn, sizeof...(I)> loop_table(std::integer_sequence<int, I...>) {
+  return {&primitive_loop<I / (fixed_l + 1), I % (fixed_l + 1)>...};
+}
+constexpr auto fixed_loops = loop_table(std::make_integer_sequence<int, (fixed_l + 1) * (fixed_l + 1)>());
 }  // namespace
 
 void pnucp_pair(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang, Workspace& ws,
@@ -165,35 +277,41 @@ void pnucp_pair(const ShellView& a, const ShellView& b, std::span<const PointCha
       w[k] = -c.charge;
       ++k;
     }
-    int pa[3 * 55], pb[3 * 55];  // cartesian powers, l <= 9
-    for (int c = 0; c < nca; ++c) cart_powers(la, c, pa[3 * c], pa[3 * c + 1], pa[3 * c + 2]);
-    for (int c = 0; c < ncb; ++c) cart_powers(lb, c, pb[3 * c], pb[3 * c + 1], pb[3 * c + 2]);
+    int ca_of[10 * 10], cb_of[10 * 10];  // cartesian index of the powers (j, k) at [j * (l+1) + k], l <= 9
+    for (int c = 0; c < nca; ++c) {
+      int i, j, k;
+      cart_powers(la, c, i, j, k);
+      ca_of[j * (la + 1) + k] = c;
+    }
+    for (int c = 0; c < ncb; ++c) {
+      int i, j, k;
+      cart_powers(lb, c, i, j, k);
+      cb_of[j * (lb + 1) + k] = c;
+    }
     const std::size_t esz = md::e_size(la + 1, lb + 1);
-    double* E = ws.alloc(3 * esz);
-    double* D = ws.alloc(3 * esz);
-    double* prim = ws.alloc(sz(nca) * sz(ncb));
-    double* Rsum = ws.alloc(sz(md::nherm(L)));
-    const auto& permutation = box_to_herm(L);
-    double* Rbox = ws.alloc(permutation.size());
-    double* scratch = ws.alloc(md::hermite_r_batch_scratch_size(L));
-    for (int ia = 0; ia < a.nprim; ++ia)
-      for (int ib = 0; ib < b.nprim; ++ib) {
-        const double ea = a.exps[ia], eb = b.exps[ib];
-        const double p = ea + eb;
-        md::hermite_e_3d(la + 1, lb + 1, ea, eb, a.center, b.center, E);
-        if (E[0] * E[esz] * E[2 * esz] == 0.0) continue;  // Gaussian product underflows
-        double P[3];
-        for (int d = 0; d < 3; ++d) {  // as nuclear_batch.cpp: P = A exactly for coincident centres
-          const double XAB = a.center[d] - b.center[d];
-          P[d] = ea >= eb ? a.center[d] - (eb / p) * XAB : b.center[d] + (ea / p) * XAB;
-        }
-        md::hermite_r_batch_sum(L, p, P, nq, cx, cy, cz, w, 0.0, Rsum, scratch);
-        for (std::size_t h = 0; h < permutation.size(); ++h) Rbox[h] = Rsum[sz(permutation[h])];
-        derivative_tables(la, lb, ea, eb, E, D);
-        contract(la, lb, E, D, Rbox, pa, pb, prim);
-        accumulate_pair(contraction_index(a, ia), contraction_index(b, ib), 2.0 * md::pi / p, prim, contr,
-                        contr_stride);
-      }
+    const std::vector<int>& permutation = box_to_herm(L);
+    Buffers f{};
+    f.nq = nq;
+    f.cx = cx;
+    f.cy = cy;
+    f.cz = cz;
+    f.w = w;
+    f.ca_of = ca_of;
+    f.cb_of = cb_of;
+    f.permutation = permutation.data();
+    f.G = ws.alloc(sz(L + 1) * sz(L + 1));
+    f.H = ws.alloc(sz(L + 1) * sz(L + 1));
+    f.E = ws.alloc(3 * esz);
+    f.D = ws.alloc(3 * esz);
+    f.prim = ws.alloc(sz(nca) * sz(ncb));
+    f.Rsum = ws.alloc(sz(md::nherm(L)));
+    f.Rbox = ws.alloc(permutation.size());
+    f.scratch = ws.alloc(md::hermite_r_batch_scratch_size(L));
+    // shortcut: shells above f take the run-time-bound loop (no own instantiation, to bound the code size); primitive
+    // pairs are screened only by the underflow test; spherical blocks go through a workspace block before cart->sph.
+    const LoopFn loop =
+        la <= fixed_l && lb <= fixed_l ? fixed_loops[sz(la * (fixed_l + 1) + lb)] : &primitive_loop<-1, -1>;
+    loop(a, b, f, contr, contr_stride);
   }
   if (!cart) {
     double* temp = ws.alloc(sz(a.nfunc) * cols);
