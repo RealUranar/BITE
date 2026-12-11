@@ -4,8 +4,11 @@
 // operation is lane-wise, so a lane's result does not depend on the block it is computed in.
 #include "md/hermite_scaled_batch.hpp"
 
+#include <cstdint>
+#include <cstring>
 #include <utility>
 
+#include "math/boys.hpp"
 #include "math/boys_simd.hpp"
 #include "math/simd.hpp"
 
@@ -122,6 +125,7 @@ void propagate_rt(int L, const double* seeds, const vd* X, const vd* Y, const vd
 struct Args {
   std::size_t ldf;  // row stride of F
   const double *alpha, *PCx, *PCy, *PCz, *scale, *F;
+  const std::int64_t* inv;  // nullptr: F[m*ldf + lane]; else the Boys values of lane i are F[m*ldf + inv[i]]
   double* R;
   std::size_t ldr;
   double *buf0, *buf1;
@@ -141,9 +145,18 @@ void block(int L, std::size_t i0, const Args& a) noexcept {
     Z[j] = simd::load(a.PCz + i);
     vd f = simd::load(a.scale + i);
     const vd m2a = set1(-2.0) * simd::load(a.alpha + i);
-    for (int m = 0; m <= (LF >= 0 ? LF : L); ++m) {
-      simd::store(seeds + m * CH + j * W, f * simd::load(a.F + sz(m) * a.ldf + i));
-      f = f * m2a;
+    if (a.inv) {
+      simd::vi iv;
+      std::memcpy(&iv, a.inv + i, sizeof iv);
+      for (int m = 0; m <= (LF >= 0 ? LF : L); ++m) {
+        simd::store(seeds + m * CH + j * W, f * simd::gather(a.F + sz(m) * a.ldf, iv));
+        f = f * m2a;
+      }
+    } else {
+      for (int m = 0; m <= (LF >= 0 ? LF : L); ++m) {
+        simd::store(seeds + m * CH + j * W, f * simd::load(a.F + sz(m) * a.ldf + i));
+        f = f * m2a;
+      }
     }
   }
   double* Ri = a.R + i0;
@@ -166,22 +179,58 @@ void run_blocks(int L, std::size_t nw, const Args& a) noexcept {  // nw: lanes r
   }(std::make_integer_sequence<int, kMaxNV - 1>{});
 }
 
-}  // namespace
+// Boys values of the lanes i < nw as math::boys_batch_simd(L, T, nw, F, np); returns nullptr. If more than one
+// group of the batch (kBoysGroup lanes, the vectors boys_batch_simd handles together) mixes grid lanes (T < T_sw)
+// and large-T lanes, the lanes are evaluated grid first (large-T lanes in reverse order) instead (Tp, Fp, inv in `extra`: (L + 3) * np doubles):
+// the value of lane i is then Fp[m*np + inv[i]] (returned: inv; Fp = extra + np). Every lane's value is the same
+// as in natural order.
+constexpr std::size_t kBoysGroup = 16;
+const std::int64_t* boys_partitioned(int L, const double* T, std::size_t nw, double* F, std::size_t np,
+                                     double* extra) noexcept {
+  const double tsw = math::boys_switch_T(L);
+  double* Tp = extra;
+  double* Fp = Tp + np;
+  auto* inv = reinterpret_cast<std::int64_t*>(Fp + sz(L + 1) * np);
+  // one pass: grid lanes from the front, large-T lanes from the back; count the groups that mix the branches
+  std::size_t a = 0, b = nw, mixed = 0;
+  for (std::size_t i0 = 0; i0 < nw; i0 += kBoysGroup) {
+    const std::size_t i1 = i0 + kBoysGroup < nw ? i0 + kBoysGroup : nw, a0 = a;
+    for (std::size_t i = i0; i < i1; ++i) {
+      const bool g = T[i] < tsw;
+      const std::size_t p = g ? a : b - 1;
+      Tp[p] = T[i];
+      inv[i] = static_cast<std::int64_t>(p);
+      a += g ? 1 : 0;
+      b -= g ? 0 : 1;
+    }
+    mixed += (a != a0 && a - a0 != i1 - i0) ? 1 : 0;
+  }
+  if (mixed < 2) {
+    math::boys_batch_simd(L, T, nw, F, np);
+    return nullptr;
+  }
+  math::boys_batch_simd(L, Tp, nw, Fp, np);
+  return inv;
+}
 
-void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
-                            const double* PCz, const double* scale, double* R, std::size_t ldr,
-                            double* scratch) noexcept {
+void r_batch_scaled(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy, const double* PCz,
+                    const double* scale, double* R, std::size_t ldr, double* scratch, bool sorted) noexcept {
   if (n == 0) return;
   const std::size_t np = hermite_lanes_padded(n);
   const std::size_t nw = (n + sz(W) - 1) / sz(W) * sz(W);
   double* T = scratch;
   double* F = T + np;
-  const Args a{np, alpha, PCx, PCy, PCz, scale, F, R, ldr, F + sz(L + 1) * np, F + sz(L + 1) * np + sz(nherm(L)) * kLanes};
+  Args a{np, alpha, PCx, PCy, PCz, scale, F, nullptr, R, ldr, F + sz(L + 1) * np, F + sz(L + 1) * np + sz(nherm(L)) * kLanes};
   for (std::size_t i = 0; i < nw; i += sz(W)) {
     const vd x = simd::load(PCx + i), y = simd::load(PCy + i), z = simd::load(PCz + i);
     simd::store(T + i, simd::load(alpha + i) * (x * x + y * y + z * z));
   }
-  math::boys_batch_simd(L, T, nw, F, np);
+  if (sorted) {
+    double* extra = F + sz(L + 1) * np + 2 * kLanes * sz(nherm(L));
+    a.inv = boys_partitioned(L, T, nw, F, np, extra);
+    if (a.inv) a.F = extra + np;
+  } else
+    math::boys_batch_simd(L, T, nw, F, np);
   if (L <= kMaxFixedL) {
     [&]<int... K>(std::integer_sequence<int, K...>) {
       ((K == L ? run_blocks<K>(L, nw, a) : void()), ...);
@@ -189,6 +238,20 @@ void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const dou
     return;
   }
   run_blocks<-1>(L, nw, a);
+}
+
+}  // namespace
+
+void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
+                            const double* PCz, const double* scale, double* R, std::size_t ldr,
+                            double* scratch) noexcept {
+  r_batch_scaled(L, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, false);
+}
+
+void hermite_r_batch_scaled_sorted(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
+                                   const double* PCz, const double* scale, double* R, std::size_t ldr,
+                                   double* scratch) noexcept {
+  r_batch_scaled(L, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, true);
 }
 
 }  // namespace bite::md

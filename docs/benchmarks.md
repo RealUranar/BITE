@@ -1523,3 +1523,68 @@ shape in segments of 64 (0.89, locality of consecutive kets lost).
 
 All 30 contraction rows faster (every interval below 1), the four `build` rows inside their intervals. After the change:
 2.6 GB/s at 1 thread and 18.8 GB/s at 8 threads on P1_test, still compute-bound, so float storage was not tried.
+
+## AKL007, 2026-12-11: J-engine bench case resembling the NoSpherA2 RI fit (I42)
+
+New `scf` cases `jdens gamma malbacNi/def2-SVP+jkfit` and `jdens gamma malbacNi/def2-TZVP+jkfit`
+(`bench/scf_cases_jengine.hpp`, 1 and 8 threads): `contract_3c_density` with the Coulomb metric (J-engine) on the
+malbac geometry of NoSpherA2 `tests/ECP_SF` (52 atoms; Pd replaced by Ni, data/basis ends at Kr), core-Hamiltonian
+density, def2-universal-jkfit. TZVP: 1138 functions, 3061 auxiliary functions (the NoSpherA2 run B of
+`audit/E2E_PROFILE_NOS.md`: 1133 / 3052). First timing (prof.sh build, AKL008 shared): TZVP 5.90 s (1 thread),
+0.81 s (8 threads); SVP 2.14 s / 0.29 s.
+
+### J-engine R tables with branch-sorted Boys lanes (I42, AKL007, 2026-12-11)
+
+old = the bench commit above, new = `md::hermite_r_batch_scaled_sorted` in `lane_tables`, `wq` in the one-centre pair
+data, vectorised padding zeroing (bit-identical gamma and J: fingerprints of both builds at 1 and 8 threads equal).
+`ab.sh`, n = 10 paired rounds, exclusive nodes, new / old with 95 % interval:
+
+| Case (`bench/20261211-073906-i42-final-scf`, AKL008) | 1 thread | 8 threads |
+|---|---|---|
+| `jdens gamma` malbacNi/def2-SVP+jkfit | 0.867 [0.858, 0.875] (2.04 -> 1.78 s) | 0.883 [0.873, 0.893] (0.276 -> 0.244 s) |
+| `jdens gamma` malbacNi/def2-TZVP+jkfit | 0.891 [0.880, 0.903] (5.51 -> 4.95 s) | 0.899 [0.894, 0.904] (0.776 -> 0.695 s) |
+
+Suite `contracted`, filter `jkfit` (`bench/20261211-073913-i42-final-ctr`, AKL011; bite time of each case, 1 / 8 / 32
+threads): gamma decane/def2-SVP 0.919 / 0.915 / 0.937, J(c) decane 0.909 / 0.921 / 0.921, gamma benzene/def2-TZVP
+0.966 / 0.945 / 0.946, J(c) benzene 0.963 / 0.963 / 0.928, RI fit decane 0.941 / 0.968 [0.928, 1.009] / 1.020
+[0.952, 1.092] (the last two inside the interval; the fit adds the metric and solve). 26 faster, 0 slower, 4 no
+difference. Rejected in the same item (quick n = 3 runs against the same old side): gamma accumulation shell-major
+instead of group-major (TZVP 0.915 / 0.922 against 0.898 / 0.894 without it) and software prefetch of the auxiliary
+pair data in `for_jchunks` (0.908 / 0.917).
+
+### J-engine per-auxiliary-shell tables and gamma scatter (I44, AKL007, 2026-12-11)
+
+Profile of the I42 head (`prof.sh`, malbacNi/def2-TZVP + jkfit, 1 and 8 threads in one job; shares of the samples
+under `run_gamma_jengine`): R tables (Boys + recursion) 45 %, `jd_tile` 11 %, bookkeeping per (bra pair,
+auxiliary shell) about 30 %: gamma scatter through the ket table about 10 %, classification and chunking in
+`for_jchunks` 6 %, slot gather in `lane_tables` (pointer to every auxiliary shell's pair data) about 6 %,
+`aux_list` + `compute_block` 4.4 %, lane set-up (one division and one square root per lane) about 4 %.
+Change: `kernel::JAuxSet` (`make_jaux_set`; l, kind, slot offsets, exponent / centre / wq per primitive slot, offsets)
+is built once per `contract_3c_*` call and the kernels take indices into it (new overloads of `coulomb_3c_jdens` /
+`coulomb_3c_jpot`; the list overloads build the same tables in the workspace once per call). A run of consecutive
+shells is used in place, other selections are gathered from the compact arrays. With screening, gamma orders each l
+group by Q_P descending, so that the shells a pair keeps are a prefix of every group and `aux_sel` stops at the first
+failing shell (same decisions as `compute_block`; gamma elements do not depend on the list order); J keeps `xorder`
+(Vh accumulates in list order). The gamma scatter runs per group over the ket-table entries with the shells of the
+chunk innermost (the same terms in the same order per element; before: per shell 1-3 entries). gamma and J
+bit-identical to I42 (fingerprints of both builds at 1 and 8 threads equal; unit test: set overloads equal the list
+overloads bit for bit for sorted, unsorted and sparse selections). Profile after (same job layout): R tables 58 %,
+`jd_tile` 14 %, gamma scatter about 8 %, `for_jchunks` 4 %, lane set-up about 4 %, `view_chunk` 2 %, `aux_sel` 1 % (about 20 % bookkeeping of a smaller total).
+Rejected (quick n = 3 runs, shared node): accumulating gamma function-major in a register (terms in group order,
+`fbeg` / `fg` / `fv` tables) against the tables with the group-major loop: geometric mean 1.016, SVP 1 thread 1.021
+[1.004, 1.039], the other three cases inside the interval.
+
+`ab.sh` n = 10, old = I42 head (0081c2d), new / old with 95 % interval, shared nodes (exclusive ones were > 1 h away):
+
+| Case (`bench/20261211-084418-i44-final-scf`) | 1 thread | 8 threads |
+|---|---|---|
+| `jdens gamma` malbacNi/def2-SVP+jkfit | 0.791 [0.778, 0.805] (2.05 -> 1.62 s) | 0.780 [0.648, 0.939] (0.398 -> 0.310 s) |
+| `jdens gamma` malbacNi/def2-TZVP+jkfit | 0.785 [0.777, 0.793] (5.80 -> 4.57 s) | 0.689 [0.590, 0.804] (1.30 -> 0.904 s) |
+
+Suite `contracted`, filter `jkfit` (`bench/20261211-084422-i44-final-ctr`, 1 / 8 threads; the 32-thread cases ran on
+16 shared cpus and are not used): gamma decane/def2-SVP 0.805 [0.777, 0.834] /
+0.823 [0.711, 0.952], gamma benzene/def2-TZVP 0.846 [0.801, 0.892] / 0.895 [0.804, 0.997], J(c) decane 0.849 [0.839, 0.859] /
+0.882 [0.729, 1.068], J(c) benzene 0.906 [0.849, 0.967] / 0.938 [0.870, 1.011], RI fit decane 0.841 [0.792, 0.893] /
+0.864 [0.795, 0.940]. 18 faster, 0 slower, 12 no difference (all of them 8 or 32 threads on the shared node).
+Quick n = 3 run of the second step (shared node): the scatter order against the tables alone 0.941-0.948 (3 faster,
+TZVP 8 threads inside the interval).

@@ -189,6 +189,148 @@ inline bool batchable(const ShellPairData& c) noexcept {
   return c.one_centre && c.ncontr_a == 1 && c.nprim >= 1 && (c.nj == 1 || c.nprim == 1);
 }
 
+// ---- auxiliary shells of a chunk -------------------------------------------------------------------
+// Primitive slots s < S of the chunk's shells (shell i owns [so[i], so[i+1])) as SoA arrays, readable up to
+// r8(S) (finite values past S), plus p[0] and the output offset of every shell (col: J-engine only).
+struct AuxChunk {
+  int nI = 0, S = 0, nj = 1;
+  bool contracted = false;  ///< some shell has K > 1
+  const int* so = nullptr;
+  const double *q = nullptr, *cx = nullptr, *cy = nullptr, *cz = nullptr, *wq = nullptr;
+  const double* q0 = nullptr;
+  const std::size_t* col = nullptr;
+};
+
+// one slot of primitive kk of shell c (the same expressions wherever slots are filled)
+inline void put_slot(const ShellPairData& c, int kk, std::size_t s, double* q, double* cx, double* cy, double* cz,
+                     double* wq) noexcept {
+  q[s] = c.p[kk];
+  cx[s] = c.A[0];
+  cy[s] = c.A[1];
+  cz[s] = c.A[2];
+  wq[s] = c.wq ? c.wq[kk] : c.wj[kk] / c.p[kk];  // wq: the same quotient, computed once per shell
+}
+inline void pad_slots(std::size_t s0, std::size_t s1, double* q, double* cx, double* cy, double* cz, double* wq) noexcept {
+  for (std::size_t s = s0; s < s1; ++s) {  // slot padding (harmless finite values)
+    q[s] = 1.0;
+    cx[s] = cy[s] = cz[s] = wq[s] = 0.0;
+  }
+}
+
+// chunk of the shells cs[shells[0..nI)] (all batchable), slots gathered into ws (caller's scope)
+AuxChunk gather_chunk(const ShellPairData* const* cs, const int* shells, int nI, Workspace& ws) {
+  AuxChunk ch;
+  ch.nI = nI;
+  ch.nj = cs[shells[0]]->nj;
+  int* so = reinterpret_cast<int*>(ws.alloc(sz(nI) / 2 + 1));
+  so[0] = 0;
+  int S = 0;
+  for (int i = 0; i < nI; ++i) {
+    const int K = cs[shells[i]]->nprim;
+    S += K;
+    so[i + 1] = S;
+    ch.contracted = ch.contracted || K > 1;
+  }
+  const std::size_t S8 = r8(sz(S));
+  double* q = ws.alloc(5 * S8 + r8(sz(nI)));
+  double *cx = q + S8, *cy = cx + S8, *cz = cy + S8, *wq = cz + S8, *q0 = wq + S8;
+  std::size_t s = 0;
+  for (int i = 0; i < nI; ++i) {
+    const ShellPairData& c = *cs[shells[i]];
+    for (int kk = 0; kk < c.nprim; ++kk, ++s) put_slot(c, kk, s, q, cx, cy, cz, wq);
+    q0[i] = c.p[0];
+  }
+  pad_slots(s, S8, q, cx, cy, cz, wq);
+  ch.S = S;
+  ch.so = so;
+  ch.q = q, ch.cx = cx, ch.cy = cy, ch.cz = cz, ch.wq = wq, ch.q0 = q0;
+  return ch;
+}
+
+// J-engine auxiliary shells: a JAuxSet or the same tables of one call's list in the workspace
+struct JAuxView {
+  const ShellPairData* const* cs = nullptr;
+  const std::size_t* col = nullptr;
+  const int *l = nullptr, *kind = nullptr, *so = nullptr;
+  const double *q = nullptr, *cx = nullptr, *cy = nullptr, *cz = nullptr, *wq = nullptr, *q0 = nullptr;
+};
+
+inline int jkind(const ShellPairData& c) noexcept { return c.nprim == 0 ? 0 : batchable(c) ? 1 : 2; }
+
+// per-shell and slot tables of shells cs[0..n) (so has n + 1 entries, slot arrays so[n] + 8)
+void fill_jaux(const ShellPairData* const* cs, std::size_t n, int* l, int* kind, int* so, double* q0, double* q,
+               double* cx, double* cy, double* cz, double* wq) {
+  std::size_t s = 0;
+  for (std::size_t t = 0; t < n; ++t) {
+    const ShellPairData& c = *cs[t];
+    l[t] = c.la;
+    kind[t] = jkind(c);
+    so[t] = static_cast<int>(s);
+    q0[t] = c.nprim > 0 ? c.p[0] : 1.0;
+    if (kind[t] == 1)
+      for (int kk = 0; kk < c.nprim; ++kk, ++s) put_slot(c, kk, s, q, cx, cy, cz, wq);
+  }
+  so[n] = static_cast<int>(s);
+  pad_slots(s, s + 8, q, cx, cy, cz, wq);
+}
+
+std::size_t count_jslots(const ShellPairData* const* cs, std::size_t n) {
+  std::size_t S = 0;
+  for (std::size_t t = 0; t < n; ++t)
+    if (jkind(*cs[t]) == 1) S += sz(cs[t]->nprim);
+  return S;
+}
+
+// chunk of the view's shells shells[0..nI) (batched): a run of consecutive shells points into the view's
+// arrays, any other selection is gathered into ws (caller's scope)
+AuxChunk view_chunk(const JAuxView& v, const int* shells, int nI, Workspace& ws) {
+  AuxChunk ch;
+  ch.nI = nI;
+  ch.nj = v.cs[shells[0]]->nj;
+  int* so = reinterpret_cast<int*>(ws.alloc(sz(nI) / 2 + 1));
+  const int t0 = shells[0];
+  bool run = true;
+  int S = 0;
+  so[0] = 0;
+  for (int i = 0; i < nI; ++i) {
+    const int t = shells[i];
+    const int K = v.so[t + 1] - v.so[t];
+    S += K;
+    so[i + 1] = S;
+    ch.contracted = ch.contracted || K > 1;
+    run = run && t == t0 + i;
+  }
+  ch.S = S;
+  ch.so = so;
+  if (run) {
+    const std::size_t b = sz(v.so[t0]);
+    ch.q = v.q + b, ch.cx = v.cx + b, ch.cy = v.cy + b, ch.cz = v.cz + b, ch.wq = v.wq + b;
+    ch.q0 = v.q0 + t0;
+    ch.col = v.col + t0;
+    return ch;
+  }
+  const std::size_t S8 = r8(sz(S)), n8 = r8(sz(nI));
+  double* q = ws.alloc(5 * S8 + 2 * n8);
+  double *cx = q + S8, *cy = cx + S8, *cz = cy + S8, *wq = cz + S8, *q0 = wq + S8;
+  std::size_t* col = reinterpret_cast<std::size_t*>(q0 + n8);
+  for (int i = 0; i < nI; ++i) {
+    const int t = shells[i];
+    const std::size_t b = sz(v.so[t]), K = sz(v.so[t + 1]) - b, d = sz(so[i]);
+    for (std::size_t k = 0; k < K; ++k) {
+      q[d + k] = v.q[b + k];
+      cx[d + k] = v.cx[b + k];
+      cy[d + k] = v.cy[b + k];
+      cz[d + k] = v.cz[b + k];
+      wq[d + k] = v.wq[b + k];
+    }
+    q0[i] = v.q0[t];
+    col[i] = v.col[t];
+  }
+  pad_slots(sz(S), S8, q, cx, cy, cz, wq);
+  ch.q = q, ch.cx = cx, ch.cy = cy, ch.cz = cz, ch.wq = wq, ch.q0 = q0, ch.col = col;
+  return ch;
+}
+
 // ---- one chunk of auxiliary shells with the same angular momentum ------------------------------------
 struct ChunkCtx {
   const ShellPairData* ab;
@@ -199,7 +341,7 @@ struct ChunkCtx {
   double* out;
 };
 
-// R tables of one chunk (auxiliary shells shells[0..nI) of angular momentum lc, all batchable), allocated
+// R tables of one chunk (AuxChunk: nI auxiliary shells of angular momentum lc, all batchable), allocated
 // in ws (caller's scope). Lanes (k, s): bra primitive pair k, auxiliary primitive slot s < S (the primitives
 // of shell i are the slots [so[i], so[i+1])):
 //   reduce = false: Rs[h*ldrs + k*S + s] = scale(k,s) R_h(alpha_ks, P_k - C_s)
@@ -214,35 +356,24 @@ struct LaneTables {
   const int* so = nullptr;  ///< slot offsets so[0..nI]
 };
 
-LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, const int* shells, int nI, int lc,
-                       double omega, Workspace& ws, bool reduce = true) {
-  const ShellPairData& c0 = *cs[shells[0]];
+LaneTables lane_tables(const ShellPairData& ab, const AuxChunk& ch, int lc, double omega, Workspace& ws,
+                       bool reduce = true) {
   const int Lb = ab.L, L0 = Lb + lc;
   const int npp = ab.nprim, nh0 = md::nherm(L0);
-  const int nj = c0.nj;
+  const int nj = ch.nj, nI = ch.nI, S = ch.S;
+  const int* so = ch.so;
   const double sign = (lc & 1) ? -1.0 : 1.0;
-  int* so = reinterpret_cast<int*>(ws.alloc(sz(nI) / 2 + 1));
-  int S = 0;
-  bool contracted = false;
-  so[0] = 0;
-  for (int i = 0; i < nI; ++i) {
-    const int K = cs[shells[i]]->nprim;
-    S += K;
-    so[i + 1] = S;
-    contracted = contracted || K > 1;
-  }
-  contracted = contracted && reduce;
+  const bool contracted = ch.contracted && reduce;
   const int nl = npp * S;
   // raw lanes (reduce = false): 8 slots readable from any k, i.e. up to lane (npp-1)*S + r8(S) - 1
   const std::size_t ldr = reduce ? r8(sz(nl)) : r8(sz(nl) + 7);
   const std::size_t ldrs = contracted ? r8(sz(npp) * sz(nI)) : ldr;
   // lane arrays: stride ldr + 8 (the vectorised setup below writes up to 7 lanes past the last one)
   const std::size_t ldl = ldr + 8, n_lane = 5 * ldl, n_R = sz(nh0) * ldr,
-                    n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L0), md::hermite_r_batch_scaled_scratch(L0, sz(nl))));
+                    n_scr = r8(std::max(md::hermite_r_batch_scratch_size(L0), md::hermite_r_batch_scaled_sorted_scratch(L0, sz(nl))));
   const std::size_t n_Rs = contracted ? sz(nh0) * ldrs : 0;
   const std::size_t n_q = nj > 1 ? r8(sz(nj) * sz(nI)) : 0;
-  const std::size_t S8 = r8(sz(S)), n_slot = 5 * S8;
-  double* base = ws.alloc(n_lane + n_R + n_scr + n_Rs + n_q + n_slot);
+  double* base = ws.alloc(n_lane + n_R + n_scr + n_Rs + n_q);
   double* alpha = base;
   double* PCx = alpha + ldl;
   double* PCy = PCx + ldl;
@@ -255,28 +386,12 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
 
   // ---- lanes ----
   {
-    // auxiliary primitive slots (SoA)
-    double* __restrict sq = qp + n_q;
-    double* __restrict scx = sq + S8;
-    double* __restrict scy = scx + S8;
-    double* __restrict scz = scy + S8;
-    double* __restrict swq = scz + S8;
-    int s = 0;
-    for (int i = 0; i < nI; ++i) {
-      const ShellPairData& c = *cs[shells[i]];
-      const int K = c.nprim;
-      for (int kk = 0; kk < K; ++kk, ++s) {
-        sq[s] = c.p[kk];
-        scx[s] = c.A[0];
-        scy[s] = c.A[1];
-        scz[s] = c.A[2];
-        swq[s] = c.wj[kk] / c.p[kk];
-      }
-    }
-    for (; sz(s) < S8; ++s) {  // slot padding (harmless finite values)
-      sq[s] = 1.0;
-      scx[s] = scy[s] = scz[s] = swq[s] = 0.0;
-    }
+    // auxiliary primitive slots (SoA, AuxChunk: readable up to r8(S))
+    const double* __restrict sq = ch.q;
+    const double* __restrict scx = ch.cx;
+    const double* __restrict scy = ch.cy;
+    const double* __restrict scz = ch.cz;
+    const double* __restrict swq = ch.wq;
     // per lane: t = 1/(p+q), alpha = p q t, PC = P - C, scale = pre (wj/q) sqrt(t); whole SIMD vectors per
     // bra primitive pair (the tail spills into the next pair's lanes, which are written afterwards, or into
     // the padding); same operation sequence as the scalar form
@@ -303,13 +418,20 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
       alpha[s] = 1.0;
       PCx[s] = PCy[s] = PCz[s] = scale[s] = 0.0;
     }
-    md::hermite_r_batch_scaled(L0, sz(nl), alpha, PCx, PCy, PCz, scale, R, ldr, scratch);
-    // the batch writes lanes only up to nl rounded to simd::width, so for W < 8 the lanes up to r8(nl) keep
-    // stale workspace contents; consumers read 8 lanes at a time and multiply the padding by 0, which turns
-    // inf/NaN left in the workspace into NaN (issue #34). Zero every padding lane of every row.
-    // shortcut: unbenchmarked zeroing loop (backlog 17); letting the batch write all r8(nl) lanes would avoid it
-    for (int h = 0; h < nh0; ++h)
-      for (std::size_t s = sz(nl); s < ldr; ++s) R[sz(h) * ldr + s] = 0.0;
+    // lanes of one bra pair against many auxiliary centres mix the two Boys branches in nearly every vector
+    // group: the sorted variant evaluates each lane in its own branch only (bit-identical R)
+    md::hermite_r_batch_scaled_sorted(L0, sz(nl), alpha, PCx, PCy, PCz, scale, R, ldr, scratch);
+    // the batch writes lanes only up to nl rounded to simd::width (the lanes from nl on as zeros: scale 0), so
+    // the lanes from there up to ldr keep stale workspace contents; consumers read 8 lanes at a time and multiply
+    // the padding by 0, which turns inf/NaN left in the workspace into NaN (issue #34). Zero them in every row.
+    {
+      using simd::vd;
+      constexpr std::size_t W = static_cast<std::size_t>(simd::width);
+      const std::size_t nw = (sz(nl) + W - 1) / W * W;  // ldr and nw are multiples of W
+      const vd zero = simd::set1(0.0);
+      for (int h = 0; h < nh0; ++h)
+        for (std::size_t s = nw; s < ldr; s += W) simd::store(R + sz(h) * ldr + s, zero);
+    }
   } else {
     md::hermite_r_batch(L0, sz(nl), alpha, PCx, PCy, PCz, omega, R, ldr, scratch);
     for (int h = 0; h < nh0; ++h) {
@@ -339,7 +461,7 @@ LaneTables lane_tables(const ShellPairData& ab, const ShellPairData* const* cs, 
   }
   if (nj > 1)
     for (int i = 0; i < nI; ++i) {
-      const double q = cs[shells[i]]->p[0];
+      const double q = ch.q0[i];
       double v = 1.0;
       for (int j = 0; j < nj; ++j, v *= q) qp[j * nI + i] = v;
     }
@@ -359,7 +481,7 @@ void run_chunk(const ChunkCtx& cx, int lc, const int* shells, int nI, Workspace&
   const int ktot = npp * nhb;
 
   Workspace::Scope scope(ws);
-  const LaneTables lt = lane_tables(ab, cx.cs, shells, nI, lc, cx.omega, ws);
+  const LaneTables lt = lane_tables(ab, gather_chunk(cx.cs, shells, nI, ws), lc, cx.omega, ws);
   const double* Rs = lt.Rs;
   const std::size_t ldrs = lt.ldrs;
   const double* qp = lt.qp;
@@ -486,8 +608,7 @@ BITE_SIMD_INLINE void jp_tile(int ng, int nsb, int nhb, int h0, const int* __res
 
 struct JCtx {
   const ShellPairData* ab;
-  const ShellPairData* const* cs;
-  const std::size_t* col_off;
+  const JAuxView* v;
   std::size_t nd;
   const double* in;   // Dh (density side) or coef (potential side)
   std::size_t ldin;   // ldh or ldc
@@ -498,17 +619,19 @@ struct JCtx {
 
 void jdens_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
   const ShellPairData& ab = *cx.ab;
-  const Angular ang = cx.cs[shells[0]]->ang;
+  const Angular ang = ab.ang;
   const int npp = ab.nprim, nhb = ab.nherm;
   Workspace::Scope scope(ws);
-  const LaneTables lt = lane_tables(ab, cx.cs, shells, nI, lc, cx.omega, ws, false);
+  const AuxChunk ch = view_chunk(*cx.v, shells, nI, ws);
+  const LaneTables lt = lane_tables(ab, ch, lc, cx.omega, ws, false);
   const std::size_t ld = lt.ldrs;
   const Plan3& plan = plan3(ang, lc, ab.L);
-  const KetTable& kt = ket_table(lc, ang);
   const int ng = plan.ngroups, S = lt.S;
   const int nsb = (S + 7) / 8;
   const std::size_t S8 = 8 * sz(nsb);
   double* U = ws.alloc(sz(ng) * S8);
+  double* Vb = ws.alloc(r8(sz(nI)));
+  const KetTable& kt = ket_table(lc, ang);
   const int* idx = plan.idx.data();
   for (std::size_t d = 0; d < cx.nd; ++d) {
     const double* Dh = cx.in + d * cx.ldin;
@@ -540,16 +663,34 @@ void jdens_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& w
         }
       }
     }
+    // gamma: per group the shell values v_i = q_i^j sum_{s in i} U[g][s] (U itself for K = 1, j = 0), then per
+    // ket-table entry (f, val) of the group gamma[col_i + f] += val v_i over the shells: every element still gets
+    // its terms in group order (one entry per group and function), the inner loop runs over the whole chunk
+    // shortcut: still one read-modify-write of gamma per (group, function, shell); summing in Hermite-group space
+    // per fold chunk and applying the ket table once would be cheaper but changes the summation order (backlog row 25)
     double* gm = cx.out + d * cx.ldout;
+    const std::size_t* __restrict col = ch.col;
+    const int* __restrict so = lt.so;
+    const int* __restrict kf = kt.f;
+    const double* __restrict kv = kt.val;
     for (int gi = 0; gi < ng; ++gi) {
       const double* __restrict u = U + sz(gi) * S8;
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
-      for (int i = 0; i < nI; ++i) {
-        double v = u[lt.so[i]];
-        for (int s = lt.so[i] + 1; s < lt.so[i + 1]; ++s) v += u[s];
-        if (j > 0) v *= lt.qp[j * nI + i];
-        double* __restrict gc = gm + cx.col_off[shells[i]];
-        for (int e = gb; e < ge; ++e) gc[kt.f[e]] += kt.val[e] * v;
+      const double* __restrict vr = u;
+      if (ch.contracted || j > 0) {
+        const double* __restrict qj = lt.qp + sz(j) * sz(nI);
+        for (int i = 0; i < nI; ++i) {
+          double v = u[so[i]];
+          for (int s = so[i] + 1; s < so[i + 1]; ++s) v += u[s];
+          if (j > 0) v *= qj[i];
+          Vb[i] = v;
+        }
+        vr = Vb;
+      }
+      for (int e = gb; e < ge; ++e) {
+        const double val = kv[e];
+        double* __restrict g = gm + kf[e];
+        for (int i = 0; i < nI; ++i) g[col[i]] += val * vr[i];
       }
     }
   }
@@ -557,10 +698,11 @@ void jdens_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& w
 
 void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
   const ShellPairData& ab = *cx.ab;
-  const Angular ang = cx.cs[shells[0]]->ang;
+  const Angular ang = ab.ang;
   const int npp = ab.nprim, nhb = ab.nherm;
   Workspace::Scope scope(ws);
-  const LaneTables lt = lane_tables(ab, cx.cs, shells, nI, lc, cx.omega, ws, false);
+  const AuxChunk ch = view_chunk(*cx.v, shells, nI, ws);
+  const LaneTables lt = lane_tables(ab, ch, lc, cx.omega, ws, false);
   const std::size_t ld = lt.ldrs;
   const Plan3& plan = plan3(ang, lc, ab.L);
   const KetTable& kt = ket_table(lc, ang);
@@ -575,7 +717,7 @@ void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
       double* __restrict cl = Cl + sz(gi) * S8;
       for (int i = 0; i < nI; ++i) {
-        const double* ci = cv + cx.col_off[shells[i]];
+        const double* ci = cv + ch.col[i];
         double v = 0.0;
         for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
         if (j > 0) v *= lt.qp[j * nI + i];
@@ -599,47 +741,48 @@ void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws
   }
 }
 
-// Groups the batchable shells of a list by angular momentum (stable; a list already sorted by l, as the
-// drivers pass it, needs no reordering) and runs fn(lc, shells, nI) per chunk; the others go to other(i)
-// first. Chunk size: R table and lane budgets.
+// Groups the batched shells sel[0..n) of a view by angular momentum (stable; a selection already sorted by
+// l, as the drivers pass it, needs no reordering) and runs fn(lc, shells, nI) per chunk (shells: view
+// indices); the others go to other(t) first, in selection order. Chunk size: R table and lane budgets.
 template <class Fn, class Other>
-void for_jchunks(const ShellPairData& ab, std::span<const ShellPairData* const> cs, Workspace& ws, Fn&& fn,
+void for_jchunks(const ShellPairData& ab, const JAuxView& v, const std::uint32_t* sel, int n, Workspace& ws, Fn&& fn,
                  Other&& other) {
-  const int n = static_cast<int>(cs.size());
   Workspace::Scope scope(ws);
   int* list = reinterpret_cast<int*>(ws.alloc(sz(n) + 1));  // two int arrays of n
   int* lsort = list + n;
+  const int* __restrict kind = v.kind;
+  const int* __restrict lv = v.l;
   int m = 0, lprev = 0;
   bool sorted = true;
-  for (int i = 0; i < n; ++i) {
-    const ShellPairData& c = *cs[sz(i)];
-    if (!c.one_centre)
-      throw std::invalid_argument("bite::kernel::coulomb_3c_j*: expects a two-centre pair and one-centre shells");
-    if (c.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
-    if (c.nprim == 0) continue;
-    if (!batchable(c)) {
-      other(i);
+  for (int q = 0; q < n; ++q) {
+    const int t = static_cast<int>(sel[q]);
+    const int k = kind[t];
+    if (k == 0) continue;
+    if (k == 2) {
+      other(t);
       continue;
     }
-    sorted = sorted && c.la >= lprev;
-    lprev = c.la;
-    list[m++] = i;
+    sorted = sorted && lv[t] >= lprev;
+    lprev = lv[t];
+    list[m++] = t;
   }
   if (!sorted) {  // stable counting sort by l
     int start[12] = {};
-    for (int q = 0; q < m; ++q) ++start[cs[sz(list[q])]->la + 1];
+    for (int q = 0; q < m; ++q) ++start[lv[list[q]] + 1];
     for (int l = 0; l < 11; ++l) start[l + 1] += start[l];
-    for (int q = 0; q < m; ++q) lsort[start[cs[sz(list[q])]->la]++] = list[q];
+    for (int q = 0; q < m; ++q) lsort[start[lv[list[q]]]++] = list[q];
     list = lsort;
   }
   const int npp = ab.nprim;
+  const int* __restrict so = v.so;
   int i = 0;
   while (i < m) {
-    const int lc = cs[sz(list[i])]->la;
+    const int lc = lv[list[i]];
     const std::size_t nh0 = sz(md::nherm(ab.L + lc));
     int nI = 0, S = 0;
-    while (i + nI < m && cs[sz(list[i + nI])]->la == lc) {
-      const int K = cs[sz(list[i + nI])]->nprim;
+    while (i + nI < m && lv[list[i + nI]] == lc) {
+      const int t = list[i + nI];
+      const int K = so[t + 1] - so[t];
       const std::size_t lanes = sz(npp) * sz(S + K);
       if (nI > 0 && (lanes * nh0 > kJRBudget || lanes > kJMaxLanes)) break;
       S += K;
@@ -648,6 +791,96 @@ void for_jchunks(const ShellPairData& ab, std::span<const ShellPairData* const> 
     fn(lc, list + i, nI);
     i += nI;
   }
+}
+
+// tables of one call's list (validated as the list overloads always did), in ws (caller's scope)
+JAuxView list_view(const ShellPairData& ab, std::span<const ShellPairData* const> cs, const std::size_t* col_off,
+                   Workspace& ws) {
+  const std::size_t n = cs.size();
+  for (const ShellPairData* c : cs) {
+    if (!c->one_centre)
+      throw std::invalid_argument("bite::kernel::coulomb_3c_j*: expects a two-centre pair and one-centre shells");
+    if (c->ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
+  }
+  const std::size_t S = count_jslots(cs.data(), n), S8 = r8(S + 8), n8 = r8(n + 1);
+  int* ib = reinterpret_cast<int*>(ws.alloc(3 * n8 / 2 + 1));
+  double* db = ws.alloc(5 * S8 + n8);
+  JAuxView v;
+  int *l = ib, *kind = ib + n8, *so = ib + 2 * n8;
+  double *q = db, *cx = q + S8, *cy = cx + S8, *cz = cy + S8, *wq = cz + S8, *q0 = wq + S8;
+  fill_jaux(cs.data(), n, l, kind, so, q0, q, cx, cy, cz, wq);
+  v.cs = cs.data();
+  v.col = col_off;
+  v.l = l, v.kind = kind, v.so = so;
+  v.q = q, v.cx = cx, v.cy = cy, v.cz = cz, v.wq = wq, v.q0 = q0;
+  return v;
+}
+
+JAuxView set_view(const JAuxSet& s) {
+  JAuxView v;
+  v.cs = s.cs.data();
+  v.col = s.col.data();
+  v.l = s.l.data(), v.kind = s.kind.data(), v.so = s.so.data();
+  v.q = s.q.data(), v.cx = s.cx.data(), v.cy = s.cy.data(), v.cz = s.cz.data(), v.wq = s.wq.data();
+  v.q0 = s.q0.data();
+  return v;
+}
+
+std::uint32_t* iota_sel(std::size_t n, Workspace& ws) {
+  std::uint32_t* s = reinterpret_cast<std::uint32_t*>(ws.alloc(n / 2 + 1));
+  for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<std::uint32_t>(i);
+  return s;
+}
+
+void jdens_run(const ShellPairData& ab, std::size_t nd, const double* Dh, std::size_t ldh, const double* Dp,
+               const JAuxView& v, const std::uint32_t* sel, std::size_t n, std::size_t ldg, double omega, Workspace& ws,
+               double* gamma) {
+  const int nrows = ab.nrows;
+  const JCtx cx{&ab, &v, nd, Dh, ldh, omega, gamma, ldg};
+  for_jchunks(
+      ab, v, sel, static_cast<int>(n), ws, [&](int lc, const int* shells, int nI) { jdens_chunk(cx, lc, shells, nI, ws); },
+      [&](int t) {  // AO block, contracted with the AO pair density
+        Workspace::Scope s2(ws);
+        const ShellPairData& c = *v.cs[t];
+        const int nc = c.ncontr_a * c.nfa;
+        double* blk = ws.alloc(sz(nrows) * sz(nc));
+        coulomb_3c(ab, c, omega, ws, blk);
+        for (std::size_t d = 0; d < nd; ++d) {
+          double* g = gamma + d * ldg + v.col[t];
+          const double* dp = Dp + d * sz(nrows);
+          for (int r = 0; r < nrows; ++r) {
+            const double w = dp[r];
+            const double* b = blk + sz(r) * sz(nc);
+            for (int f = 0; f < nc; ++f) g[f] += w * b[f];
+          }
+        }
+      });
+}
+
+void jpot_run(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxView& v,
+              const std::uint32_t* sel, std::size_t n, double omega, Workspace& ws, double* Vh, std::size_t ldh,
+              double* Jrow) {
+  const int nrows = ab.nrows;
+  const JCtx cx{&ab, &v, nd, coef, ldc, omega, Vh, ldh};
+  for_jchunks(
+      ab, v, sel, static_cast<int>(n), ws, [&](int lc, const int* shells, int nI) { jpot_chunk(cx, lc, shells, nI, ws); },
+      [&](int t) {  // AO block, contracted with the coefficients
+        Workspace::Scope s2(ws);
+        const ShellPairData& c = *v.cs[t];
+        const int nc = c.ncontr_a * c.nfa;
+        double* blk = ws.alloc(sz(nrows) * sz(nc));
+        coulomb_3c(ab, c, omega, ws, blk);
+        for (std::size_t d = 0; d < nd; ++d) {
+          const double* cv = coef + d * ldc + v.col[t];
+          double* j = Jrow + d * sz(nrows);
+          for (int r = 0; r < nrows; ++r) {
+            const double* b = blk + sz(r) * sz(nc);
+            double s = 0.0;
+            for (int f = 0; f < nc; ++f) s += b[f] * cv[f];
+            j[r] += s;
+          }
+        }
+      });
 }
 
 }  // namespace
@@ -771,26 +1004,53 @@ void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh,
   if (ab.one_centre)
     throw std::invalid_argument("bite::kernel::coulomb_3c_jdens: expects a two-centre pair and one-centre shells");
   if (ab.nprim == 0) return;
-  const int nrows = ab.nrows;
-  const JCtx cx{&ab, cs.data(), col_off, nd, Dh, ldh, omega, gamma, ldg};
-  for_jchunks(
-      ab, cs, ws, [&](int lc, const int* shells, int nI) { jdens_chunk(cx, lc, shells, nI, ws); },
-      [&](int i) {  // AO block, contracted with the AO pair density
-        Workspace::Scope s2(ws);
-        const ShellPairData& c = *cs[sz(i)];
-        const int nc = c.ncontr_a * c.nfa;
-        double* blk = ws.alloc(sz(nrows) * sz(nc));
-        coulomb_3c(ab, c, omega, ws, blk);
-        for (std::size_t d = 0; d < nd; ++d) {
-          double* g = gamma + d * ldg + col_off[i];
-          const double* dp = Dp + d * sz(nrows);
-          for (int r = 0; r < nrows; ++r) {
-            const double w = dp[r];
-            const double* b = blk + sz(r) * sz(nc);
-            for (int f = 0; f < nc; ++f) g[f] += w * b[f];
-          }
-        }
-      });
+  Workspace::Scope scope(ws);
+  const JAuxView v = list_view(ab, cs, col_off, ws);
+  jdens_run(ab, nd, Dh, ldh, Dp, v, iota_sel(cs.size(), ws), cs.size(), ldg, omega, ws, gamma);
+}
+
+JAuxSet make_jaux_set(std::span<const ShellPairData* const> cs, std::span<const std::size_t> col_off) {
+  if (col_off.size() != cs.size()) throw std::invalid_argument("bite::kernel::make_jaux_set: one offset per shell");
+  JAuxSet s;
+  const std::size_t n = cs.size();
+  if (n > 0) s.ang = cs[0]->ang;
+  for (const ShellPairData* c : cs) {
+    if (!c->one_centre) throw std::invalid_argument("bite::kernel::make_jaux_set: expects one-centre shells");
+    if (c->ang != s.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
+  }
+  s.cs.assign(cs.begin(), cs.end());
+  s.col.assign(col_off.begin(), col_off.end());
+  s.l.resize(n);
+  s.kind.resize(n);
+  s.so.resize(n + 1);
+  s.q0.resize(n);
+  const std::size_t S = count_jslots(cs.data(), n) + 8;
+  for (std::vector<double>* a : {&s.q, &s.cx, &s.cy, &s.cz, &s.wq}) a->resize(S);
+  fill_jaux(cs.data(), n, s.l.data(), s.kind.data(), s.so.data(), s.q0.data(), s.q.data(), s.cx.data(), s.cy.data(),
+            s.cz.data(), s.wq.data());
+  return s;
+}
+
+void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh, std::size_t ldh, const double* Dp,
+                      const JAuxSet& set, std::span<const std::uint32_t> sel, std::size_t ldg, double omega,
+                      Workspace& ws, double* gamma) {
+  if (sel.empty() || nd == 0) return;
+  if (ab.one_centre)
+    throw std::invalid_argument("bite::kernel::coulomb_3c_jdens: expects a two-centre pair and one-centre shells");
+  if (ab.nprim == 0) return;
+  if (set.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
+  jdens_run(ab, nd, Dh, ldh, Dp, set_view(set), sel.data(), sel.size(), ldg, omega, ws, gamma);
+}
+
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
+                     std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh, std::size_t ldh,
+                     double* Jrow) {
+  if (sel.empty() || nd == 0) return;
+  if (ab.one_centre)
+    throw std::invalid_argument("bite::kernel::coulomb_3c_jpot: expects a two-centre pair and one-centre shells");
+  if (ab.nprim == 0) return;
+  if (set.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
+  jpot_run(ab, nd, coef, ldc, set_view(set), sel.data(), sel.size(), omega, ws, Vh, ldh, Jrow);
 }
 
 void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc,
@@ -800,27 +1060,9 @@ void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef
   if (ab.one_centre)
     throw std::invalid_argument("bite::kernel::coulomb_3c_jpot: expects a two-centre pair and one-centre shells");
   if (ab.nprim == 0) return;
-  const int nrows = ab.nrows;
-  const JCtx cx{&ab, cs.data(), col_off, nd, coef, ldc, omega, Vh, ldh};
-  for_jchunks(
-      ab, cs, ws, [&](int lc, const int* shells, int nI) { jpot_chunk(cx, lc, shells, nI, ws); },
-      [&](int i) {  // AO block, contracted with the coefficients
-        Workspace::Scope s2(ws);
-        const ShellPairData& c = *cs[sz(i)];
-        const int nc = c.ncontr_a * c.nfa;
-        double* blk = ws.alloc(sz(nrows) * sz(nc));
-        coulomb_3c(ab, c, omega, ws, blk);
-        for (std::size_t d = 0; d < nd; ++d) {
-          const double* cv = coef + d * ldc + col_off[i];
-          double* j = Jrow + d * sz(nrows);
-          for (int r = 0; r < nrows; ++r) {
-            const double* b = blk + sz(r) * sz(nc);
-            double s = 0.0;
-            for (int f = 0; f < nc; ++f) s += b[f] * cv[f];
-            j[r] += s;
-          }
-        }
-      });
+  Workspace::Scope scope(ws);
+  const JAuxView v = list_view(ab, cs, col_off, ws);
+  jpot_run(ab, nd, coef, ldc, v, iota_sel(cs.size(), ws), cs.size(), omega, ws, Vh, ldh, Jrow);
 }
 
 }  // namespace bite::kernel
