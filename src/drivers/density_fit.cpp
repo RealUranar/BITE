@@ -29,6 +29,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/linalg.hpp"
+#include "drivers/options_check.hpp"
 #include "bite/density_fitting.hpp"
 #include "bite/drivers.hpp"
 #include "integrals/kernels.hpp"
@@ -150,6 +151,7 @@ struct DensityFitter::Impl {
 
   Impl(const Basis& a, const FitOptions& o, int threads)
       : aux(a), opt(o), metric_threads(threads == 0 ? o.exec.nthreads : threads), n(a.nbf()) {
+    drv::check_exec(o.exec, "bite::DensityFitter");
     if (threads < 0) throw std::invalid_argument("bite::DensityFitter: metric_threads must be nonnegative");
     if (!(opt.max_condition > 1.0)) throw std::invalid_argument("bite::DensityFitter: max_condition must be > 1");
     const int ni = to_int(n, "auxiliary basis");

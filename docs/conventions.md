@@ -61,7 +61,8 @@ to `x^l`):
 so with `Unit` every spherical function has self-overlap 1; contracted functions `k != k'` of one shell
 are *not* orthogonalised. A contracted function with non-positive norm is rejected
 (`std::invalid_argument`). `Basis` validates: `0 <= l <= 10`, at least one exponent, `ncontr >= 1`,
-`coefficients.size() == ncontr * nprim`, exponents finite and `> 0`, coefficients and centre finite.
+`coefficients.size() == ncontr * nprim`, exponents finite, `> 0` and `<= max_exponent(l) = 10^(15 - l)` (above it
+the four-centre kernels overflow for some shell combinations), coefficients and centre finite.
 
 ## 3. Component orderings
 
@@ -128,7 +129,9 @@ component index 2 has non-zero overlap.
 
 `omega` applies to the Coulomb classes only (`coulomb_2c/3c/4c`, `build_jk`, density-fitting drivers
 with the Coulomb metric); overlap, kinetic, nuclear, multipole and three-centre overlap ignore it.
-The nuclear attraction is *not* range separated.
+The nuclear attraction is *not* range separated. Where it applies, `omega` must be finite with
+`|omega| <= max_abs_omega = 1e100` (`std::invalid_argument` otherwise; NaN and infinite values used to give
+all-zero integrals). Nothing useful is excluded: from `|omega| ~ 1e8` on, erf equals `1/r12` and erfc vanishes.
 
 ### Contracted quantities
 

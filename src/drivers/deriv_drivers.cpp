@@ -18,6 +18,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/deriv_detail.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "bite/config.hpp"
 #include "integrals/deriv_kernels.hpp"
@@ -626,6 +627,7 @@ void multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, in
 }
 
 void coulomb_2c_deriv(const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_2c_deriv");
   const Shells S(aux);
   require_deriv_l(S);
   OneCentre one;
@@ -652,23 +654,28 @@ void nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charg
 }
 
 void coulomb_3c_deriv_orb(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_deriv_orb");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 0, 0, out, opt);
 }
 void coulomb_3c_deriv_aux(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_deriv_aux");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 0, 1, out, opt);
 }
 void overlap_3c_deriv_orb(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_deriv_orb");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 1, 0, out, opt);
 }
 void overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_deriv_aux");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 1, 1, out, opt);
 }
 
 void coulomb_4c_deriv(const Basis& orb, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_4c_deriv");
   const Shells O(orb);
   run4_ip1(O, out, opt);
 }
@@ -795,6 +802,7 @@ void nuclear_gradient(const Basis& basis, std::span<const PointCharge> charges, 
 
 void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom,
                          double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_gradient");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);
   check_atoms(O, natom, "coulomb_3c");
@@ -885,6 +893,7 @@ void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, co
 
 void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, int natom, double* out,
                          const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_2c_gradient");
   const Shells S(aux);
   check_atoms(S, natom, "coulomb_2c");
   const size_t m = S.nbf;
@@ -923,6 +932,7 @@ void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, in
 
 Coulomb3cDerivBounds coulomb_3c_deriv_bounds(const Basis& orb, std::span<const ShellPair> pairs, const Basis& aux,
                                              const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_deriv_bounds");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);
   require_deriv_l(O);

@@ -26,6 +26,7 @@
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "bite/derivatives.hpp"
 #include "integrals/deriv_kernels.hpp"
@@ -328,6 +329,7 @@ void gradient_impl(const Basis& orb, std::size_t nterm, const double* Da, const 
 
 void coulomb_4c_gradient(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
                          const double* ck, int natom, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_4c_gradient");
   gradient_impl(orb, nterm, Da, Db, cj, ck, natom, out, opt);
 }
 

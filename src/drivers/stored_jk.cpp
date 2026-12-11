@@ -31,6 +31,7 @@
 
 #include "drivers/contracted_detail.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "integrals/kernels.hpp"
 #include "math/simd.hpp"
 
@@ -291,6 +292,7 @@ bool StoredJK::streaming() const noexcept { return !p_->file.empty(); }
 size_t StoredJK::peak_buffer_bytes() const noexcept { return p_->peak.load(); }
 
 size_t StoredJK::bytes_needed(const Basis& orb, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::StoredJK::bytes_needed");
   Impl m(orb);
   m.omega = effective_omega(opt);
   m.tau_b = screen_threshold(opt);
@@ -302,6 +304,7 @@ size_t StoredJK::bytes_needed(const Basis& orb, const ExecOptions& opt) {
 }
 
 size_t StoredJK::min_stream_buffer_bytes(const Basis& orb, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::StoredJK::min_stream_buffer_bytes");
   Impl m(orb);
   m.omega = effective_omega(opt);
   m.tau_b = screen_threshold(opt);
@@ -314,6 +317,7 @@ size_t StoredJK::min_stream_buffer_bytes(const Basis& orb, const ExecOptions& op
 
 std::optional<StoredJK> StoredJK::create(const Basis& orb, const ExecOptions& opt, size_t budget_bytes,
                                          std::string* reason) {
+  drv::check_exec(opt, "bite::StoredJK::create");
   auto m = std::make_unique<Impl>(orb);
   m->omega = effective_omega(opt);
   m->tau_b = screen_threshold(opt);
@@ -344,6 +348,7 @@ std::optional<StoredJK> StoredJK::create(const Basis& orb, const ExecOptions& op
 
 std::optional<StoredJK> StoredJK::create_streaming(const std::filesystem::path& path, const Basis& orb,
                                                    const ExecOptions& opt, size_t buffer_bytes, std::string* reason) {
+  drv::check_exec(opt, "bite::StoredJK::create_streaming");
   auto m = std::make_unique<Impl>(orb);
   m->omega = effective_omega(opt);
   m->tau_b = screen_threshold(opt);
@@ -1058,6 +1063,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
 }
 
 void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {
+  drv::check_screening(opt.screening, "bite::StoredJK::contract");
   contract_impl(*p_, ndens, D, J, K, opt);
 }
 
@@ -1095,6 +1101,7 @@ std::optional<StoredJK> StoredJK::open_streaming(const std::filesystem::path& pa
 /// load (stream = false: `bytes` is the budget for everything) or open_streaming (`bytes` = value buffer)
 std::optional<StoredJK> StoredJK::open_file(const std::filesystem::path& path, const Basis& orb, const ExecOptions& opt,
                                             size_t bytes, bool stream, std::string* reason) {
+  drv::check_exec(opt, stream ? "bite::StoredJK::open_streaming" : "bite::StoredJK::load");
   const size_t budget_bytes = stream ? SIZE_MAX : bytes;
   std::error_code ec;
   const uint64_t fsize = std::filesystem::file_size(path, ec);

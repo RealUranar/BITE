@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/portability.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/shell_pair_key.hpp"
 #include "integrals/kernels.hpp"
 
@@ -110,6 +111,7 @@ std::span<const double> Engine::multipole(const ShellView& a, const ShellView& b
 }
 
 std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, double omega) {
+  drv::check_omega(omega, "bite::Engine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
@@ -122,6 +124,7 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
 
 std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
                                         double omega) {
+  drv::check_omega(omega, "bite::Engine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");
@@ -139,6 +142,7 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
 
 std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
                                         const ShellView& d, double omega) {
+  drv::check_omega(omega, "bite::Engine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");

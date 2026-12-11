@@ -5,6 +5,7 @@
 
 #include "bite/derivatives.hpp"
 #include "core/portability.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/shell_pair_key.hpp"
 #include "integrals/deriv_kernels.hpp"
 
@@ -119,6 +120,7 @@ std::span<const double> DerivEngine::multipole(const ShellView& a, const ShellVi
 }
 
 std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView& b, double omega) {
+  drv::check_omega(omega, "bite::DerivEngine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
   double* o = impl_->prepare(6 * impl_->d(a) * impl_->d(b));
@@ -128,6 +130,7 @@ std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView
 
 std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
                                              double omega) {
+  drv::check_omega(omega, "bite::DerivEngine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");
@@ -139,6 +142,7 @@ std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView
 
 std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView& b, const ShellView& c,
                                              const ShellView& d, double omega) {
+  drv::check_omega(omega, "bite::DerivEngine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");

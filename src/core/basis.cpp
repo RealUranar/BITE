@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -49,8 +50,15 @@ Basis::Basis(std::vector<Shell> shells, Angular angular, Normalization norm)
     if (sh.coefficients.size() != ncontr * nprim)
       fail(s, "coefficients.size()=" + std::to_string(sh.coefficients.size()) +
                   " != ncontr*nprim=" + std::to_string(ncontr * nprim));
-    for (double a : sh.exponents)
+    for (double a : sh.exponents) {
       if (!(a > 0.0) || !std::isfinite(a)) fail(s, "exponents must be finite and > 0");
+      if (a > max_exponent(sh.l)) {
+        char msg[160];
+        std::snprintf(msg, sizeof msg, "exponent %.17g exceeds the supported maximum %g for l = %d (max_exponent)", a,
+                      max_exponent(sh.l), sh.l);
+        fail(s, msg);
+      }
+    }
     for (double c : sh.coefficients)
       if (!std::isfinite(c)) fail(s, "coefficients must be finite");
     for (double x : sh.center)

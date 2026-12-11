@@ -22,6 +22,24 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- Invalid inputs that gave silent wrong results now throw `std::invalid_argument` (C API: `BITE_ERR_INVALID_ARGUMENT`)
+  at the entry point; valid inputs give bit-identical results.
+  - `omega` (ExecOptions and the per-call `omega` of `Engine` / `DerivEngine` / the C engines) must be finite with
+    `|omega| <= bite::max_abs_omega = 1e100` in every Coulomb-class call. NaN, infinite or larger values returned
+    all-zero integrals. Drivers that do not use omega (one-electron, overlap_3c, ecp, the contraction call of
+    `StoredJK`) still ignore it.
+  - A NaN `Screening::threshold` with screening enabled is rejected by every driver that screens (it used to mean
+    "off"). `+inf`, `0` and negative thresholds still mean "off"; the C API keeps rejecting every non-finite
+    threshold outside `BITE_SCREEN_OFF`.
+  - `Basis` rejects exponents above `bite::max_exponent(l) = 10^(15 - l)` (1e15 for s, 1e5 for l = 10). From
+    100 x above it the four-centre Coulomb kernels and their derivatives returned NaN / inf for some shell
+    combinations (a p shell at 1e16 with an l = 10 shell at 1e7; a lone l = 10 shell from 1e8; the audit case, s
+    and d at 1e56); every pair of shells at 10 x the limit is still finite. Real basis sets are far below (DUSK / NoSpherA2
+    libraries: s 6.6e7, p-f 9.9e6, g 2.1e4, h 1.0e3, i 200).
+  What to change on your side: nothing for physical input; pass `Screening::off()` instead of a NaN threshold.
+  Neither DUSK nor NoSpherA2 can pass a rejected value (omega from the functional, thresholds checked `> 0` by
+  DUSK, basis exponents from the libraries above).
+
 - The internal comparison paths `bite::drv::b_tensor_packed_v0` and `bite::drv::b_tensor_packed_v1` (not in a
   public header; declared only by the benchmark and one test) are deleted, with their benchmark sides and test.
   Backlog row 16 is settled: on AKL007 the benzene case shows no difference against `_v0` at 1 to 24 threads.
@@ -49,6 +67,8 @@ How to find the commit you built against: the commit hash of the BITE checkout y
   half transform yourself with one `dgemm` per batch (what DUSK does).
 
 Additions:
+- `bite::max_abs_omega` (`bite/drivers.hpp`) and `bite::max_exponent(l)` (`bite/basis.hpp`) state the accepted
+  ranges of omega and of basis exponents.
 - `AOShellPairBounds` supplies grid-block bounds for Cartesian or spherical shell pairs.
   `ao_shells_in_block` selects shells from precomputed radii for the subset form of `ao_values`.
 - `mo_eri` computes four-centre integrals in an MO basis directly from four sets of AO coefficients.

@@ -489,7 +489,7 @@ block above the screening threshold (all pairs with screening off); `pair_blocks
 
 | exception | when |
 |---|---|
-| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0 or non-finite, wrong coefficient count, non-positive contraction norm: the message names the shell index); bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
+| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0, non-finite or above `max_exponent(l)` = 10^(15 - l), wrong coefficient count, non-positive contraction norm: the message names the shell index); `omega` NaN, infinite or `|omega| > max_abs_omega` (1e100) in a Coulomb-class call; NaN screening threshold with screening enabled; bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
 | `std::runtime_error` | unreadable or malformed basis-set file (with the line number); `Solver::Cholesky` on a metric that is not numerically positive definite |
 | `std::out_of_range` | element not in the `BasisSet` (`make_basis`), unknown `Z` in `element_symbol` |
 | `std::bad_alloc` | tensors or workspaces too large |

@@ -32,6 +32,7 @@
 #include "drivers/contracted_detail.hpp"
 #include "drivers/jaux_screen.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "bite/density_fitting.hpp"
 #include "integrals/kernels.hpp"
@@ -484,6 +485,8 @@ struct Contract3 {
 
 void contract_3c_density(const Basis& orb, const Basis& aux, FitMetric metric, std::size_t ndens, const double* D,
                          double* gamma, const ExecOptions& opt) {
+  if (metric == FitMetric::Coulomb) drv::check_omega(opt.omega, "bite::contract_3c_density");
+  drv::check_screening(opt.screening, "bite::contract_3c_density");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);
   const size_t n = O.nbf, m = X.nbf;
@@ -511,6 +514,8 @@ std::vector<double> contract_3c_density(const Basis& orb, const Basis& aux, FitM
 
 void contract_3c_coefficients(const Basis& orb, const Basis& aux, FitMetric metric, std::size_t nvec, const double* c,
                               double* J, const ExecOptions& opt) {
+  if (metric == FitMetric::Coulomb) drv::check_omega(opt.omega, "bite::contract_3c_coefficients");
+  drv::check_screening(opt.screening, "bite::contract_3c_coefficients");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);
   const size_t n = O.nbf, m = X.nbf;
