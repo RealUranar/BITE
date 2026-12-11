@@ -446,6 +446,40 @@ int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
     bite::ecp_gradient(*ab.b, c, D, static_cast<int>(natom), out, op);
   });
 }
+int bite_ecp_hessian(const bite_basis* basis, const bite_ecp_centers* centers, const int64_t* shell_atom, int64_t natom,
+                     const double* D, int64_t nD, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(basis);
+    const auto& c = ecp_centers_of(centers);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(D, nD, mul(b.nbf(), b.nbf()), "D");
+    natom_checked_hessian(natom, nout, out);
+    const AtomBasis ab(b, shell_atom, natom);
+    bite::ecp_hessian(*ab.b, c, D, static_cast<int>(natom), out, op);
+  });
+}
+int bite_ecp_deriv_atoms(const bite_basis* basis, const bite_ecp_centers* centers, const int64_t* shell_atom,
+                         int64_t natom, const int64_t* atoms, int64_t natoms_list, double* out, int64_t nout,
+                         const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(basis);
+    const auto& c = ecp_centers_of(centers);
+    const bite::ExecOptions op = exec_of(opts);
+    (void)count(natom, "natom");
+    require(natom <= std::numeric_limits<int>::max(), "natom too large");
+    const AtomBasis ab(b, shell_atom, natom);
+    const std::size_t nl = count(natoms_list, "natoms_list");
+    require(nl == 0 || atoms != nullptr, "atoms is NULL");
+    std::vector<int> at(nl);
+    for (std::size_t k = 0; k < nl; ++k) {
+      require(atoms[k] >= 0 && atoms[k] < natom, "atoms entry outside [0, natom)");
+      at[k] = static_cast<int>(atoms[k]);
+    }
+    const std::size_t n = nbf_of(*ab.b);
+    check_out(out, nout, mul(mul(3, nl), mul(n, n)));
+    bite::ecp_deriv_atoms(*ab.b, c, at, out, op);
+  });
+}
 
 int bite_coulomb_4c_gradient(const bite_basis* orb, const int64_t* shell_atom, int64_t natom,
                             int64_t nterm, const double* Da, int64_t nDa, const double* Db, int64_t nDb,

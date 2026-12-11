@@ -243,6 +243,19 @@ BITE_API int bite_ecp(const bite_basis* basis, const bite_ecp_centers* centers, 
 BITE_API int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
                               const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
                               double* out, int64_t nout, const bite_exec_options* opts);
+/* Nuclear Hessian of sum D_mn <m|U|n> (bite::ecp_hessian): out[(3A+x)*3natom + 3B+y], 3natom x 3natom row-major
+ * (nout >= 9*natom^2), exactly symmetric; function and ECP centres move with their atoms. shell_atom, natom and D as
+ * bite_ecp_gradient (every ECP centre atom < natom). No screening. Shells must have l <= 8. */
+BITE_API int bite_ecp_hessian(const bite_basis* basis, const bite_ecp_centers* centers,
+                             const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
+                             double* out, int64_t nout, const bite_exec_options* opts);
+/* Per-atom ECP derivative matrices for CPHF right-hand sides (bite::ecp_deriv_atoms): out[k][x][mu][nu] =
+ * dU_mn/dR_{atoms[k],x} (functions and ECP centres of the atom move), row-major, nout >= 3*natoms_list*nbf^2,
+ * exactly symmetric in mu, nu. shell_atom and natom as bite_ecp_gradient; atoms[natoms_list] in [0, natom), any
+ * order, repeats allowed. No screening. Shells must have l <= 10. */
+BITE_API int bite_ecp_deriv_atoms(const bite_basis* basis, const bite_ecp_centers* centers,
+                                 const int64_t* shell_atom, int64_t natom, const int64_t* atoms,
+                                 int64_t natoms_list, double* out, int64_t nout, const bite_exec_options* opts);
 
 /* ---- packed and pair-list three-centre tensors ---------------------------------------------------- */
 /* Packed tensors over mu >= nu:  out[pair][P], pair = mu*(mu+1)/2 + nu,

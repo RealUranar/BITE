@@ -14,6 +14,8 @@
 //   function                                  result                                           layout
 //   ecp(basis, centers)                       U[mu][nu] = <mu| sum_C U_C |nu>                  nbf * nbf
 //   ecp_gradient(basis, centers, D, natom)    g[atom][x] = sum_{mu nu} D[mu][nu] dU_mu nu/dR   natom * 3
+//   ecp_hessian(basis, centers, D, natom)     sum D d2U / dR_{A x} dR_{B y}  (SECOND DERIVATIVES, below)  3 natom * 3 natom
+//   ecp_deriv_atoms(basis, centers, atoms)    dU[mu][nu] / dR_{atoms[k], x}  (below)          atoms.size() * 3 * nbf * nbf
 // Basis functions, order and normalisation are those of overlap() (bite/basis.hpp). U is exactly
 // symmetric (mirror elements bit-identical). An empty centre list gives zeros.
 //
@@ -22,6 +24,32 @@
 // shell has atom < 0) and the ECP centre through EcpCenter::atom (-1: that part is dropped, e.g. a fixed
 // external pseudopotential). D need not be symmetric (both triangles are used as given, i.e. the result is that
 // of (D + D^T)/2). The vector overload uses natom = 1 + the largest atom index of shells and centres.
+//
+// SECOND DERIVATIVES (BITE #17; the Hessian conventions of bite/hessians.hpp with the atom mapping of ecp_gradient).
+//  * ecp_hessian: out[(3 A + x) * 3 natom + 3 B + y] = sum_{mu nu} D[mu][nu] d2<mu|U|nu> / dR_{A,x} dR_{B,y}, 3 natom x
+//    3 natom row-major, OVERWRITTEN, exactly symmetric, bit-identical for every thread count; the function-function,
+//    function-centre and centre-centre blocks. Function centres move with Shell::atom (every shell needs an atom in
+//    [0, natom)), ECP centres with EcpCenter::atom (-1: fixed, its rows and columns are dropped; an atom >= natom is an
+//    error); D need not be symmetric ((D + D^T)/2 is used). With every centre on an atom the rows sum to zero over B
+//    (translational invariance). Shells l <= 8 (the l+2 shells of a second derivative), the potential limits above;
+//    std::invalid_argument otherwise. opt.screening is not used (every block is computed; the kernel's a-priori skip of
+//    integrals below 1e-17 per element stays). Vector overload: natom as for ecp_gradient, 9 natom^2 doubles.
+//  * ecp_deriv_atoms: out[k][x][mu][nu] = d<mu|U|nu> / dR_{atoms[k], x}, the total derivative with every centre on the
+//    atom moving (functions and ECP centres, as above), [atoms.size()][3][nbf][nbf] row-major, OVERWRITTEN, exactly
+//    symmetric in mu, nu, bit-identical for every thread count; each matrix depends only on its own atom, so callers
+//    batch atoms to bound memory. atoms: any non-negative indices, any order, repeats allowed (an atom with neither
+//    shells nor centres gives zeros). sum_mn D_mn out[k][x] = ecp_gradient component 3 atoms[k] + x (screening off);
+//    sum over every atom of out[.][x] = 0 when every centre is on an atom. Shells need an atom (Shell::atom >= 0), l <=
+//    10 (the limits of ecp_gradient); opt.screening is not used. For CPHF right-hand sides (nuclear_deriv_atoms in
+//    bite/hessians.hpp is the analogue for point charges).
+//  METHOD. ecp_hessian: per shell pair and centre the blocks of the shells l+2, l+1, l, l-1, l-2 of both functions
+//    (coefficients 4 a^2 c, 2 a c, 2 a c, c, c) in one pass over shared radial nodes when both functions are off the
+//    ECP centre and the local part is empty or Gaussian (nine primitive blocks per radial integral, each converged on
+//    its own by the criterion above; one projection pass per shell for its five degrees), otherwise the l+-1 / l+-2
+//    pairs of cart_block calls; d2/dA dA, d2/dA dB, d2/dB dB from them by the l+-1 rule applied twice, the ECP-centre
+//    blocks by translational invariance (dC = -(dA + dB)). A function on the ECP centre (same atom and position) moves
+//    with it: only the other function's own block enters. ecp_deriv_atoms: the derivative blocks of ecp_gradient per
+//    shell pair and centre, placed on the atoms of a, b and C. Tests: tests/properties/test_ecp_hessian.cpp.
 //
 // LIMITS (std::invalid_argument beyond them): basis functions l <= 10 (energy and gradient; exact checks up to
 // l = 10, the independent quadrature oracle up to l = 6, gradients up to l = 3), lmax <= 5 (projectors l <= 4,
@@ -126,5 +154,17 @@ void ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, const 
                   const ExecOptions& opt = {});
 std::vector<double> ecp_gradient(const Basis& basis, std::span<const EcpCenter> centers, std::span<const double> D,
                                  const ExecOptions& opt = {});
+
+/// out[(3 A + x) * 3 natom + 3 B + y] = sum_{mu nu} D[mu][nu] d2<mu|U|nu> / dR_{A,x} dR_{B,y} (see SECOND DERIVATIVES).
+void ecp_hessian(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
+                 const ExecOptions& opt = {});
+std::vector<double> ecp_hessian(const Basis& basis, std::span<const EcpCenter> centers, std::span<const double> D,
+                                const ExecOptions& opt = {});
+
+/// out[k][x][mu][nu] = d<mu|U|nu> / dR_{atoms[k], x} (see SECOND DERIVATIVES), 3 atoms.size() nbf^2 doubles.
+void ecp_deriv_atoms(const Basis& basis, std::span<const EcpCenter> centers, std::span<const int> atoms, double* out,
+                     const ExecOptions& opt = {});
+std::vector<double> ecp_deriv_atoms(const Basis& basis, std::span<const EcpCenter> centers, std::span<const int> atoms,
+                                    const ExecOptions& opt = {});
 
 }  // namespace bite
