@@ -26,8 +26,10 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include "integrals/kernels.hpp"
+#include "integrals/simd_exp.hpp"
 #include "math/simd.hpp"
 
 namespace bite::ecpk {
@@ -142,6 +144,58 @@ struct Tables {
 const Tables& tables() {
   static const Tables t;
   return t;
+}
+
+struct YlmNorms {  // sqrt((2l+1)/(4 pi) (l-m)!/(l+m)!), times sqrt(2) for m > 0
+  double v[kMaxDeg + 1][kMaxDeg + 1] = {};
+  YlmNorms() {
+    for (int l = 0; l <= kMaxDeg; ++l)
+      for (int m = 0; m <= l; ++m) {
+        double rr = (2.0 * l + 1.0) / (4.0 * kPi);
+        for (int k = l - m + 1; k <= l + m; ++k) rr /= k;
+        v[l][m] = m == 0 ? std::sqrt(rr) : std::sqrt(2.0) * std::sqrt(rr);
+      }
+  }
+};
+
+template <class T>
+BITE_SIMD_INLINE T splat(double v) noexcept {
+  if constexpr (std::is_same_v<T, double>) return v;
+  else return simd::set1(v);
+}
+
+// real_ylm (declared in ecp_kernel.hpp) for T = double or simd::vd: the same operations in every lane.
+template <class T>
+void real_ylm_t(int L, T x, T y, T z, T* out) {
+  static const YlmNorms N;
+  T cm[kMaxDeg + 1], sm[kMaxDeg + 1];
+  cm[0] = splat<T>(1.0);
+  sm[0] = splat<T>(0.0);
+  for (int m = 0; m < L; ++m) {
+    cm[m + 1] = x * cm[m] - y * sm[m];
+    sm[m + 1] = x * sm[m] + y * cm[m];
+  }
+  double qmm = 1.0;  // (2m-1)!!
+  for (int m = 0; m <= L; ++m) {
+    if (m > 0) qmm *= 2.0 * m - 1.0;
+    T q2 = splat<T>(0.0), q1 = splat<T>(0.0);
+    for (int l = m; l <= L; ++l) {
+      T q;
+      if (l == m) q = splat<T>(qmm);
+      else if (l == m + 1) q = splat<T>(2.0 * m + 1.0) * z * splat<T>(qmm);
+      else q = (splat<T>(2.0 * l - 1.0) * z * q1 - splat<T>(l + m - 1.0) * q2) / splat<T>(static_cast<double>(l - m));
+      q2 = q1;
+      q1 = q;
+      const T nq = splat<T>(N.v[l][m]) * q;
+      const std::size_t c = static_cast<std::size_t>(l * l + l);
+      if (m == 0) {
+        out[c] = nq;
+      } else {
+        out[c + static_cast<std::size_t>(m)] = nq * cm[m];
+        out[c - static_cast<std::size_t>(m)] = nq * sm[m];
+      }
+    }
+  }
 }
 
 double norm3(const double* v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
@@ -270,10 +324,33 @@ void project(int lsh, double d, const Frame& F, double r, double alpha, int l, S
 }
 
 // project() with the angular part cached: in the Gauss-Legendre branch (x < D + 25) the points u (and Y_lm(u))
-// depend only on the frame, l, D and the number n of w points, not on r or the exponent; the table (per point X, Y,
-// Y_lm, |Y_lm|) is built once per key and kept in s.ang. Same points, weights and summation order as project():
-// the result is bit-identical (|f y| = |f| |y| exactly). The Gauss-Laguerre branch (w = t/x) is evaluated directly.
+// depend only on the frame, l, D and the number n of w points, not on r or the exponent; the table is built once per
+// key and kept in s.ang. Same points and weights as project(); the sums over the points run in SIMD lanes (issue #27),
+// so the result differs from project() by rounding only. The Gauss-Laguerre branch (w = t/x) builds a table of the
+// same layout per call.
 constexpr std::size_t kAngCacheMax = std::size_t{1} << 23;  // doubles (64 MiB per thread); cleared when exceeded
+
+// Table layout for G points, Gp = G rounded up to the SIMD width, nmp = 2l+1 rounded up to even: rows X, Y, w
+// (Gp each), then nmp rows Y_lm and nmp rows |Y_lm| (point g of row m at m * Gp + g). Padding entries are 0.
+constexpr std::size_t pad_points(std::size_t G) {
+  return (G + static_cast<std::size_t>(simd::width) - 1) / static_cast<std::size_t>(simd::width) *
+         static_cast<std::size_t>(simd::width);
+}
+constexpr std::size_t pad_even(std::size_t n) { return (n + 1) & ~std::size_t{1}; }
+
+void set_point(double* t, std::size_t Gp, std::size_t nmp, std::size_t g, const Frame& F, int l, double X, double Yv,
+               double w) {
+  double u[3], Y[kMaxLmax * kMaxLmax];
+  for (int k = 0; k < 3; ++k) u[k] = X * F.e1[k] + Yv * F.e2[k] + (1.0 - w) * F.n[k];
+  real_ylm(l, u[0], u[1], u[2], Y);
+  t[g] = X;
+  t[Gp + g] = Yv;
+  t[2 * Gp + g] = w;
+  for (int m = 0; m < 2 * l + 1; ++m) {
+    t[(3 + static_cast<std::size_t>(m)) * Gp + g] = Y[l * l + m];
+    t[(3 + nmp + static_cast<std::size_t>(m)) * Gp + g] = std::abs(Y[l * l + m]);
+  }
+}
 
 const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, int n) {
   AngKey key{{std::bit_cast<std::uint64_t>(F.n[0]), std::bit_cast<std::uint64_t>(F.n[1]),
@@ -281,26 +358,15 @@ const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, i
              l, D, n};
   if (auto it = s.ang.find(key); it != s.ang.end()) return it->second;
   const Tables& T = tables();
-  const int np = D + 1, nm = 2 * l + 1;
-  const std::size_t stride = 2 + 2 * static_cast<std::size_t>(nm);
-  std::vector<double> t(static_cast<std::size_t>(n) * static_cast<std::size_t>(np) * stride);
-  double Y[kMaxLmax * kMaxLmax];
-  double* o = t.data();
+  const int np = D + 1;
+  const std::size_t Gp = pad_points(static_cast<std::size_t>(n) * np), nmp = pad_even(2 * static_cast<std::size_t>(l) + 1);
+  std::vector<double> t((3 + 2 * nmp) * Gp, 0.0);
   for (int i = 0; i < n; ++i) {
     const double w = T.wx[n][static_cast<std::size_t>(i)];
     const double sq = std::sqrt(std::max(0.0, w * (2.0 - w)));
-    for (int j = 0; j < np; ++j, o += stride) {
-      const double X = sq * T.cph[np][static_cast<std::size_t>(j)], Yv = sq * T.sph[np][static_cast<std::size_t>(j)];
-      double u[3];
-      for (int k = 0; k < 3; ++k) u[k] = X * F.e1[k] + Yv * F.e2[k] + (1.0 - w) * F.n[k];
-      real_ylm(l, u[0], u[1], u[2], Y);
-      o[0] = X;
-      o[1] = Yv;
-      for (int m = 0; m < nm; ++m) {
-        o[2 + m] = Y[l * l + m];
-        o[2 + nm + m] = std::abs(Y[l * l + m]);
-      }
-    }
+    for (int j = 0; j < np; ++j)
+      set_point(t.data(), Gp, nmp, static_cast<std::size_t>(i) * np + j, F, l,
+                sq * T.cph[np][static_cast<std::size_t>(j)], sq * T.sph[np][static_cast<std::size_t>(j)], w);
   }
   if (s.ang_doubles + t.size() > kAngCacheMax) {
     s.ang.clear();
@@ -310,56 +376,191 @@ const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, i
   return s.ang.emplace(key, std::move(t)).first->second;
 }
 
+BITE_SIMD_INLINE simd::vd vabs(simd::vd x) noexcept {
+  return simd::as_vd(simd::as_vi(x) & simd::set1i(0x7fffffffffffffffLL));
+}
+
+// Cartesian monomials of degree l of the SIMD lanes (px, py, pz: powers 0..l), times wt, into rows of dst (stride ld).
+BITE_SIMD_INLINE void monomial_rows(int l, const simd::vd* px, const simd::vd* py, const simd::vd* pz, simd::vd wt,
+                                    double* dst, std::size_t ld) noexcept {
+  std::size_t c = 0;
+  for (int i = l; i >= 0; --i)
+    for (int j = l - i; j >= 0; --j, ++c) simd::store(dst + c * ld, wt * (px[i] * py[j] * pz[l - i - j]));
+}
+
+// P[c*nm + m] = sum_g wt_g poly_c(v_g) Y_lm(g), P[(nc + c)*nm + m] the same with absolute values, for the points g of
+// table t (layout above) with v_g = r X e1 + r Y e2 + (rho - r w) n; with lowered also lower[] for degree lsh - 2.
+// Points are processed in blocks of kBlk: first the weighted monomials of the block (rows of F, vectorised over the
+// points), then the sums over the points with 2 x 2 (component, m) register blocks.
+template <bool lowered>
+void project_points(int lsh, const Frame& Fr, double r, double rho, int l, const double* t, std::size_t Gp,
+                    std::vector<double>& buf, double* P, double* lower) {
+  using simd::vd;
+  constexpr std::size_t W = static_cast<std::size_t>(simd::width), kBlk = 64;
+  static_assert(kBlk % W == 0);
+  const std::size_t nm = 2 * static_cast<std::size_t>(l) + 1, nmp = pad_even(nm);
+  const std::size_t nc = static_cast<std::size_t>(ncart(lsh)), ncp = pad_even(nc);
+  const std::size_t nl = lowered ? static_cast<std::size_t>(ncart(lsh - 2)) : 0, nlp = pad_even(nl);
+  const std::size_t rows = ncp + nlp;
+  // buf: weights (Gp), F block (rows x kBlk), accumulators (2 x rows x nmp vectors: values, absolute values)
+  const double* wt = buf.data();
+  double* Fb = buf.data() + Gp;
+  double* acc = Fb + rows * kBlk;
+  if (ncp > nc) std::fill(Fb + nc * kBlk, Fb + ncp * kBlk, 0.0);  // padding rows stay 0
+  if (nlp > nl) std::fill(Fb + (ncp + nl) * kBlk, Fb + rows * kBlk, 0.0);
+  const double *tX = t, *tY = t + Gp, *tW = t + 2 * Gp, *ty = t + 3 * Gp, *tya = t + (3 + nmp) * Gp;
+  const vd vr = simd::set1(r), vrho = simd::set1(rho);
+  vd e1[3], e2[3], en[3];
+  for (int k = 0; k < 3; ++k) {
+    e1[k] = simd::set1(Fr.e1[k]);
+    e2[k] = simd::set1(Fr.e2[k]);
+    en[k] = simd::set1(Fr.n[k]);
+  }
+  for (std::size_t g0 = 0; g0 < Gp; g0 += kBlk) {
+    const std::size_t nb = std::min(kBlk, Gp - g0);
+    for (std::size_t gg = 0; gg < nb; gg += W) {
+      const std::size_t g = g0 + gg;
+      const vd rX = vr * simd::load(tX + g), rY = vr * simd::load(tY + g), z = vrho - vr * simd::load(tW + g);
+      vd px[kMaxShellL + 1], py[kMaxShellL + 1], pz[kMaxShellL + 1];
+      px[0] = py[0] = pz[0] = simd::set1(1.0);
+      const vd v0 = rX * e1[0] + rY * e2[0] + z * en[0], v1 = rX * e1[1] + rY * e2[1] + z * en[1],
+               v2 = rX * e1[2] + rY * e2[2] + z * en[2];
+      for (int i = 1; i <= lsh; ++i) {
+        px[i] = px[i - 1] * v0;
+        py[i] = py[i - 1] * v1;
+        pz[i] = pz[i - 1] * v2;
+      }
+      const vd w = simd::load(wt + g);
+      monomial_rows(lsh, px, py, pz, w, Fb + gg, kBlk);
+      if constexpr (lowered) monomial_rows(lsh - 2, px, py, pz, w, Fb + ncp * kBlk + gg, kBlk);
+    }
+    for (std::size_t c = 0; c < rows; c += 2) {
+      const double* f0 = Fb + c * kBlk;
+      const double* f1 = f0 + kBlk;
+      for (std::size_t m = 0; m < nmp; m += 2) {
+        double* a = acc + (c * nmp + m) * W;  // [c][m], [c][m+1] adjacent; row c+1 at + nmp * W
+        double* b = a + rows * nmp * W;       // absolute values
+        const vd zero = simd::set1(0.0);
+        const bool first = g0 == 0;
+        vd a00 = first ? zero : simd::load(a), a01 = first ? zero : simd::load(a + W);
+        vd a10 = first ? zero : simd::load(a + nmp * W), a11 = first ? zero : simd::load(a + nmp * W + W);
+        vd b00 = first ? zero : simd::load(b), b01 = first ? zero : simd::load(b + W);
+        vd b10 = first ? zero : simd::load(b + nmp * W), b11 = first ? zero : simd::load(b + nmp * W + W);
+        const double *y0 = ty + m * Gp + g0, *y1 = y0 + Gp, *ya0 = tya + m * Gp + g0, *ya1 = ya0 + Gp;
+        for (std::size_t gg = 0; gg < nb; gg += W) {
+          const vd x0 = simd::load(f0 + gg), x1 = simd::load(f1 + gg);
+          const vd ax0 = vabs(x0), ax1 = vabs(x1);
+          const vd u0 = simd::load(y0 + gg), u1 = simd::load(y1 + gg);
+          const vd au0 = simd::load(ya0 + gg), au1 = simd::load(ya1 + gg);
+          a00 = simd::fmadd(x0, u0, a00);
+          a01 = simd::fmadd(x0, u1, a01);
+          a10 = simd::fmadd(x1, u0, a10);
+          a11 = simd::fmadd(x1, u1, a11);
+          b00 = simd::fmadd(ax0, au0, b00);
+          b01 = simd::fmadd(ax0, au1, b01);
+          b10 = simd::fmadd(ax1, au0, b10);
+          b11 = simd::fmadd(ax1, au1, b11);
+        }
+        simd::store(a, a00);
+        simd::store(a + W, a01);
+        simd::store(a + nmp * W, a10);
+        simd::store(a + nmp * W + W, a11);
+        simd::store(b, b00);
+        simd::store(b + W, b01);
+        simd::store(b + nmp * W, b10);
+        simd::store(b + nmp * W + W, b11);
+      }
+    }
+  }
+  const std::size_t nacc = 2 * rows * nmp;  // values, then absolute values; a multiple of 4
+  double* sums = acc + nacc * W;
+  if constexpr (simd::width == 4) {
+    for (std::size_t q = 0; q < nacc; q += 4) {
+      const double* rp[4] = {acc + q * W, acc + (q + 1) * W, acc + (q + 2) * W, acc + (q + 3) * W};
+      vd o[4];
+      simd::load4_transpose(rp, o);
+      simd::store(sums + q, (o[0] + o[1]) + (o[2] + o[3]));
+    }
+  } else {
+    for (std::size_t q = 0; q < nacc; ++q) sums[q] = simd::hsum(simd::load(acc + q * W));
+  }
+  const auto out = [&](std::size_t row0, std::size_t n, double* dst) {
+    for (std::size_t c = 0; c < n; ++c)
+      for (std::size_t m = 0; m < nm; ++m) {
+        const std::size_t k = (row0 + c) * nmp + m;
+        dst[c * nm + m] = sums[k];
+        dst[(n + c) * nm + m] = sums[rows * nmp + k];
+      }
+  };
+  out(0, nc, P);
+  if constexpr (lowered) out(ncp, nl, lower);
+}
+
+// shortcut: the projections of a primitive are recomputed for every primitive pair and channel (the radial nodes
+// differ per pair); the Gauss-Laguerre branch evaluates Y_lm at every radial node; the local part with powers other
+// than 2 (numerical branch of cart_block_impl) builds its angular rule per node and sums with add_angular_point.
 template <bool lowered = false>
 void project_cached(int lsh, double d, const Frame& F, double r, double alpha, int l, Scratch& s, double* P,
                     double* lower = nullptr) {
   const Tables& T = tables();
-  const int nc = ncart(lsh), nm = 2 * l + 1, D = lsh + l, np = D + 1;
+  const int nc = ncart(lsh), D = lsh + l, np = D + 1;
   const double x = 2.0 * alpha * d * r, dphi = 2.0 * kPi / np, rho = r - d;
-  std::fill(P, P + 2 * nc * nm, 0.0);
-  double* Pabs = P + nc * nm;
-  const int nl = lowered ? ncart(lsh - 2) : 0;
-  if constexpr (lowered) std::fill(lower, lower + 2 * nl * nm, 0.0);
-  double mono[(kMaxShellL + 1) * (kMaxShellL + 2) / 2];
-  auto point = [&](double X, double Yv, double w, double wt, const double* y, const double* ya) {
-    const double z = rho - r * w;
-    double v[3];
-    for (int k = 0; k < 3; ++k) v[k] = r * X * F.e1[k] + r * Yv * F.e2[k] + z * F.n[k];
-    monomials(lsh, v, mono);
-    for (int c = 0; c < nc; ++c) {
-      add_angular_point<true>(wt * mono[c], y, ya, nm, P + c * nm, Pabs + c * nm);
-    }
-    if constexpr (lowered) {
-      monomials(lsh - 2, v, mono);
-      for (int c = 0; c < nl; ++c)
-        add_angular_point<true>(wt * mono[c], y, ya, nm, lower + c * nm, lower + (nl + c) * nm);
-    }
+  const std::size_t nmp = pad_even(2 * static_cast<std::size_t>(l) + 1);
+  const std::size_t rows = pad_even(static_cast<std::size_t>(nc)) + (lowered ? pad_even(static_cast<std::size_t>(ncart(lsh - 2))) : 0);
+  std::vector<double>& buf = s.v[6];
+  const auto size_buf = [&](std::size_t Gp) {
+    const std::size_t need = Gp + rows * 64 + 2 * rows * nmp * (static_cast<std::size_t>(simd::width) + 1);
+    if (buf.size() < need) buf.resize(need);
   };
   if (x >= D + 25.0) {
     const int n = D / 2 + 1;
-    double Y[kMaxLmax * kMaxLmax], ya[2 * kMaxLmax - 1];
+    const std::size_t G = static_cast<std::size_t>(n) * np, Gp = pad_points(G);
+    std::vector<double>& t = s.v[11];
+    if (t.size() < (3 + 2 * nmp) * Gp) t.resize((3 + 2 * nmp) * Gp);
+    size_buf(Gp);
+    double *tX = t.data(), *tY = tX + Gp, *tW = tY + Gp;
     for (int i = 0; i < n; ++i) {
       const double w = T.lx[n][static_cast<std::size_t>(i)] / x, wt = T.lw[n][static_cast<std::size_t>(i)] / x * dphi;
       const double sq = std::sqrt(std::max(0.0, w * (2.0 - w)));
       for (int j = 0; j < np; ++j) {
-        const double X = sq * T.cph[np][static_cast<std::size_t>(j)], Yv = sq * T.sph[np][static_cast<std::size_t>(j)];
-        double u[3];
-        for (int k = 0; k < 3; ++k) u[k] = X * F.e1[k] + Yv * F.e2[k] + (1.0 - w) * F.n[k];
-        real_ylm(l, u[0], u[1], u[2], Y);
-        for (int m = 0; m < nm; ++m) ya[m] = std::abs(Y[l * l + m]);
-        point(X, Yv, w, wt, Y + l * l, ya);
+        const std::size_t g = static_cast<std::size_t>(i) * np + j;
+        tX[g] = sq * T.cph[np][static_cast<std::size_t>(j)];
+        tY[g] = sq * T.sph[np][static_cast<std::size_t>(j)];
+        tW[g] = w;
+        buf[g] = wt;
       }
     }
+    for (std::size_t g = G; g < Gp; ++g) tX[g] = tY[g] = tW[g] = buf[g] = 0.0;
+    // Y_lm(u) of the points in SIMD lanes (the operations of set_point / real_ylm)
+    const std::size_t nm = 2 * static_cast<std::size_t>(l) + 1;
+    for (std::size_t g = 0; g < Gp; g += static_cast<std::size_t>(simd::width)) {
+      const simd::vd X = simd::load(tX + g), Yv = simd::load(tY + g), w1 = simd::set1(1.0) - simd::load(tW + g);
+      simd::vd u[3], Yl[kMaxLmax * kMaxLmax];
+      for (int k = 0; k < 3; ++k)
+        u[k] = X * simd::set1(F.e1[k]) + Yv * simd::set1(F.e2[k]) + w1 * simd::set1(F.n[k]);
+      real_ylm_t<simd::vd>(l, u[0], u[1], u[2], Yl);
+      for (std::size_t m = 0; m < nmp; ++m) {
+        const simd::vd y = m < nm ? Yl[static_cast<std::size_t>(l * l) + m] : simd::set1(0.0);
+        simd::store(t.data() + (3 + m) * Gp + g, y);
+        simd::store(t.data() + (3 + nmp + m) * Gp + g, vabs(y));
+      }
+    }
+    project_points<lowered>(lsh, F, r, rho, l, t.data(), Gp, buf, P, lower);
   } else {
     const int n = std::min(kNw, D / 2 + 1 + static_cast<int>(std::ceil(8.0 + 1.2 * x)));
     const std::vector<double>& t = ang_table(s, F, l, D, n);
-    const std::size_t stride = 2 + 2 * static_cast<std::size_t>(nm);
-    const double* e = t.data();
+    const std::size_t G = static_cast<std::size_t>(n) * np, Gp = pad_points(G);
+    size_buf(Gp);
+    double* wv = buf.data();
+    double e[kNw + simd::width] = {};  // exp(-x w_i), SIMD exp (2 ulp)
+    for (int i = 0; i < n; ++i) e[i] = x * T.wx[n][static_cast<std::size_t>(i)];
+    for (int i = 0; i < n; i += simd::width) simd::store(e + i, kernel::exp_neg(simd::load(e + i)));
     for (int i = 0; i < n; ++i) {
-      const double w = T.wx[n][static_cast<std::size_t>(i)];
-      const double wt = T.ww[n][static_cast<std::size_t>(i)] * std::exp(-x * w) * dphi;
-      for (int j = 0; j < np; ++j, e += stride) point(e[0], e[1], w, wt, e + 2, e + 2 + nm);
+      const double wt = T.ww[n][static_cast<std::size_t>(i)] * e[i] * dphi;
+      for (int j = 0; j < np; ++j) wv[static_cast<std::size_t>(i) * np + j] = wt;
     }
+    std::fill(wv + G, wv + Gp, 0.0);
+    project_points<lowered>(lsh, F, r, rho, l, t.data(), Gp, buf, P, lower);
   }
 }
 
@@ -430,20 +631,30 @@ bool radial(const RTerm* terms, std::size_t nt, int M, double dext, std::size_t 
     absv.assign(nval, 0.0);
     const std::vector<double>& X = T.rx[lev];
     const std::vector<double>& W = T.rw[lev];
-    for (std::size_t i = 0; i < X.size(); ++i) {
-      const double r = mid + half * X[i];
-      double f = 0.0, fa = 0.0;
+    // radial weights of all nodes first, in SIMD lanes (exp by kernel::exp_neg, 2 ulp)
+    const std::size_t nx = X.size();  // 32 << lev, a multiple of the SIMD width
+    double rr[32 << (kRadLevels - 1)], ff[32 << (kRadLevels - 1)], fa[32 << (kRadLevels - 1)];
+    for (std::size_t i = 0; i < nx; i += static_cast<std::size_t>(simd::width)) {
+      const simd::vd r = simd::set1(mid) + simd::set1(half) * simd::load(X.data() + i);
+      simd::vd f = simd::set1(0.0), af = simd::set1(0.0);
       for (std::size_t k = 0; k < nt; ++k) {
         const RTerm& t = terms[k];
         if (t.E0 < -1000.0 || t.coef == 0.0) continue;
-        double e = t.coef * std::exp(t.E0 - t.p * (r - t.r0) * (r - t.r0));
-        if (t.npow == 1) e *= r;
-        else if (t.npow == 2) e *= r * r;
-        f += e;
-        fa += std::abs(e);
+        const simd::vd d = r - simd::set1(t.r0);
+        // exp(E0 - p d^2) = exp(-(p d^2 - E0)), E0 <= 0
+        simd::vd e = simd::set1(t.coef) * kernel::exp_neg(simd::set1(t.p) * d * d - simd::set1(t.E0));
+        if (t.npow == 1) e = e * r;
+        else if (t.npow == 2) e = e * (r * r);
+        f = f + e;
+        af = af + vabs(e);
       }
-      if (fa == 0.0) continue;
-      eval(r, half * W[i] * f, half * W[i] * fa, cur.data(), absv.data());
+      simd::store(rr + i, r);
+      simd::store(ff + i, f);
+      simd::store(fa + i, af);
+    }
+    for (std::size_t i = 0; i < nx; ++i) {
+      if (fa[i] == 0.0) continue;
+      eval(rr[i], half * W[i] * ff[i], half * W[i] * fa[i], cur.data(), absv.data());
     }
     if (lev > 0) {
       *last = 0.0;
@@ -492,48 +703,7 @@ void radial_sum(const std::vector<RTerm>& terms, int M, double dext, std::size_t
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
-void real_ylm(int L, double x, double y, double z, double* out) {
-  double cm[kMaxDeg + 1], sm[kMaxDeg + 1];
-  cm[0] = 1.0;
-  sm[0] = 0.0;
-  for (int m = 0; m < L; ++m) {
-    cm[m + 1] = x * cm[m] - y * sm[m];
-    sm[m + 1] = x * sm[m] + y * cm[m];
-  }
-  struct Norms {  // sqrt((2l+1)/(4 pi) (l-m)!/(l+m)!), times sqrt(2) for m > 0
-    double v[kMaxDeg + 1][kMaxDeg + 1] = {};
-    Norms() {
-      for (int l = 0; l <= kMaxDeg; ++l)
-        for (int m = 0; m <= l; ++m) {
-          double rr = (2.0 * l + 1.0) / (4.0 * kPi);
-          for (int k = l - m + 1; k <= l + m; ++k) rr /= k;
-          v[l][m] = m == 0 ? std::sqrt(rr) : std::sqrt(2.0) * std::sqrt(rr);
-        }
-    }
-  };
-  static const Norms N;
-  double qmm = 1.0;  // (2m-1)!!
-  for (int m = 0; m <= L; ++m) {
-    if (m > 0) qmm *= 2.0 * m - 1.0;
-    double q2 = 0.0, q1 = 0.0;
-    for (int l = m; l <= L; ++l) {
-      double q;
-      if (l == m) q = qmm;
-      else if (l == m + 1) q = (2.0 * m + 1.0) * z * qmm;
-      else q = ((2.0 * l - 1.0) * z * q1 - (l + m - 1.0) * q2) / (l - m);
-      q2 = q1;
-      q1 = q;
-      const double nq = N.v[l][m] * q;
-      const std::size_t c = static_cast<std::size_t>(l * l + l);
-      if (m == 0) {
-        out[c] = nq;
-      } else {
-        out[c + static_cast<std::size_t>(m)] = nq * cm[m];
-        out[c - static_cast<std::size_t>(m)] = nq * sm[m];
-      }
-    }
-  }
-}
+void real_ylm(int L, double x, double y, double z, double* out) { real_ylm_t<double>(L, x, y, z, out); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The semi-local projections use the cached angular tables (project_cached).
@@ -729,17 +899,45 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
           }
           const auto add_projection_product = [&](const double* pa_val, const double* pb_val, int nca, int ncb,
                                                   std::size_t off) {
+            // SIMD lanes over cb (pb transposed to [m][cb]); per element the same operations in the same order
             const std::size_t na_sz = static_cast<std::size_t>(nca), nb_sz = static_cast<std::size_t>(ncb);
-            for (std::size_t ca = 0; ca < na_sz; ++ca)
+            constexpr std::size_t W = static_cast<std::size_t>(simd::width);
+            const std::size_t nbp = (nb_sz + W - 1) / W * W;
+            std::vector<double>& pt = s.v[6];  // free here: project_cached is done with it for this node
+            if (pt.size() < 2 * nm * nbp) pt.resize(2 * nm * nbp);
+            for (std::size_t m = 0; m < nm; ++m) {
+              double* row = pt.data() + m * nbp;
+              double* arow = pt.data() + (nm + m) * nbp;
               for (std::size_t cb = 0; cb < nb_sz; ++cb) {
-                double v = 0.0, va = 0.0;
-                for (std::size_t m = 0; m < nm; ++m) {
-                  v += pa_val[ca * nm + m] * pb_val[cb * nm + m];
-                  va += pa_val[(na_sz + ca) * nm + m] * pb_val[(nb_sz + cb) * nm + m];
-                }
-                acc[off + ca * nb_sz + cb] += f * v;
-                absacc[off + ca * nb_sz + cb] += fa * va;
+                row[cb] = pb_val[cb * nm + m];
+                arow[cb] = pb_val[(nb_sz + cb) * nm + m];
               }
+              for (std::size_t cb = nb_sz; cb < nbp; ++cb) row[cb] = arow[cb] = 0.0;
+            }
+            const simd::vd vf = simd::set1(f), vfa = simd::set1(fa);
+            for (std::size_t ca = 0; ca < na_sz; ++ca) {
+              double* dst = acc + off + ca * nb_sz;
+              double* adst = absacc + off + ca * nb_sz;
+              for (std::size_t cb = 0; cb < nbp; cb += W) {
+                simd::vd v = simd::set1(0.0), va = simd::set1(0.0);
+                for (std::size_t m = 0; m < nm; ++m) {
+                  v = v + simd::set1(pa_val[ca * nm + m]) * simd::load(pt.data() + m * nbp + cb);
+                  va = va + simd::set1(pa_val[(na_sz + ca) * nm + m]) * simd::load(pt.data() + (nm + m) * nbp + cb);
+                }
+                if (cb + W <= nb_sz) {
+                  simd::store(dst + cb, simd::load(dst + cb) + vf * v);
+                  simd::store(adst + cb, simd::load(adst + cb) + vfa * va);
+                } else {
+                  double tv[W], tva[W];
+                  simd::store(tv, v);
+                  simd::store(tva, va);
+                  for (std::size_t k = 0; cb + k < nb_sz; ++k) {
+                    dst[cb + k] += f * tv[k];
+                    adst[cb + k] += fa * tva[k];
+                  }
+                }
+              }
+            }
           };
           add_projection_product(Pa.data(), Pb.data(), na, nb, 0);
           if constexpr (fused) {

@@ -1207,3 +1207,33 @@ those of the old kernel (largest ratio new / old deviation 2.0, at 1.9e-16).
 | benzene def2-SVP, 8 threads | 0.743 [0.710, 0.777] | 2.01 [1.99, 2.04] -> 1.42 [1.41, 1.44] |
 | benzene def2-TZVP, 1 thread | 0.677 [0.638, 0.719] | 2.18 [2.18, 2.19] -> 1.50 [1.50, 1.51] |
 | benzene def2-TZVP, 8 threads | 0.691 [0.644, 0.741] | 2.09 [2.08, 2.10] -> 1.49 [1.48, 1.49] |
+
+## AKL007, 2026-12-11: ECP projections in SIMD lanes (issue #27, backlog 11 / 12)
+
+Shared node AKL008 (Xeon Platinum 8160), pinned, `ab.sh` against 97034d3 (`claude/integration-w2` plus the new bench
+case only, worktree `i27-ecp-base`), n = 10 paired rounds, `scf` suite, filter `scf/ecp` (`bench/20261211-005057-i27-ecp`).
+New case AuCl(PH3) with def2-SVP and the def2 ECP60MWB of gold (`tests/unit/data/def2_svp_ecp_Au.gbs`, copied from
+DUSK's `def2-svp.gbs`): a d10 metal with f functions. Profile before (`prof.sh`, 1 thread; CH3I matrix, AuCl(PH3) gradient): 65-85 %
+in the semi-local angular projections (gradient: `add_angular_point` 32 %, the point lambda 22 %, `monomials` 20 %), libm 6-12 %
+(exp of the w weights and of the radial envelope), the analytic local part and contraction a few per cent. Changes:
+`project_points` sums the projections in SIMD lanes over the angular points (weighted monomials of a block of 64
+points, then 2 x 2 register blocks of (cartesian component, m)); the angular table is stored as structure of arrays;
+the w weights and the radial envelopes use the vector exp (`kernel::exp_neg`, 2 ulp) over all nodes of a level; the
+Gauss-Laguerre branch evaluates Y_lm in SIMD lanes; the sum over m runs in lanes over the b components; `ecp_gradient`
+skips the derivative side of a function on the ECP atom (exact bookkeeping: it was added to and subtracted from the same atom) and
+pairs with both functions there. After the change the profile sits in the projection sums themselves (FMA, monomials,
+loads), libm 3 %.
+
+| Case (def2-SVP + def2 ECP) | `ecp` 1 / 8 threads, new / old [95 %] | `ecp_gradient` 1 / 8 threads | ms old -> new (1 thread: matrix, gradient) |
+|---|---|---|---|
+| RbH (29 functions) | 0.612 [0.566, 0.661] / 0.493 [0.487, 0.498] | 0.254 [0.250, 0.258] / 0.259 [0.239, 0.281] | 38 -> 23, 140 -> 35 |
+| CH3I (55) | 0.406 [0.401, 0.412] / 0.400 [0.393, 0.408] | 0.258 [0.254, 0.262] / 0.256 [0.252, 0.259] | 446 -> 180, 1629 -> 418 |
+| AuCl(PH3) (83) | 0.407 [0.402, 0.411] / 0.314 [0.311, 0.317] | 0.296 [0.292, 0.300] / 0.245 [0.244, 0.247] | 904 -> 368, 3343 -> 989 |
+
+Accuracy against the old path (same inputs, one thread, screening off and default; RbH, CH3I, AuCl(PH3), I2 3.1 A
+apart, each cartesian and spherical, and the made-up potentials of `properties.test_ecp` with powers 0, 1, 2, lmax 1 to
+5, basis l <= 6 on three centres, numerical and Gaussian local part; 112 blocks): largest deviation relative to the
+block maximum 1.8e-15 in matrices (RbH cartesian; 7.2e-16 or less elsewhere) and 5.7e-14 in gradients (I2 cartesian; the old path formed
+the derivative of an on-centre function as gs - gs). libcint has no ECP integrals; `properties.test_ecp` (brute-force
+oracle, 1e-12) and the PySCF golden test pass. The radial convergence test still compares the same rules, so the
+deviations are rounding.
