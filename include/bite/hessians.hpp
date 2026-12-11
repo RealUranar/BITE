@@ -19,8 +19,8 @@
 // * Differentiated shells must have l <= 8 (max_angular_momentum - 2); std::invalid_argument otherwise.
 // * Execution: ExecOptions (drivers.hpp). opt.omega selects the operator of the Coulomb classes as everywhere
 //   (0: 1/r, > 0: erf, < 0: erfc) and is validated there as everywhere (finite, |omega| <= max_abs_omega, else
-//   std::invalid_argument); the one-electron classes ignore it and do not check it. opt.screening is not used
-//   (every contribution is computed).
+//   std::invalid_argument); the one-electron classes ignore it and do not check it. opt.screening is used by
+//   coulomb_3c_hessian only (see there); the other helpers compute every contribution.
 // * Exponents: every exponent Basis accepts (<= max_exponent(l), bite/basis.hpp) gives finite Hessians; the
 //   l + 2 of the second derivatives needs no lower limit (every pair l1, l2 <= 8 and every Hessian class was
 //   finite up to 1e5 x max_exponent(l)).
@@ -82,6 +82,12 @@ std::vector<double> coulomb_2c_hessian(const Basis& aux, std::span<const double>
 /// coefficients into the ket (R of order l_m + l_n + l_P + 2); the centre pairs AA, AC, CC are computed, AB, BB,
 /// BC follow from translational invariance. With c = M^-1 gamma[D] it is the term sum D c (mn|P)^xy of the RI-J
 /// Hessian. Shells of both bases l <= 8; memory: per thread the contracted bra of one pair (workspace).
+/// Screening (opt.screening, as coulomb_3c_gradient; Estimate is treated as Rigorous): a (pair, auxiliary shell)
+/// triple is skipped when a rigorous Schwarz x density bound of its contribution is below the threshold, so each
+/// skipped triple changes each element by less than the threshold (docs/implementation.md part 2, section 5.5).
+/// Measured at the default 1e-14 (core-Hamiltonian density, fitted c): 19.8 % of the triples skipped on decane,
+/// 49.5 % on eicosane def2-SVP / def2-universal-jkfit, max|H - H_unscreened| 1.4e-14 / 4.1e-13 (max|H| 73 / 97).
+/// Screening::off(), enabled = false or a threshold <= 0 (or not finite) computes every triple.
 void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom, double* out,
                         const ExecOptions& opt = {});
 std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::span<const double> D,
