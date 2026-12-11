@@ -24,4 +24,15 @@ std::vector<double> coulomb_2c_ip1ip2_block(CintEnv& env, ShellRef a, ShellRef b
 std::vector<double> coulomb_2c_hessian(const Basis& aux, const std::vector<double>& c, const std::vector<double>& c2,
                                        double omega = 0.0);
 
+/// d^2 (ab|c) in the layout of the internal kernel::coulomb_3c_hess: [45][a][b][c], centre pairs AA (6: xx xy xz yy
+/// yz zz), AB (9: 3 x + y, x on a, y on b), AC (9), BB (6), BC (9), CC (6). Every block is a direct libcint call:
+/// int3c2e_ipip1 (AA; BB from (b a|c)), int3c2e_ipvip1 (AB), int3c2e_ip1ip2 (AC; BC from (b a|c)), int3c2e_ipip2 (CC).
+std::vector<double> coulomb_3c_hess_block(CintEnv& env, ShellRef a, ShellRef b, ShellRef c, double omega);
+
+/// out[(3A+x) 3natom + 3B+y] = sum_{mn P} D_mn c_P d^2 (mn|P) / dR_{A,x} dR_{B,y}, assembled from
+/// coulomb_3c_hess_block for EVERY ordered orbital shell pair and every auxiliary shell (no symmetry, no
+/// translational invariance). Shell::atom must be set on both bases (natom = 1 + max atom).
+std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, const std::vector<double>& D,
+                                       const std::vector<double>& c, double omega = 0.0);
+
 }  // namespace bite::ref
