@@ -1728,7 +1728,12 @@ New bench case `StoredJK contract J+K dD 1e-6 P1_test/def2-SVP` (the base tree g
 | J + K benzene def2-SVP / water cc-pVTZ | 0.988 / 0.989 | 0.984 / 0.958 |
 | J only, K only, `nonsymmetric_k` rows (benzene, water) | 0.986-0.994, water J only 1.048 [1.021, 1.076] slower (1.64 -> 1.71 ms) | 0.922-0.992 |
 
-20 of 24 rows faster, 3 no difference, 1 slower (the 1.6 ms water J-only call at 1 thread; not investigated).
+20 of 24 rows faster, 3 no difference, 1 slower (the 1.6 ms water J-only call at 1 thread). Repeat on an
+exclusive node (AKL008, n = 10, filter `StoredJK contract J`, `bench/20261211-163251-i48-wj`): water J only 1 thread
+1.013 [0.986, 1.041] (1.55 -> 1.57 ms), no difference, so the 1.048 was shared-node noise and the written-range
+bookkeeping costs nothing measurable on tiny problems; the other 11 rows 0.800-0.995 (J + K dD 1e-6 P1_test 8 threads
+0.800 [0.795, 0.806], water J + K / J 8 threads 0.849 / 0.891, benzene 0.972-0.990, P1_test core density and all 1-thread
+P1_test rows no difference).
 8-thread efficiency of the difference-density case 0.73 -> 0.89. `build_jk` (shares the `OrderedFold` change), exclusive AKL008, n = 10, `bench/20261211-162516-i48-bjk`: the four
 `build_jk nonsymmetric_k` rows (benzene def2-SVP, 1 and 8 threads) 1.001-1.010, three inside the interval, one
 1.007 [1.001, 1.014]: no change beyond 1 % (one symmetric core density: few buffers wait, few are allocated).
