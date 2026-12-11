@@ -7,16 +7,11 @@
 // index shifted by e_x + e_y.
 #pragma once
 
+#include "integrals/deriv_kernels.hpp"  // hess_max_l, kHessComp
 #include "integrals/pair_data.hpp"
 #include "integrals/workspace.hpp"
 
 namespace bite::kernel {
-
-/// Largest l of a twice-differentiated shell (max_angular_momentum - 2, the limit of the Hessian API).
-inline constexpr int hess_max_l = max_angular_momentum - 2;
-
-/// Component pairs of a symmetric 3 x 3 block in the order of the kernels' output.
-inline constexpr int kHessComp[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
 
 /// d^2 (a|b) / dA dA, out[6][a][b] (a, b: prebuilt one-centre data, make_one_centre_data, same Angular).
 void coulomb_2c_hess(const ShellPairData& a, const ShellPairData& b, double omega, Workspace& ws, double* out);

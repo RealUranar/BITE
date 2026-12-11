@@ -7,11 +7,13 @@
 //  * charge-charge blocks of charges on shell-less atoms = -q x contract_point_potential_hessian at the charge;
 //  * exact symmetry; translational invariance sum_B H[A x][B y] = 0 (<= 1e-12 max|H|) when every charge is on an atom;
 //  * weights: H(D) = H((D + D^T) / 2); bit-identical for 1, 3 and 8 threads;
-//  * argument errors and conventions (empty charge_atom = charge k on atom k, natom of the vector overload).
+//  * argument errors and conventions (empty charge_atom = charge k on atom k, natom of the vector overload);
+//  * C ABI bite_nuclear_hessian (bit-identical to the C++ call).
 #include <doctest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -19,8 +21,9 @@
 #include <string>
 #include <vector>
 
+#include "bite/bite.h"
 #include "bite/bite.hpp"
-#include "common/hess_fd_1e.hpp"
+#include "common/fd_hessian.hpp"
 #include "common/molecules.hpp"
 #include "common/portable_random.hpp"
 
@@ -193,7 +196,7 @@ TEST_CASE("nuclear_hessian vs 5-point FD of nuclear_gradient (h = 1e-3), symmetr
     const Vec D = random_matrix(b.nbf(), ++seed);  // not symmetric
     Vec H(9 * static_cast<std::size_t>(c.natom) * static_cast<std::size_t>(c.natom));
     nuclear_hessian(b, c.q, D.data(), c.qa, c.natom, H.data());
-    const Vec F = fd_hessian_of_gradient(c.natom, h, [&](int A, int x, double st) {
+    const Vec F = fd_hessian(c.natom, h, [&](int A, int x, double st) {
       return gradient_displaced(c, D, A, x, st);
     });
     double d = 0.0;
@@ -311,4 +314,55 @@ TEST_CASE("nuclear_hessian: argument errors and conventions") {
   const Vec H1 = nuclear_hessian(Basis(one, Angular::Spherical), q, D, qa_zero);
   CHECK(H1.size() == 9);
   CHECK(maxabs(H1) == 0.0);
+}
+
+TEST_CASE("C ABI bite_nuclear_hessian mirrors the C++ API") {
+  const auto atoms = water();
+  const std::filesystem::path path = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
+  std::vector<int> Z;
+  std::vector<double> xyz, charge;
+  for (const Atom& a : atoms) {
+    Z.push_back(a.Z);
+    charge.push_back(static_cast<double>(a.Z));
+    xyz.insert(xyz.end(), a.position.begin(), a.position.end());
+  }
+  bite_basis* hb = nullptr;
+  REQUIRE(bite_basis_from_gaussian94(&hb, path.string().c_str(), 3, Z.data(), xyz.data(), 1, BITE_NORM_UNIT) == 0);
+  const Basis b = make_basis(atoms, load("def2-svp"), Angular::Spherical);
+  const std::vector<PointCharge> q = nuclei(atoms);
+  const std::size_t n = b.nbf();
+  const int64_t nn = static_cast<int64_t>(n * n);
+  const Vec D = random_matrix(n, 71);  // not symmetric
+  bite_exec_options o{};
+  REQUIRE(bite_exec_options_init(&o) == BITE_OK);
+  o.nthreads = 3;
+  Vec h(81);
+  // charge_atom NULL: charge k on atom k
+  CHECK(bite_nuclear_hessian(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, D.data(), nn, h.data(), 81, &o) ==
+        BITE_OK);
+  const Vec ref = nuclear_hessian(b, q, D, {}, threads(1));
+  CHECK(std::memcmp(h.data(), ref.data(), 81 * sizeof(double)) == 0);
+  // explicit charge atoms with a fixed charge (-1)
+  const std::vector<int64_t> qa64 = {0, 1, -1};
+  const std::vector<int> qa = {0, 1, -1};
+  Vec ref2(81);
+  nuclear_hessian(b, q, D.data(), qa, 3, ref2.data(), threads(1));
+  CHECK(bite_nuclear_hessian(hb, nullptr, 3, 3, charge.data(), xyz.data(), qa64.data(), D.data(), nn, h.data(), 81,
+                             &o) == BITE_OK);
+  CHECK(std::memcmp(h.data(), ref2.data(), 81 * sizeof(double)) == 0);
+  CHECK(bite_nuclear_hessian(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, D.data(), nn, h.data(), 80, &o) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_nuclear_hessian(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, D.data(), nn - 1, h.data(), 81,
+                             &o) != BITE_OK);
+  const std::vector<int64_t> bad = {0, 1, 3};  // charge atom outside [-1, natom)
+  CHECK(bite_nuclear_hessian(hb, nullptr, 3, 3, charge.data(), xyz.data(), bad.data(), D.data(), nn, h.data(), 81,
+                             &o) != BITE_OK);
+  // explicit shell and charge atoms: everything on atom 0 of a 2-atom system -> zero Hessian
+  std::vector<int64_t> sa(b.nshell(), 0);
+  const std::vector<int64_t> qa0 = {0, 0, 0};
+  Vec h2(36, 1.0);
+  CHECK(bite_nuclear_hessian(hb, sa.data(), 2, 3, charge.data(), xyz.data(), qa0.data(), D.data(), nn, h2.data(), 36,
+                             nullptr) == BITE_OK);
+  CHECK(maxabs(h2) == 0.0);
+  bite_basis_destroy(hb);
 }

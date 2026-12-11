@@ -1,10 +1,11 @@
 // overlap_hessian / kinetic_hessian (bite/hessians.hpp): second derivatives of sum_mn W_mn S_mn and
 // sum_mn D_mn T_mn with respect to atom positions. Per shell pair on two different atoms one kernel call gives
 // the six AA components (kernel::overlap_hess / kinetic_hess); the weights are contracted at once and the
-// atom-pair accumulator (hessian_2c.hpp) places h, -h by translational invariance.
+// atom-pair scheme (2) of hessian_accum.hpp places h, -h by translational invariance.
 // nuclear_hessian: three centres (A, B and every charge), so contributions land on arbitrary atom pairs; shell pairs
-// are cut into fixed chunks with one Hessian buffer each (hessian_accum.hpp), kernel::nuclear_hess_contracted gives
-// AA (all charges), AC_k and CC_k, and translational invariance per charge (A + B + C_k = 0) the rest:
+// are cut into fixed chunks with one Hessian buffer each (scheme (1) of hessian_accum.hpp),
+// kernel::nuclear_hess_contracted gives AA (all charges), AC_k and CC_k, and translational invariance per charge
+// (A + B + C_k = 0) the rest:
 //     BC_k = -(AC_k + CC_k),   AB = -(AA + sum_k AC_k),   BB = AA + sum_k (AC_k + AC_k^T + CC_k).
 // Pairs on one atom a (A and B move together): H[a a] += CC_k, H[c c] += CC_k, H[a c] = H[c a]^T -= CC_k for the
 // atom c of charge k (nothing if c == a).
@@ -19,8 +20,8 @@
 #include <vector>
 
 #include "core/result_buffer.hpp"
-#include "drivers/hessian_2c.hpp"
 #include "drivers/hessian_accum.hpp"
+#include "drivers/hessian_args.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/deriv_kernels.hpp"
 
@@ -30,19 +31,9 @@ namespace {
 using std::size_t;
 
 void check_hessian_input(const Basis& basis, int natom, const void* M, const void* out, const char* what) {
-  if (natom < 0) throw std::invalid_argument(std::string("bite::") + what + ": natom must be >= 0");
-  for (size_t i = 0; i < basis.nshell(); ++i) {
-    const ShellView v = basis.shell(i);
-    if (v.atom < 0 || v.atom >= natom)
-      throw std::invalid_argument(std::string("bite::") + what + ": shell " + std::to_string(i) + " atom index " +
-                                  std::to_string(v.atom) + " outside [0, natom)");
-    if (v.l > kernel::hess_max_l)
-      throw std::invalid_argument(std::string("bite::") + what + ": second derivatives need shells with l <= " +
-                                  std::to_string(kernel::hess_max_l));
-  }
-  const size_t n = basis.nbf();
-  if (n != 0 && M == nullptr) throw std::invalid_argument(std::string("bite::") + what + ": weight matrix is null");
-  if (natom != 0 && out == nullptr) throw std::invalid_argument(std::string("bite::") + what + ": out is null");
+  drv::check_hessian_shells(basis, natom, what);
+  drv::require_hessian_ptr(M, basis.nbf(), what, "weight matrix");
+  drv::require_hessian_ptr(out, static_cast<size_t>(natom), what, "out");
 }
 
 // Kern(a, b, ang, ws, blk) fills blk[6][a][b] = d2X/dA_u dA_v
@@ -73,23 +64,11 @@ void hessian_1e(const Basis& basis, const double* M, int natom, double* out, con
   });
 }
 
-int natom_of(const Basis& b, const char* what) {
-  int m = -1;
-  for (size_t i = 0; i < b.nshell(); ++i) {
-    const int a = b.shell(i).atom;
-    if (a < 0)
-      throw std::invalid_argument(std::string("bite::") + what + ": shell " + std::to_string(i) +
-                                  " has no atom (Shell::atom < 0)");
-    m = std::max(m, a);
-  }
-  return m + 1;
-}
-
 std::vector<double> vector_call(const Basis& b, std::span<const double> M, const ExecOptions& opt, const char* what,
                                 void (*f)(const Basis&, const double*, int, double*, const ExecOptions&)) {
   if (M.size() != b.nbf() * b.nbf())
-    throw std::invalid_argument(std::string("bite::") + what + ": weight matrix must have nbf x nbf elements");
-  const int na = natom_of(b, what);
+    drv::hessian_arg_error(what, "weight matrix must have nbf x nbf elements");
+  const int na = drv::hessian_natom({&b}, what);
   auto r = detail::result_buffer({static_cast<size_t>(3 * na), static_cast<size_t>(3 * na)});
   f(b, M.data(), na, r.data(), opt);
   return r;
@@ -103,13 +82,12 @@ void nuclear_hessian(const Basis& basis, std::span<const PointCharge> charges, c
   check_hessian_input(basis, natom, D, out, what);
   const size_t nq = charges.size();
   if (!charge_atom.empty() && charge_atom.size() != nq)
-    throw std::invalid_argument("bite::nuclear_hessian: charge_atom must be empty or have one entry per charge");
+    drv::hessian_arg_error(what, "charge_atom must be empty or have one entry per charge");
   std::vector<int> qa(nq);
   for (size_t k = 0; k < nq; ++k) {
     qa[k] = charge_atom.empty() ? static_cast<int>(k) : charge_atom[k];
     if (qa[k] < -1 || qa[k] >= natom)
-      throw std::invalid_argument("bite::nuclear_hessian: charge atom index of charge " + std::to_string(k) +
-                                  " outside [-1, natom)");
+      drv::hessian_arg_error(what, "charge atom index of charge " + std::to_string(k) + " outside [-1, natom)");
   }
   const size_t n = basis.nbf(), ns = basis.nshell();
   const Angular ang = basis.angular();
@@ -155,19 +133,15 @@ void nuclear_hessian(const Basis& basis, std::span<const PointCharge> charges, c
       double* cc = ac + 9 * nq;
       double aa[6];
       kernel::nuclear_hess_contracted(a, b, ang, w.data(), charges, full, st.ws, aa, ac, cc);
-      auto sym = [](const double* c6, double m, double* b9) {
-        for (int u = 0; u < 3; ++u)
-          for (int v = 0; v < 3; ++v) b9[3 * u + v] = m * c6[drv::kHessSym[u][v]];
-      };
       double blk[9], neg[9];
       if (!full) {
         for (size_t k = 0; k < nq; ++k) {
           if (charges[k].charge == 0.0 || qa[k] == a.atom) continue;
-          sym(cc + 6 * k, 1.0, blk);
+          drv::sym9(cc + 6 * k, 1.0, blk);
           acc.add_self(s, a.atom, blk);
           if (qa[k] < 0) continue;
           acc.add_self(s, qa[k], blk);
-          sym(cc + 6 * k, -1.0, neg);
+          drv::sym9(cc + 6 * k, -1.0, neg);
           acc.add_pair(s, a.atom, qa[k], neg);
         }
         continue;
@@ -178,8 +152,8 @@ void nuclear_hessian(const Basis& basis, std::span<const PointCharge> charges, c
         for (int e = 0; e < 6; ++e) scc[e] += cc[6 * k + static_cast<size_t>(e)];
       }
       double AA[9], CC[9], AB[9], BB[9];
-      sym(aa, 1.0, AA);
-      sym(scc, 1.0, CC);
+      drv::sym9(aa, 1.0, AA);
+      drv::sym9(scc, 1.0, CC);
       for (int u = 0; u < 3; ++u)
         for (int v = 0; v < 3; ++v) {
           AB[3 * u + v] = -(AA[3 * u + v] + sac[3 * u + v]);
@@ -191,7 +165,7 @@ void nuclear_hessian(const Basis& basis, std::span<const PointCharge> charges, c
       for (size_t k = 0; k < nq; ++k) {
         if (charges[k].charge == 0.0 || qa[k] < 0) continue;
         const double* AC = ac + 9 * k;
-        sym(cc + 6 * k, 1.0, blk);
+        drv::sym9(cc + 6 * k, 1.0, blk);
         for (int e = 0; e < 9; ++e) neg[e] = -(AC[e] + blk[e]);  // BC_k
         acc.add_pair(s, a.atom, qa[k], AC);
         acc.add_pair(s, b.atom, qa[k], neg);
@@ -206,8 +180,8 @@ std::vector<double> nuclear_hessian(const Basis& basis, std::span<const PointCha
                                     std::span<const double> D, std::span<const int> charge_atom,
                                     const ExecOptions& opt) {
   if (D.size() != basis.nbf() * basis.nbf())
-    throw std::invalid_argument("bite::nuclear_hessian: D must have nbf x nbf elements");
-  int na = natom_of(basis, "nuclear_hessian");
+    drv::hessian_arg_error("nuclear_hessian", "D must have nbf x nbf elements");
+  int na = drv::hessian_natom({&basis}, "nuclear_hessian");
   if (charge_atom.empty())
     na = std::max(na, static_cast<int>(charges.size()));
   else

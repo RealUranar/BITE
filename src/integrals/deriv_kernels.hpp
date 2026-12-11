@@ -58,8 +58,14 @@ namespace bite::kernel {
 
 /// Highest angular momentum of a differentiated shell.
 inline constexpr int deriv_max_l = max_angular_momentum - 1;
-/// Highest angular momentum of a twice-differentiated shell (second-derivative entry points).
+/// Highest angular momentum of a twice-differentiated shell (second-derivative entry points; the limit of the
+/// Hessian API in bite/hessians.hpp).
 inline constexpr int hess_max_l = max_angular_momentum - 2;
+/// Component pairs (u, v) of a symmetric 3 x 3 block in the order of every second-derivative kernel's output:
+/// xx, xy, xz, yy, yz, zz.
+inline constexpr int kHessComp[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
+/// Inverse of kHessComp: component index of (u, v), symmetric.
+inline constexpr int kHessSym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
 
 /// Centre selection bits (argument order of the kernel).
 enum : unsigned { kDerivA = 1u, kDerivB = 2u, kDerivC = 4u, kDerivD = 8u };

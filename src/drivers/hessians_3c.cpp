@@ -20,47 +20,25 @@
 #include "bite/hessians.hpp"
 #include "core/result_buffer.hpp"
 #include "drivers/hessian_accum.hpp"
+#include "drivers/hessian_args.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/hess_3c.hpp"
 #include "integrals/pair_data.hpp"
 
 namespace bite {
-namespace {
 
 using std::size_t;
 
-void require_ptr(const void* p, size_t n, const char* what) {
-  if (n != 0 && p == nullptr) throw std::invalid_argument(std::string("bite::coulomb_3c_hessian: ") + what + " is null");
-}
-
-void check_shells(const Basis& b, int natom, const char* which) {
-  if (natom < 0) throw std::invalid_argument("bite: natom must be >= 0");
-  for (size_t i = 0; i < b.nshell(); ++i) {
-    const ShellView v = b.shell(i);
-    if (v.atom < 0)
-      throw std::invalid_argument(std::string("bite: coulomb_3c hessian: ") + which + " shell " + std::to_string(i) +
-                                  " has no atom (Shell::atom < 0)");
-    if (v.atom >= natom)
-      throw std::invalid_argument(std::string("bite: coulomb_3c hessian: ") + which + " shell " + std::to_string(i) +
-                                  " atom index " + std::to_string(v.atom) + " >= natom");
-    if (v.l > kernel::hess_max_l)
-      throw std::invalid_argument("bite: second derivatives need shells with l <= " +
-                                  std::to_string(kernel::hess_max_l));
-  }
-}
-
-}  // namespace
-
 void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom, double* out,
                         const ExecOptions& opt) {
-  if (orb.angular() != aux.angular())
-    throw std::invalid_argument("bite::coulomb_3c_hessian: orb and aux must have the same Angular type");
-  check_shells(orb, natom, "orbital");
-  check_shells(aux, natom, "auxiliary");
+  const char* what = "coulomb_3c_hessian";
+  if (orb.angular() != aux.angular()) drv::hessian_arg_error(what, "orb and aux must have the same Angular type");
+  drv::check_hessian_shells(orb, natom, what, "orbital ");
+  drv::check_hessian_shells(aux, natom, what, "auxiliary ");
   const size_t n = orb.nbf(), m = aux.nbf(), no = orb.nshell(), nx = aux.nshell(), n3 = 3 * static_cast<size_t>(natom);
-  require_ptr(D, n * n, "D");
-  require_ptr(c, m, "c");
-  require_ptr(out, n3 * n3, "out");
+  drv::require_hessian_ptr(D, n * n, what, "D");
+  drv::require_hessian_ptr(c, m, what, "c");
+  drv::require_hessian_ptr(out, n3 * n3, what, "out");
   const Angular ang = orb.angular();
   std::vector<ShellView> vo(no), vx(nx);
   for (size_t k = 0; k < no; ++k) vo[k] = orb.shell(k);
@@ -143,14 +121,8 @@ void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, con
 std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::span<const double> D,
                                        std::span<const double> c, const ExecOptions& opt) {
   if (D.size() != orb.nbf() * orb.nbf() || c.size() != aux.nbf())
-    throw std::invalid_argument("bite: coulomb_3c_hessian: D / c has the wrong size");
-  int na = 0;
-  for (const Basis* b : {&orb, &aux})
-    for (size_t i = 0; i < b->nshell(); ++i) {
-      const int a = b->shell(i).atom;
-      if (a < 0) throw std::invalid_argument("bite: hessian helpers need Shell::atom >= 0 on every shell");
-      na = std::max(na, a + 1);
-    }
+    drv::hessian_arg_error("coulomb_3c_hessian", "D / c has the wrong size");
+  const int na = drv::hessian_natom({&orb, &aux}, "coulomb_3c_hessian");
   const size_t n3 = 3 * static_cast<size_t>(na);
   auto r = detail::result_buffer({n3, n3});
   coulomb_3c_hessian(orb, aux, D.data(), c.data(), na, r.data(), opt);

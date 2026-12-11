@@ -3,8 +3,10 @@
 //   displace_atom(b, A, x, d)   copy of basis b with every shell of atom A moved by d bohr along axis x
 //   fd_hessian(natom, h, grad)  5-point central difference of an analytic gradient [natom][3]:
 //                               H_FD[(3A+x) 3natom + 3B+y] = (g(-2h) - 8 g(-h) + 8 g(h) - g(2h))_{B,y} / (12 h),
-//                               g(d) = grad(A, x, d): the gradient with atom A displaced by d along x.
-//                               Truncation error O(h^4): about 1e-12 relative at h = 1e-3 bohr (design probe).
+//                               g(d) = grad(A, x, d): the gradient with every centre of atom A (shells, point
+//                               charges, ...) displaced by d along x. Truncation error O(h^4 g^(5)): about 1e-12
+//                               relative at h = 1e-3 bohr (design probe); rounding ~ eps |g| / h.
+//   fd_hessian_shells(shells, natom, h, grad)   the same for a gradient of the shells only, grad(moved shells)
 //   max_asymmetry(H, natom)     max |H[r][c] - H[c][r]| (bit-exact drivers give 0)
 //   translation_residual(H, natom)  max over rows r and y of |sum_B H[r][3B+y]|
 //   max_abs / max_abs_diff
@@ -13,9 +15,9 @@
 
 #include <algorithm>
 #include <array>
-#include <random>
 #include <cmath>
 #include <cstddef>
+#include <random>
 #include <vector>
 
 #include "bite/basis.hpp"
@@ -69,6 +71,18 @@ std::vector<double> fd_hessian(int natom, double h, Grad&& grad) {
       for (std::size_t c = 0; c < n; ++c) H[r * n + c] /= 12.0 * h;
     }
   return H;
+}
+
+/// fd_hessian of a gradient that depends on the shells only: grad(shells) is called with every shell of atom A
+/// (Shell::atom == A) moved.
+template <class GradOfShells>
+std::vector<double> fd_hessian_shells(const std::vector<Shell>& shells, int natom, double h, GradOfShells&& grad) {
+  return fd_hessian(natom, h, [&](int atom, int x, double d) {
+    std::vector<Shell> moved = shells;
+    for (Shell& s : moved)
+      if (s.atom == atom) s.center[static_cast<std::size_t>(x)] += d;
+    return grad(moved);
+  });
 }
 
 inline double max_abs(const std::vector<double>& v) {

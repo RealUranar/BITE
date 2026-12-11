@@ -15,44 +15,23 @@
 #include "bite/hessians.hpp"
 #include "core/result_buffer.hpp"
 #include "drivers/hessian_accum.hpp"
+#include "drivers/hessian_args.hpp"
 #include "drivers/parallel.hpp"
 #include "integrals/hess_2c.hpp"
 #include "integrals/pair_data.hpp"
 
 namespace bite {
-namespace {
 
 using std::size_t;
 
-void require_ptr(const void* p, size_t n, const char* what) {
-  if (n != 0 && p == nullptr) throw std::invalid_argument(std::string("bite::coulomb_2c_hessian: ") + what + " is null");
-}
-
-void check_shells(const Basis& b, int natom) {
-  if (natom < 0) throw std::invalid_argument("bite: natom must be >= 0");
-  for (size_t i = 0; i < b.nshell(); ++i) {
-    const ShellView v = b.shell(i);
-    if (v.atom < 0)
-      throw std::invalid_argument("bite: coulomb_2c hessian: shell " + std::to_string(i) +
-                                  " has no atom (Shell::atom < 0)");
-    if (v.atom >= natom)
-      throw std::invalid_argument("bite: coulomb_2c hessian: shell " + std::to_string(i) + " atom index " +
-                                  std::to_string(v.atom) + " >= natom");
-    if (v.l > kernel::hess_max_l)
-      throw std::invalid_argument("bite: second derivatives need shells with l <= " +
-                                  std::to_string(kernel::hess_max_l));
-  }
-}
-
-}  // namespace
-
 void coulomb_2c_hessian(const Basis& aux, const double* c, const double* c2, int natom, double* out,
                         const ExecOptions& opt) {
-  check_shells(aux, natom);
+  const char* what = "coulomb_2c_hessian";
+  drv::check_hessian_shells(aux, natom, what);
   const size_t m = aux.nbf(), ns = aux.nshell(), n3 = 3 * static_cast<size_t>(natom);
-  require_ptr(c, m, "c");
-  require_ptr(c2, m, "c2");
-  require_ptr(out, n3 * n3, "out");
+  drv::require_hessian_ptr(c, m, what, "c");
+  drv::require_hessian_ptr(c2, m, what, "c2");
+  drv::require_hessian_ptr(out, n3 * n3, what, "out");
   const Angular ang = aux.angular();
   std::vector<ShellView> v(ns);
   std::vector<size_t> dim(ns);
@@ -117,13 +96,8 @@ void coulomb_2c_hessian(const Basis& aux, const double* c, const double* c2, int
 std::vector<double> coulomb_2c_hessian(const Basis& aux, std::span<const double> c, std::span<const double> c2,
                                        const ExecOptions& opt) {
   if (c.size() != aux.nbf() || c2.size() != aux.nbf())
-    throw std::invalid_argument("bite: coulomb_2c_hessian: c / c2 has the wrong size");
-  int na = 0;
-  for (size_t i = 0; i < aux.nshell(); ++i) {
-    const int a = aux.shell(i).atom;
-    if (a < 0) throw std::invalid_argument("bite: hessian helpers need Shell::atom >= 0 on every shell");
-    na = std::max(na, a + 1);
-  }
+    drv::hessian_arg_error("coulomb_2c_hessian", "c / c2 has the wrong size");
+  const int na = drv::hessian_natom({&aux}, "coulomb_2c_hessian");
   const size_t n3 = 3 * static_cast<size_t>(na);
   auto r = detail::result_buffer({n3, n3});
   coulomb_2c_hessian(aux, c.data(), c2.data(), na, r.data(), opt);

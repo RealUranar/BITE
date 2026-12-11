@@ -29,7 +29,7 @@
 
 #include "bite/bite.hpp"
 #include "common/compare.hpp"
-#include "common/hess_fd_1e.hpp"
+#include "common/fd_hessian.hpp"
 #include "common/molecules.hpp"
 #include "libcint_adapter.hpp"
 #include "libcint_adapter_deriv.hpp"
@@ -189,7 +189,7 @@ TEST_CASE("ref hessians: overlap_hessian / kinetic_hessian vs libcint (water, CO
       REQUIRE(scale > 0.0);
 
       // (1) FD of libcint's gradient (molecular bases)
-      const Vec F = c.synthetic ? H : fd_hessian_of_gradient(shells, c.natom, 1e-3, [&](const std::vector<Shell>& s) {
+      const Vec F = c.synthetic ? H : fd_hessian_shells(shells, c.natom, 1e-3, [&](const std::vector<Shell>& s) {
         const Basis m(s, c.b.angular());
         return lc_gradient(m, kind == 0 ? ref::overlap_deriv(m) : ref::kinetic_deriv(m), W, c.natom);
       });

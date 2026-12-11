@@ -6,11 +6,13 @@
 //  * exact symmetry, translational invariance sum_B H[A x][B y] = 0 (<= 1e-12 max|H|);
 //  * weights: H(W) = H((W + W^T) / 2);
 //  * bit-identical for 1, 3 and 8 threads;
-//  * argument errors.
+//  * argument errors;
+//  * C ABI bite_overlap_hessian / bite_kinetic_hessian (bit-identical to the C++ calls).
 #include <doctest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -19,8 +21,9 @@
 #include <string>
 #include <vector>
 
+#include "bite/bite.h"
 #include "bite/bite.hpp"
-#include "common/hess_fd_1e.hpp"
+#include "common/fd_hessian.hpp"
 #include "common/molecules.hpp"
 
 using namespace bite;
@@ -145,7 +148,7 @@ TEST_CASE("overlap_hessian / kinetic_hessian vs 5-point FD of the gradients (h =
     for (int kind = 0; kind < 2; ++kind) {
       const char* what = kind == 0 ? "overlap" : "kinetic";
       const Vec H = kind == 0 ? overlap_hessian(b, W) : kinetic_hessian(b, W);
-      const Vec F = fd_hessian_of_gradient(c.shells, natom, h, [&](const std::vector<Shell>& s) {
+      const Vec F = fd_hessian_shells(c.shells, natom, h, [&](const std::vector<Shell>& s) {
         const Basis m(s, c.ang);
         return kind == 0 ? overlap_gradient(m, W) : kinetic_gradient(m, W);
       });
@@ -220,4 +223,42 @@ TEST_CASE("overlap_hessian / kinetic_hessian: argument errors, empty and one-ato
   const Vec H1 = kinetic_hessian(Basis(one, Angular::Spherical), W);
   CHECK(H1.size() == 9);
   CHECK(maxabs(H1) == 0.0);
+}
+
+TEST_CASE("C ABI bite_overlap_hessian / bite_kinetic_hessian mirror the C++ API") {
+  const auto atoms = water();
+  const std::filesystem::path path = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
+  std::vector<int> Z;
+  std::vector<double> xyz;
+  for (const Atom& a : atoms) {
+    Z.push_back(a.Z);
+    xyz.insert(xyz.end(), a.position.begin(), a.position.end());
+  }
+  bite_basis* hb = nullptr;
+  REQUIRE(bite_basis_from_gaussian94(&hb, path.string().c_str(), 3, Z.data(), xyz.data(), 1, BITE_NORM_UNIT) == 0);
+  const Basis b = make_basis(atoms, load("def2-svp"), Angular::Spherical);
+  const std::size_t n = b.nbf();
+  const int64_t nn = static_cast<int64_t>(n * n);
+  const Vec W = random_matrix(n, 61);  // not symmetric
+  bite_exec_options o{};
+  REQUIRE(bite_exec_options_init(&o) == BITE_OK);
+  o.nthreads = 3;
+  for (int kind = 0; kind < 2; ++kind) {
+    INFO((kind == 0 ? "bite_overlap_hessian" : "bite_kinetic_hessian"));
+    auto* cf = kind == 0 ? &bite_overlap_hessian : &bite_kinetic_hessian;
+    const Vec ref = kind == 0 ? overlap_hessian(b, W, threads(1)) : kinetic_hessian(b, W, threads(1));
+    Vec h(81);
+    CHECK(cf(hb, nullptr, 3, W.data(), nn, h.data(), 81, &o) == BITE_OK);
+    CHECK(std::memcmp(h.data(), ref.data(), 81 * sizeof(double)) == 0);
+    CHECK(cf(hb, nullptr, 3, W.data(), nn, h.data(), 80, &o) == BITE_ERR_BUFFER_TOO_SMALL);
+    CHECK(cf(hb, nullptr, 3, W.data(), nn - 1, h.data(), 81, &o) != BITE_OK);
+    // explicit shell atoms: everything on atom 0 of a 2-atom system -> zero Hessian
+    std::vector<int64_t> sa(b.nshell(), 0);
+    Vec h2(36, 1.0);
+    CHECK(cf(hb, sa.data(), 2, W.data(), nn, h2.data(), 36, nullptr) == BITE_OK);
+    CHECK(maxabs(h2) == 0.0);
+    sa[0] = 2;  // outside [0, natom)
+    CHECK(cf(hb, sa.data(), 2, W.data(), nn, h2.data(), 36, nullptr) != BITE_OK);
+  }
+  bite_basis_destroy(hb);
 }

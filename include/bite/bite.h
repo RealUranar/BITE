@@ -375,6 +375,21 @@ BITE_API int bite_coulomb_3c_hessian(const bite_basis* orb, const int64_t* orb_s
                                          const int64_t* aux_shell_atom, int64_t natom, const double* D, int64_t nD,
                                          const double* c, int64_t nc, double* out, int64_t nout,
                                          const bite_exec_options* opts);
+/* Nuclear Hessians of sum W_mn S_mn, sum D_mn T_mn and sum D_mn V_mn (bite/hessians.hpp): layout and symmetry
+ * as bite_coulomb_2c_hessian (out[(3A+x)*3natom + 3B+y], nout >= 9*natom^2); shell_atom, natom, W / D and, for
+ * the nuclear attraction, ncharge, charge, xyz and charge_atom (NULL: charge k on atom k; -1: fixed charge) as
+ * bite_overlap_gradient / bite_kinetic_gradient / bite_nuclear_gradient. omega is not used. Shells must have
+ * l <= 8. */
+BITE_API int bite_overlap_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                      const double* W, int64_t nW, double* out, int64_t nout,
+                                      const bite_exec_options* opts);
+BITE_API int bite_kinetic_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                      const double* D, int64_t nD, double* out, int64_t nout,
+                                      const bite_exec_options* opts);
+BITE_API int bite_nuclear_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                      int64_t ncharge, const double* charge, const double* xyz,
+                                      const int64_t* charge_atom, const double* D, int64_t nD, double* out,
+                                      int64_t nout, const bite_exec_options* opts);
 /* Density-contracted gradient. Da and Db each hold nterm row-major nbf x nbf matrices.
  * cj and ck each hold nterm weights (or NULL with length zero for no contribution).
  * out[atom][xyz]; shell_atom[nshell] or NULL to use the basis's existing owners. */
