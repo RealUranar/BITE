@@ -199,7 +199,9 @@ std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double
 // For callers that contract DerivEngine::coulomb(a, b, P) blocks with their own weights (e.g. the RI-K gradient
 // Gamma_{mu nu P}, which no driver here takes). Every element of the nine blocks of
 //     DerivEngine::coulomb(orb.shell(pairs[k].i), orb.shell(pairs[k].j), aux.shell(p), opt.omega)
-// satisfies  |element| <= bound(k, p) = max(pair_qd[k] aux_q[p], pair_q[k] aux_qd[p])  (up to rounding), with the
+// satisfies  |element| <= bound(k, p) = max(pair_qd[k] aux_q[p], pair_q[k] aux_qd[p])  (rigorous up to rounding and
+// underflow: a pair whose (ab|ab) underflows gets Q = 0 and bound 0 although its elements may be nonzero, below
+// about 1e-160, e.g. s/s exponent 1 at 30 bohr), with the
 // exact Schwarz factors of the coulomb_3c_deriv_orb / _aux screening: Q_ab, Qd_ab = max(||dA a b||, ||a dB b||),
 // Q_P and Qd_P = rs (Q(P+) + l Q(P-)) (Cauchy-Schwarz; 1/r, erf and erfc are positive definite).
 // By translational invariance a triple adds at most one block's worth to any gradient element (two centres on one
@@ -207,10 +209,11 @@ std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double
 //     |weight| * bound(k, p) * sum over the block of |Gamma|  <  threshold
 // changes every gradient element by less than the threshold per skipped triple (density-weighted screening; the
 // error of the whole gradient is at most the threshold times the number of skipped triples, in practice far less).
-// opt: omega (must be the omega of the DerivEngine calls) and nthreads; opt.screening is not used. pairs: any
-// shell indices of orb (i < j allowed), any order. Cost: one diagonal (ab|ab) evaluation of the plain and the
-// derivative pair per entry and one (P|P) per auxiliary shell. std::invalid_argument for an index out of range,
-// different Angular of the bases, or l > 9.
+// opt: omega (must be the omega of the DerivEngine calls) and nthreads; opt.screening is not used. pairs: unlike
+// the ShellPair convention elsewhere (i >= j), any shell indices of orb in either order (i < j allowed; entry k
+// bounds coulomb(orb.shell(i), orb.shell(j), P) as listed) and the list in any order. No C ABI counterpart yet.
+// Cost: one diagonal (ab|ab) evaluation of the plain and the derivative pair per entry and one (P|P) per auxiliary
+// shell. std::invalid_argument for an index out of range, different Angular of the bases, or l > 9.
 struct Coulomb3cDerivBounds {
   std::vector<double> pair_q, pair_qd;  ///< Q_ab, Qd_ab per entry of pairs
   std::vector<double> aux_q, aux_qd;    ///< Q_P, Qd_P per auxiliary shell
