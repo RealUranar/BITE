@@ -731,6 +731,47 @@ ExecOptions no_screen(int nt = 1) {
 // Screening per (shell pair, ECP centre): every element of the screened matrix is within the threshold of the
 // unscreened one (rigorous bound, see src/drivers/ecp.cpp); gradient components within (number of shell pairs) x
 // threshold. Loose thresholds make the bound do real work (a wrong bound would show as an error above it).
+// Formerly "radial quadrature did not converge with 1024 points" (41 of these 192 cases, I52): s and p primitives of
+// exponent 1e7 / 3e7 at 2 to 20 bohr from the ECP centre. The rules had converged to their rounding floor (eps r times
+// the condition number ~ r sqrt(p) of the integrand: changes of 1e-13 to 1.3e-12 between 512 and 1024 points against
+// kRadTol = 1e-13); the kernel now accepts a change below that floor at the last level (ecp_kernel.cpp, kRadRound).
+// Reference: the same quadrature with fixed 4096-point radial rules (no convergence test), AKL007 2026-12-11; the
+// tight shell's diagonal of ze = 0.1, exponent 1e7, p at 4 bohr (formerly failing) agrees to 3.7e-13 of the element
+// (the 2048-point rule: 1.5e-14), formerly converged cases of the same exponents only to 4e-12 (rounding of rules of
+// 64 to 256 points; reference noise <= 1.7e-12).
+TEST_CASE("ecp: tight s and p functions far from the ECP centre (radial rounding floor)") {
+  std::size_t ncase = 0;
+  for (double ze : {0.1, 0.3, 1.0, 3.0, 10.0, 100.0})
+    for (double be : {1e7, 3e7})
+      for (double d : {2.0, 3.0, 4.0, 5.0, 7.0, 10.0, 15.0, 20.0})
+        for (int l : {0, 1}) {
+          INFO("ze " << ze << " exponent " << be << " d " << d << " l " << l);
+          const Basis b({shell(l, {0.0, 0.0, d}, {be}, {1.0}, 1, 0),
+                         shell(1, {0.0, d, 0.0}, {std::fmin(0.7 * be, 1e5)}, {1.0}, 1, 0),
+                         shell(1, {0.0, 0.0, 0.0}, {0.5}, {1.0}, 1, 1)},
+                        Angular::Spherical);
+          const std::vector<std::vector<EcpTerm>> semi = {
+              {{2, ze, 5.0}, {0, 2.0 * ze, 1.0}}, {{2, 0.3 * ze, 4.0}}, {{2, 1.7 * ze, -3.0}}};
+          const std::vector<EcpCenter> c{center({0.0, 0.0, 0.0}, 1, 3, {{2, ze, -2.0}, {1, 0.5 * ze, 3.0}}, semi)};
+          const std::size_t n = b.nbf();
+          DVec U, g;
+          REQUIRE_NOTHROW(U = ecp(b, c));
+          REQUIRE_NOTHROW(g = ecp_gradient(b, c, DVec(n * n, 0.01)));
+          for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+              REQUIRE(std::isfinite(U[i * n + j]));
+              CHECK(U[i * n + j] == U[j * n + i]);
+            }
+          for (double x : g) REQUIRE(std::isfinite(x));
+          if (ze == 0.1 && be == 1e7 && d == 4.0 && l == 1) {
+            const double ref[3] = {-0.066796312200624861, -0.066796290769584654, -0.066796312200624847};
+            for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(U[i * n + i] - ref[i]) <= 2e-12 * std::abs(ref[i]));
+          }
+          ++ncase;
+        }
+  CHECK(ncase == 192);
+}
+
 TEST_CASE("ecp: screening stays below its threshold; off is exact") {
   const Def2& d = def2();
   const double A = bohr_per_angstrom;

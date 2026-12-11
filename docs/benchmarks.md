@@ -1767,3 +1767,32 @@ A/B in that DUSK copy, same binary, test off / on (`I50_SKIP`), n = 10 paired ru
 Max gradient difference test on / off 9.7e-12 (max |g| 1.8e-2), between two unscreened runs 2.3e-15. The
 bounds cost 0.21 s at 1 thread, 0.03 s at 8 threads. Library code paths are unchanged: `ab.sh` (old = integration-w9 7e810cf), rigrad cases:
 n-octane engine loop 0.995 [0.992, 0.998] / 0.993 [0.982, 1.005], `ri_jk_gradient` J+K 0.998 [0.994, 1.003] / 0.993 [0.984, 1.001] at 1 / 8 threads; all 12 cases (water, benzene, n-octane): 3 faster (0.985 to 0.995, code layout), 9 no difference, none slower (n = 10, exclusive AKL018, `bench/20261211-170007-i50-rigrad`).
+
+## AKL007, 2026-12-11: ECP radial rounding floor and start level (I52, backlog row 11)
+
+Correctness change (`verification.md`, "ECP radial quadrature at its rounding floor"): the radial rules of a single term
+accept, at their last level only, a result whose last two changes lie below the rounding floor. `ab.sh`, suite `scf`,
+`--quick`, filter `scf/ecp`, n = 10, AKL008 exclusive, old = integration-w10 7a3498f
+(`bench/20261211-195937-i52-ecp3`): geometric mean 0.998, 14 of 16 cases no difference, iodobenzene
+`ecp_gradient` 8 threads 0.978 [0.968, 0.987], AuCl(PH3) `ecp_gradient` 1 thread 1.016 [1.010, 1.021]. Two earlier
+versions with the floor computed inside `radial()` (in the SIMD node loop, then in a pass after it) measured 1.4 to
+3.0 % slower in 3 and 7 of the 16 cases although that code never ran in these molecules; the floor is now an
+out-of-line function and `plateau` a template parameter of `radial()`.
+
+Start level (audit item 6, not changed): radial integrals by converged level, 1 thread (the minimum is two levels,
+32 and 64 points):
+
+| case | 64 points | 128 points | more |
+|---|---:|---:|---:|
+| `ecp_gradient` iodobenzene def2-TZVP | 82 % | 18 % | 0 |
+| `ecp` iodobenzene def2-TZVP | 84 % | 16 % | 0 |
+| `ecp` CH3I def2-SVP | 80 % | 20 % | 0 |
+| `ecp` / `ecp_gradient` AuCl(PH3) def2-SVP | 88 % | 12 % | 0 |
+
+An oracle that started the 128-point integrals at 64 points would save 32 of 224 node evaluations for them, 5 % of
+all node evaluations (the projections at the nodes are the cost of the kernel). No cheap predictor exists: the
+width of the interval in units of the narrowest envelope, (hi - lo) sqrt(2 p_max), is 16 to 64 for the 128-point
+integrals and 11 to 91 for the others; every bin (factor sqrt 2) from 16 to 64 holds 9 to 26 % 128-point integrals
+(iodobenzene gradient), and starting such a bin at 64 points costs 192 instead of 96 node evaluations for the rest. The need for the third rule comes from the
+angular projections v(r), not from the envelope. Not pursued (gain below the 2 % threshold even with an oracle at
+the level of a whole SCF or gradient run).
