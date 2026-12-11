@@ -1,6 +1,8 @@
 // ECP integrals (backlog 11 / 12): ecp and ecp_gradient, present path (cached angular tables, default
 // screening) against the same path with screening off ("noscr"), RbH, CH3I and AuCl(PH3) (issue #27: a d10 metal with f
-// functions, def2 ECP60MWB) with def2-SVP + def2 ECP, 1 and 8 threads.
+// functions, def2 ECP60MWB) with def2-SVP + def2 ECP and iodobenzene with def2-TZVP + def2 ECP (issue #38, the DUSK
+// end-to-end ECP case), 1 and 8 threads. "ecp threads/..." (not with --quick): the same calls at 1/2/4/8/16 threads
+// for scale.sh (--filter "ecp threads").
 // Included by bench/suite_scf.hpp (inside bench/main.cpp's anonymous namespace).
 #pragma once
 
@@ -25,6 +27,12 @@ void scf_cases_ecp(Ctx& c) {
     set.set_element(79, std::vector<ElementShell>(s.begin(), s.end()));
     ecps.set_element(79, load_gaussian94_ecp(au_file).potential(79));
   }
+  BasisSet tz = load_gaussian94(root + "/data/basis/def2-tzvp.gbs");
+  {
+    const BasisSet iod = load_gaussian94(root + "/tests/unit/data/def2_tzvp_ecp_I.gbs");
+    const auto s = iod.shells(53);
+    tz.set_element(53, std::vector<ElementShell>(s.begin(), s.end()));
+  }
   const double A = bohr_per_angstrom;
   // CH3I: C-I 2.14 A, C-H 1.09 A, H-C-I 108 degrees
   std::vector<Atom> ch3i = {{6, {0, 0, 0}}, {53, {0, 0, 2.14 * A}}};
@@ -40,10 +48,27 @@ void scf_cases_ecp(Ctx& c) {
     aucl.push_back({1, {1.42 * A * std::sin(th) * std::cos(ph), 1.42 * A * std::sin(th) * std::sin(ph),
                         (2.23 + 1.42 * std::cos(th)) * A}});
   }
-  for (const auto& [label, atoms] : {std::pair<const char*, std::vector<Atom>>{"RbH", rbh},
-                                     std::pair<const char*, std::vector<Atom>>{"CH3I", ch3i},
-                                     std::pair<const char*, std::vector<Atom>>{"AuClPH3", aucl}}) {
-    const Basis b = make_basis(atoms, set, Angular::Spherical);
+  // iodobenzene: planar, C-C 1.397 A, C-H 1.084 A, C-I 2.10 A (DUSK tests/ref/geom/iodobenzene.xyz)
+  std::vector<Atom> phi;
+  for (int k = 0; k < 6; ++k) {
+    const double ph = 3.14159265358979323846 * k / 3.0;
+    phi.push_back({6, {1.397 * A * std::cos(ph), 1.397 * A * std::sin(ph), 0.0}});
+  }
+  phi.push_back({53, {3.497 * A, 0.0, 0.0}});
+  for (int k = 1; k < 6; ++k) {
+    const double ph = 3.14159265358979323846 * k / 3.0;
+    phi.push_back({1, {2.481 * A * std::cos(ph), 2.481 * A * std::sin(ph), 0.0}});
+  }
+  struct System {
+    const char* label;
+    std::vector<Atom> atoms;
+    const BasisSet* set;
+    const char* basis;
+  };
+  for (const System& sys : {System{"RbH", rbh, &set, "def2-SVP"}, System{"CH3I", ch3i, &set, "def2-SVP"},
+                            System{"AuClPH3", aucl, &set, "def2-SVP"}, System{"iodobenzene", phi, &tz, "def2-TZVP"}}) {
+    const std::vector<Atom>& atoms = sys.atoms;
+    const Basis b = make_basis(atoms, *sys.set, Angular::Spherical);
     const std::vector<EcpCenter> cs = make_ecp(atoms, ecps);
     const std::size_t n = b.nbf(), n2 = n * n;
     const int natom = static_cast<int>(atoms.size());
@@ -58,7 +83,7 @@ void scf_cases_ecp(Ctx& c) {
       if (!screen) o.screening = Screening::off();
       return o;
     };
-    const std::string tag = std::string(label) + "/def2-SVP+ECP (" + std::to_string(n) + " bf)";
+    const std::string tag = std::string(sys.label) + "/" + sys.basis + "+ECP (" + std::to_string(n) + " bf)";
     // tolerances: with default screening every element is within 1e-14 (matrix) and every gradient component within npairs x 1e-14.
     const double npairs = 0.5 * static_cast<double>(b.nshell() * (b.nshell() + 1));
     scf_case(c, "ecp " + tag, n2, static_cast<double>(n2), "elem", {1, 8},
@@ -67,5 +92,10 @@ void scf_cases_ecp(Ctx& c) {
     scf_case(c, "ecp_gradient " + tag, 3 * static_cast<std::size_t>(natom), static_cast<double>(n2), "elem", {1, 8},
              [&](int nt, double* out) { ecp_gradient(b, cs, D.data(), natom, out, opt(nt, true)); },
              {{"noscr", [&](int nt, double* out) { ecp_gradient(b, cs, D.data(), natom, out, opt(nt, false)); }, npairs * 1e-14}});
+    if (c.opt.quick) continue;
+    scf_case(c, "ecp threads/matrix " + tag, n2, static_cast<double>(n2), "elem", {1, 2, 4, 8, 16},
+             [&](int nt, double* out) { ecp(b, cs, out, opt(nt, true)); }, {});
+    scf_case(c, "ecp threads/gradient " + tag, 3 * static_cast<std::size_t>(natom), static_cast<double>(n2), "elem",
+             {1, 2, 4, 8, 16}, [&](int nt, double* out) { ecp_gradient(b, cs, D.data(), natom, out, opt(nt, true)); }, {});
   }
 }

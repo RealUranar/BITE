@@ -1366,3 +1366,25 @@ Rejected variants of the same item (same cases): a register-blocked loop that ke
 (bit-identical) 1.47 / 1.44 (benzene) and 1.16 / 1.14 (water), with FMA 1.10 / 1.08 and 1.04 / 1.02: the
 per-quartet work is too small (s and p shells) for anything but a long gemm. Deviation of the gemm version from the
 old output at most 1.9e-15 of the block maximum; 1 and 8 threads bit-identical.
+
+## AKL007, 2026-12-11: ECP thread scaling (I38, no code change)
+
+`scale.sh` on `claude/i38-ecp-threads-base` 092acbf (integration-w5 + bench cases only), suite `scf`, filter
+`ecp threads`, AKL011 exclusive node (Xeon Platinum 8160), best of 3, default screening, random symmetric density
+(`bench/20261211-052512-scale-i38-ecp-threads-base`). 1-thread time; efficiency at 2 / 4 / 8 / 16 threads
+(relative to the single-core boost clock):
+
+| Case | 1 thread | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| `ecp` RbH/def2-SVP+ECP (29 bf) | 0.021 s | 96 % | 76 % | 38 % | 19 % |
+| `ecp_gradient` RbH | 0.034 s | 83 % | 63 % | 31 % | 15 % |
+| `ecp` CH3I/def2-SVP+ECP (55 bf) | 0.172 s | 99 % | 95 % | 78 % | 49 % |
+| `ecp_gradient` CH3I | 0.402 s | 100 % | 97 % | 78 % | 51 % |
+| `ecp` AuCl(PH3)/def2-SVP+ECP (83 bf) | 0.350 s | 100 % | 98 % | 88 % | 62 % |
+| `ecp_gradient` AuCl(PH3) | 0.957 s | 101 % | 94 % | 85 % | 59 % |
+| `ecp` iodobenzene/def2-TZVP+ECP (266 bf) | 1.440 s | 98 % | 95 % | 85 % | 75 % |
+| `ecp_gradient` iodobenzene | 4.470 s | 100 % | 96 % | 88 % | 79 % |
+
+The work is already split dynamically by shell row (largest first), so one ECP centre does not leave threads idle;
+only the tiny RbH case (14 rows, 7-14 ms) lacks tasks. The 14.7 % share of `ecp_gradient_impl` in the DUSK
+end-to-end profile (`audit/E2E_PROFILE.md`) is single-thread kernel cost, not imbalance; no finer split was made.
