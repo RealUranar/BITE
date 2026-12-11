@@ -152,6 +152,7 @@ element unless said otherwise.
 | `nuclear_hessian` | 5-point central differences (h = 1e-3 bohr) of `nuclear_gradient`, shells and charges moved with their atom; libcint `int1e_ipipnuc`, `ipnucip` (function blocks) and `int1e_ipiprinv`, `iprinvip` per charge (charge blocks by invariance of each term); charge-charge blocks against `-q contract_point_potential_hessian`; see the section below | `properties.test_hessian_nuclear`, `ref.test_ref_hessian_nuclear` | FD: 3.2e-11; libcint molecules 1.4e-13, l <= 8: 1.8e-9; point potential 1.2e-15 |
 | `coulomb_2c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, l = 0..8) | libcint `int2c2e_ipip1` (both centres) and `int2c2e_ip1ip2`, every ordered shell pair, contracted in the test; 5-point central differences (h = 1e-3 bohr) of `coulomb_2c_gradient` | `ref.test_ref_hessian_2c`, `properties.test_hessian_coulomb_2c` | libcint 1.6e-12, FD 1.1e-11 (below) |
 | `coulomb_3c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, orbital s-g, aux to l = 8, coincident atoms) and its (ab\|c) second-derivative blocks (internal) | libcint `int3c2e_ipip1` / `ipvip1` / `ip1ip2` / `ipip2`, every ordered pair and aux shell, contracted in the test; 5-point central differences of `coulomb_3c_gradient`; blocks: libcint per block (l <= 4/4/5) and 5-point FD of `DerivEngine::coulomb` (l = 5..8) | `ref.test_ref_hessian_3c`, `ref.test_ref_hess_3c_blocks`, `properties.test_hessian_coulomb_3c`, `properties.test_hess_3c_blocks_fd` | libcint 1.7e-13, FD 1.4e-11; blocks 1.1e-12 / 2.2e-10 (below) |
+| `nuclear_deriv_atoms` | 5-point central differences (h = 1e-3 bohr) of `nuclear()`, shells and charges moved with their atom; `sum D out` against `nuclear_gradient`; sum over atoms against 0 or `-DerivEngine::nuclear_all` of the fixed charges; all charges fixed against `nuclear_deriv` (ip1) + transpose; see the section below | `properties.test_deriv_atoms_nuclear` | FD: 2.4e-11; gradient 1.7e-14; invariance 2.5e-15; `nuclear_deriv` 1.6e-15 |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
 | `inverse_root`, `apply_inverse_root`, `b_tensor_packed`, `b_tensor_pairs` (also a Q range) | the same; compared are X X^T with V^-1 and B B^T with (ab\|P) V^-1 (Q\|cd), since B is unique only up to a rotation | `ref.test_ref_fitting` | X X^T 2.4e-10; B B^T 3.2e-11 |
@@ -315,6 +316,27 @@ libcint's own blocks violate translational invariance by up to 2.5e-6 of the blo
 follows that residual, while bite's blocks satisfy it to 1e-13 absolute + 1e-11 relative (the test allows the
 libcint residual). For l = 5..8 (on every centre, exponents 0.25..4) against 5-point FD of `DerivEngine::coulomb`:
 2.2e-10 of the block scale, invariance 1.1e-13. Acceptance bounds: 1e-9 (FD), 1e-10 (libcint, driver).
+
+### `nuclear_deriv_atoms` (AKL007, 2026-12-11)
+
+`out[A][x]` for every atom of the case against the 5-point central difference of the matrix `nuclear()` when every
+shell and charge of atom `A` moves along `x` (h = 1e-3 bohr, criterion 1e-9 max |out|); `sum_mn D_mn out[A x]` against
+`nuclear_gradient` with a random non-symmetric `D` (criterion 1e-12 max |g|); `sum_A out[A x]` against zero when every
+charge is on an atom, otherwise against minus the summed charge derivative of the fixed charges from
+`DerivEngine::nuclear_all` (l+-1 method, independent of the Hermite kernel; criterion 1e-12 max |out|).
+
+| System (charges) | FD of `nuclear()` | gradient | sum over atoms |
+|---|---|---|---|
+| water/cc-pVQZ sph / cart (nuclei) | 1.3e-11 / 3.3e-12 | 2.4e-15 / 3.4e-15 | 1.9e-15 / 2.5e-15 |
+| COFNH2/def2-SVP sph / cart (nuclei, one on a shell-less atom, one fixed) | 2.4e-12 / 1.4e-12 | 3.3e-15 / 2.2e-15 | 1.4e-15 / 1.1e-15 (fixed charge) |
+| synthetic l <= 9 sph / cart (5 charges: two on one atom, one on a shell-less atom at a function centre, one zero) | 2.4e-11 / 9.9e-12 | 6.8e-15 / 1.7e-14 | 9.7e-16 / 2.1e-15 |
+| benzene/def2-TZVP sph (nuclei) | | 5.1e-15 | 4.3e-16 |
+
+With every charge fixed (`qatom = -1`), `out[A]` is the function part alone and matches `nuclear_deriv` (ip1 form)
+plus its transpose restricted to the functions of `A` to 1.6e-15 / 9.2e-16 (COFNH2/def2-TZVP sph / cart). Every
+matrix is exactly symmetric; 1, 3 and 8 threads give bit-identical results, and so does a subset of the atoms in
+another order with repeats (benzene/def2-TZVP). `bite_nuclear_deriv_atoms` returns the C++ result bit for bit, with
+and without `charge_atom` (water/def2-SVP).
 
 ## Known limitations
 - **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)

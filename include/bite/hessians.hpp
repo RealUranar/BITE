@@ -1,4 +1,5 @@
-// bite - second derivatives with respect to nuclear (atom) coordinates: contracted nuclear Hessians.
+// bite - second derivatives with respect to nuclear (atom) coordinates: contracted nuclear Hessians, and the
+// per-atom first-derivative matrices that CPHF right-hand sides need (own conventions, at the end).
 //
 // ================================================================================================
 // Conventions (shared by every Hessian helper; the first-derivative rules of derivatives.hpp, one order higher)
@@ -80,5 +81,28 @@ void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, con
                         const ExecOptions& opt = {});
 std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::span<const double> D,
                                        std::span<const double> c, const ExecOptions& opt = {});
+
+// ---- per-atom first-derivative MATRICES for CPHF right-hand sides --------------------------------------------
+// No weights, no natom; one matrix per listed atom and direction. The Hessian conventions above do not apply
+// (first derivatives: shells l <= 9, max_angular_momentum - 1).
+
+/// out[k][x][mu][nu] = d V_mn / dR_{atoms[k], x},  V = -sum_c q_c / |r - C_c|  (point charges, no omega),
+/// total derivative: the functions on the atom (Shell::atom) AND the charges on it (charge_atom[c], empty span:
+/// atom c, -1: fixed) move, i.e. the operator-centre term is included. Result 3 atoms.size() nbf^2 doubles,
+/// [atoms.size()][3][nbf][nbf] row-major, OVERWRITTEN, exactly symmetric in mu, nu. atoms: any non-negative atom
+/// indices, any order, repeats allowed (an atom with neither shells nor charges gives zero matrices); the caller
+/// batches atoms to bound memory. sum_mn D_mn out[k][x] = nuclear_gradient(b, q, D, charge_atom)[3 atoms[k] + x];
+/// sum over every atom of out[.][x] = -(sum over the fixed charges of dV/dC_x), zero when every charge is on an
+/// atom. std::invalid_argument for a shell with atom < 0 or l > 9, a negative entry of atoms, a charge atom below
+/// -1, a charge_atom size mismatch or a null out (with atoms and nbf > 0).
+/// Method: per shell pair one Hermite pass (R of order la + lb + 1 per primitive pair and charge) gives dV/dA over
+/// all charges and, by a shift of the Hermite index, the summed charge derivative of the charges on each listed
+/// atom; dV/dB follows from A + B + sum_c C_c = 0. Each output element is written by exactly one shell pair (no
+/// reduction): bit-identical for every thread count, and independent of which other atoms are listed.
+void nuclear_deriv_atoms(const Basis& basis, std::span<const PointCharge> charges, std::span<const int> charge_atom,
+                         std::span<const int> atoms, double* out, const ExecOptions& opt = {});
+std::vector<double> nuclear_deriv_atoms(const Basis& basis, std::span<const PointCharge> charges,
+                                        std::span<const int> charge_atom, std::span<const int> atoms,
+                                        const ExecOptions& opt = {});
 
 }  // namespace bite

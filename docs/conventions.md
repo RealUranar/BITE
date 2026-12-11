@@ -270,10 +270,16 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
   libcint `int1e_ipipovlp` / `ipipkin` / `ipipnuc` / `int2c2e_ipip1`, `d^2/dA dB` = `int1e_ipovlpip` / `ipkinip` /
   `ipnucip` / `int2c2e_ip1ip2`, the charge blocks of `V` = `int1e_ipiprinv` / `iprinvip`; for `(ab|c)`:
-  `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). The ECP and RI-J/K Hessians and the
-  per-atom first-derivative matrices for the CPHF right-hand sides follow (design: `S6_HESSIAN_DESIGN.md`); every
-  other class has first derivatives only. Second derivatives with respect to point positions (not atoms) are
-  `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
+  `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). The ECP and RI-J/K Hessians follow (design:
+  `S6_HESSIAN_DESIGN.md`); every other class has first derivatives only. Second derivatives with respect to point
+  positions (not atoms) are `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
+* Per-atom first-derivative matrices (`hessians.hpp`, for CPHF right-hand sides): `nuclear_deriv_atoms(b, q, qatom,
+  atoms)` = `dV_{mu nu}/dR_{atoms[k], x}` as `out[k][x][mu][nu]` (`[atoms.size()][3][nbf][nbf]`, overwritten, exactly
+  symmetric in `mu, nu`; C: `bite_nuclear_deriv_atoms`): the total derivative with respect to the atom, function
+  centres (`Shell::atom`) and charge positions (`qatom` as in `nuclear_gradient`, `-1` fixed) together.
+  `sum D out[k][x]` = `nuclear_gradient` component `3 atoms[k] + x`. Any non-negative atom indices in any order;
+  each matrix depends only on its atom (not on the rest of the list), so callers batch atoms to bound memory.
+  Differentiated shells `l <= 9` (a first derivative). `ecp_deriv_atoms` and `ri_jk_deriv` follow.
 
 ## 7. Equality and symmetry guarantees
 

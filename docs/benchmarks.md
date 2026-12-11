@@ -216,9 +216,10 @@ data per call), and drivers at 8 threads (ms).
 
 ## Second derivatives (`hessians.hpp`, indicative)
 
-Each Hessian helper against the gradient helper of the same class on the same weights (full 3N x 3N output). None of
-these is an `ab.sh` run (there is no old side); they place the cost of a Hessian in units of the gradient. A 5-point
-finite difference of a gradient needs 12 N gradients.
+Each Hessian helper against the gradient helper of the same class on the same weights (full 3N x 3N output), and the
+per-atom derivative matrices of `nuclear_deriv_atoms` against `nuclear_gradient`. None of these is an `ab.sh` run
+(there is no old side); they place the cost in units of the gradient. A 5-point finite difference of a gradient needs
+12 N gradients.
 
 ### One-electron Hessians against the gradients (AKL007, 2026-12-11)
 
@@ -276,6 +277,25 @@ thread) / 3 (8 threads), one Slurm job on an exclusive Xeon Platinum 8160 node (
 unscreened gradients (it screens nothing). A 5-point finite difference needs 12 x 32 = 384 gradients (428 s at 1
 thread). Same job, `coulomb_2c_hessian` 1.34 / 1.36 gradients. `properties.test_hessian_coulomb_3c` "timing" case
 (`--no-skip`).
+
+### Per-atom nuclear-attraction derivative matrices against the gradient (AKL007, 2026-12-11)
+
+`nuclear_deriv_atoms` (nuclei as charges, spherical) against `nuclear_gradient` (random non-symmetric density),
+decane/def2-SVP (32 atoms, 250 functions), minimum of 7 calls (3 for the per-atom loop), exclusive Slurm node AKL008
+(Xeon Platinum 8160, `OMP_PROC_BIND=close`), skipped test case `timing: nuclear_deriv_atoms` at 19c012e:
+
+| threads | gradient (ms) | all 32 atoms in one call (ms) | ratio | one atom per call, 32 calls (ms) |
+|---|---|---|---|---|
+| 1 | 51.6 | 102.7 | 1.99 | 642 |
+| 8 | 7.13 | 16.9 | 2.37 | 123 |
+
+The output is `3 natom nbf^2` doubles: 48 MB for all atoms of decane/def2-SVP, 1.5 MB per atom. Per (primitive pair,
+charge) the work is that of the gradient (R of order L + 1); instead of contracting with the density, the summed R
+of each listed atom goes through one product with the Hermite-to-AO table of the pair (`3 nherm(L) nrows` per atom
+and primitive pair). At 8 threads part of the time is writing the 48 MB (an earlier run at 03adf34, which also
+evaluated every charge for every pair, took 14.4 ms). A call for one atom visits every shell pair but evaluates only
+the charges on that atom for pairs without a shell there, about 0.4 gradients per atom; batches of several atoms
+amortise the pair setup. No backlog row.
 
 ## Density-contracted drivers (suite `contracted`)
 Sizes: decane/def2-SVP nbf 250, naux 1146; benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
