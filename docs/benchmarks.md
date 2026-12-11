@@ -1431,3 +1431,7 @@ Suite `contracted`, filter `jkfit` (`bench/20261211-084422-i44-final-ctr`, 1 / 8
 0.864 [0.795, 0.940]. 18 faster, 0 slower, 12 no difference (all of them 8 or 32 threads on the shared node).
 Quick n = 3 run of the second step (shared node): the scatter order against the tables alone 0.941-0.948 (3 faster,
 TZVP 8 threads inside the interval).
+Follow-up (review): the Q_P sort used `>` on the keys, undefined behaviour in `std::stable_sort` if a Q_P is NaN.
+`gamma_aux_before` (`drivers/jaux_screen.hpp`) orders NaN keys last in their l group; the prefix scan stops before
+them, so they are skipped as before. Fingerprints unchanged (`bench/20261211-131220-i44-nanfix-fp`, n = 1, 1 and 8
+threads); no timing change expected (one comparison per sort step, once per call).

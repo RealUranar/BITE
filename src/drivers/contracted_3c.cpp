@@ -30,6 +30,7 @@
 
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
+#include "drivers/jaux_screen.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/screening.hpp"
 #include "bite/density_fitting.hpp"
@@ -189,15 +190,14 @@ struct Contract3 {
 
   /// J-engine auxiliary tables, once per call: the shells in J-engine order (jorder) as a kernel::JAuxSet,
   /// their Schwarz factors (qx) and J weights (wx) in the same order, and the l groups (lgrp). Gamma with
-  /// screening: within an l group by Q_P descending (stable), so that the surviving shells of a pair are a
-  /// prefix of every group (gamma elements do not depend on the list order); J: xorder (Vh accumulates in
-  /// list order).
+  /// screening: within an l group by Q_P descending (stable; NaN Q_P last, see drivers/jaux_screen.hpp), so
+  /// that the surviving shells of a pair are a prefix of every group (gamma elements do not depend on the list
+  /// order); J: xorder (Vh accumulates in list order).
   void build_jset(bool scr) {
     std::vector<std::uint32_t> jorder = xorder;
     if (scr && mode == Mode::Gamma)
       std::stable_sort(jorder.begin(), jorder.end(), [&](std::uint32_t a, std::uint32_t b) {
-        if (X.v[a].l != X.v[b].l) return X.v[a].l < X.v[b].l;
-        return aux->q[a] > aux->q[b];
+        return gamma_aux_before(X.v[a].l, aux->q[a], X.v[b].l, aux->q[b]);
       });
     std::vector<const kernel::ShellPairData*> cl(jorder.size());
     std::vector<size_t> co(jorder.size());
@@ -282,13 +282,13 @@ struct Contract3 {
       const double w = std::min(1.0, wpair[r]);
       if (w == 0.0) return 0;
       for (size_t g = 0; g + 1 < lgrp.size(); ++g)
-        for (size_t t = lgrp[g], e = lgrp[g + 1]; t < e && qa * q[t] * w >= tau; ++t)
+        for (size_t t = lgrp[g], e = lgrp[g + 1]; t < e && aux_block_kept(qa, q[t], w, tau); ++t)
           sel[m++] = static_cast<std::uint32_t>(t);
     } else {
       // shortcut: J weights differ per shell, so no prefix: every auxiliary shell is tested for every pair
       const double* __restrict w = wx.data();
       for (size_t t = 0; t < n; ++t)
-        if (w[t] != 0.0 && qa * q[t] * w[t] >= tau) sel[m++] = static_cast<std::uint32_t>(t);
+        if (w[t] != 0.0 && aux_block_kept(qa, q[t], w[t], tau)) sel[m++] = static_cast<std::uint32_t>(t);
     }
     return m;
   }
