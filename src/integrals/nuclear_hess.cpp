@@ -15,7 +15,7 @@
 //     AC_c[u][v]=  q_c sum_h DEA[u][h] R_{h + e_v}
 //     AA[uv]    = sum_h DEAA[uv][h] sum_c (-q_c) R_h
 // with one R evaluation of order L + 2 per (primitive pair, charge). The B blocks follow from translational
-// invariance in the driver (hessian_1e.cpp).
+// invariance in the driver (hessians_1e.cpp).
 #include <atomic>
 #include <cmath>
 #include <memory>
