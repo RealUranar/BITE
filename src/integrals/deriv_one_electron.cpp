@@ -56,6 +56,19 @@ void overlap_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspac
   for (std::size_t e = 0; e < n; ++e) out[n + e] = -out[e];
 }
 
+// second derivatives w.r.t. A by Gauss-Hermite quadrature (one_body_gh.cpp, kinds 4 and 5)
+void overlap_hess(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out) {
+  if (a.l > hess_max_l || b.l > hess_max_l || a.l < 0 || b.l < 0)
+    throw std::invalid_argument("bite::kernel::overlap_hess: shell l outside [0, hess_max_l]");
+  one_body_gh(4, a, b, nullptr, 0, ang, ws, out);
+}
+
+void kinetic_hess(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out) {
+  if (a.l > hess_max_l || b.l > hess_max_l || a.l < 0 || b.l < 0)
+    throw std::invalid_argument("bite::kernel::kinetic_hess: shell l outside [0, hess_max_l]");
+  one_body_gh(5, a, b, nullptr, 0, ang, ws, out);
+}
+
 void kinetic_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out) {
   two_index(a, b, 1, true, ang, ws, out, [&](const ShellView& x, const ShellView& y, double* o) {
     kinetic(x, y, Angular::Cartesian, ws, o);

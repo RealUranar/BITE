@@ -25,6 +25,8 @@
 // the prefactor and the component order and transform only l >= 2 indices; multipoles produce the
 // contracted cartesian block and apply exactly the transformation sequence of kernel::cart_to_sph
 // (so the spherical block equals cart_to_sph_2 of the cartesian one, bit for bit).
+// Second centre derivatives d2/dA_u dA_v of the overlap and the kinetic energy (kinds 4, 5): see
+// pass2_hess below (balanced 1-D forms, runtime sizes only).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -46,7 +48,7 @@ using simd::vd;
 constexpr int W = simd::width;
 constexpr int kMaxL = 10;
 constexpr double kPi = 3.14159265358979323846;
-constexpr int kOverlap = 0, kKinetic = 1, kMultipole = 2, kOverlapDeriv = 3;
+constexpr int kOverlap = 0, kKinetic = 1, kMultipole = 2, kOverlapDeriv = 3, kOverlapHess = 4, kKineticHess = 5;
 
 inline std::size_t sz(int n) noexcept { return static_cast<std::size_t>(n); }
 
@@ -337,6 +339,138 @@ void pass2_generic(const Ctx& x, int kind, Workspace& ws) {
   }
 }
 
+// ---- pass 2, second derivatives d2/dA_u dA_v (kinds kOverlapHess, kKineticHess), runtime sizes -----------
+// f_k = d^k/dx^k of x_A^i e^{-a x_A^2}, g_k likewise for (j, b). On f a centre derivative is d/dA = -d/dx,
+// and every 1-D integral depends on A - B only (d/dA = -d/dB), which gives the balanced forms
+//   S0 = int f0 g0,   S1 = dS0/dA = -int f1 g0,   S2 = d2S0/dA2 = -int f1 g1,
+//   T0 = 1/2 int f1 g1 = -S2/2,   T1 = dT0/dA = -1/2 int f2 g1,   T2 = d2T0/dA2 = -1/2 int f2 g2
+// (never int f2 g0 or int f3 g1, whose terms cancel like the ket-only kinetic form above), with
+//   f1_i = i x^(i-1) - 2a x^(i+1),   f2_i = i(i-1) x^(i-2) - 2a(2i+1) x^i + 4a^2 x^(i+2).
+// Components (u, v; w the third direction), out[6] in the order xx, xy, xz, yy, yz, zz:
+//   overlap  uu: S2_u S0_v S0_w                                   uv: S1_u S1_v S0_w
+//   kinetic  uu: T2_u S0_v S0_w + S2_u (T0_v S0_w + S0_v T0_w)    uv: (T1_u S1_v + S1_u T1_v) S0_w + S1_u S1_v T0_w
+// Integrand degree la + lb + 2 (overlap) / la + lb + 4 (kinetic): exact with N = degree/2 + 1 nodes.
+template <bool KIN>
+void pass2_hess(const Ctx& x, Workspace& ws) {
+  const int la = x.la, lb = x.lb;
+  const int NA = la + 1, NB = lb + 1, NK = NA * NB;
+  const int MA = NA + (KIN ? 2 : 1), MB = NB + (KIN ? 2 : 1);
+  const int N = (la + lb + (KIN ? 4 : 2)) / 2 + 1;
+  constexpr int ntab = KIN ? 5 : 3;  // S0, S1, S2 [, T1, T2]
+  const int nca = ncart(la), ncb = ncart(lb);
+  const std::size_t nel = 6 * sz(nca) * sz(ncb);
+  const double* r = gh::nodes(N);
+  const double* wq = gh::weights(N);
+  static constexpr int cu[6] = {0, 0, 0, 1, 1, 2}, cv[6] = {0, 1, 2, 1, 2, 2};
+  Workspace::Scope scope(ws);
+  double* tab = ws.alloc(sz(3 * ntab * NK) * W);  // [d][table][i][j][lane]
+  for (int iv = 0; iv < x.nvec; ++iv) {
+    const std::size_t t0 = sz(iv) * W;
+    const double* R = x.R + t0;
+    const vd scale = simd::load(R + fScale * x.stride);
+    const vd sig = simd::load(R + fSig * x.stride);
+    const vd a2 = simd::set1(2.0) * simd::load(R + fA * x.stride);
+    const vd b2 = simd::set1(2.0) * simd::load(R + fB * x.stride);
+    [[maybe_unused]] const vd a4 = a2 * a2, b4 = b2 * b2;
+    std::memset(tab, 0, sz(3 * ntab * NK) * W * sizeof(double));
+    for (int d = 0; d < 3; ++d) {
+      const vd xpa = simd::load(R + (fPA + d) * x.stride);
+      const vd xpb = simd::load(R + (fPB + d) * x.stride);
+      double* Td = tab + sz(d * ntab * NK) * W;
+      for (int n = 0; n < N; ++n) {
+        const vd u = sig * simd::set1(r[n]);
+        const vd xa = xpa + u, xb = xpb + u;
+        vd qa[kMaxL + 3], qb[kMaxL + 3];
+        qa[0] = d == 0 ? simd::set1(wq[n]) * scale : simd::set1(wq[n]);
+        for (int i = 1; i < MA; ++i) qa[i] = qa[i - 1] * xa;
+        qb[0] = simd::set1(1.0);
+        for (int j = 1; j < MB; ++j) qb[j] = qb[j - 1] * xb;
+        vd m1[kMaxL + 1], g1[kMaxL + 1];
+        [[maybe_unused]] vd h2[kMaxL + 1], g2[kMaxL + 1];
+        for (int i = 0; i < NA; ++i) {
+          vd t = a2 * qa[i + 1];  // -f1
+          if (i > 0) t = t - simd::set1(1.0 * i) * qa[i - 1];
+          m1[i] = t;
+          if constexpr (KIN) {  // -f2 / 2
+            vd h = simd::set1(0.5 * (2 * i + 1)) * a2 * qa[i] - simd::set1(0.5) * a4 * qa[i + 2];
+            if (i > 1) h = h - simd::set1(0.5 * i * (i - 1)) * qa[i - 2];
+            h2[i] = h;
+          }
+        }
+        for (int j = 0; j < NB; ++j) {
+          vd t = -(b2 * qb[j + 1]);  // g1
+          if (j > 0) t = simd::set1(1.0 * j) * qb[j - 1] + t;
+          g1[j] = t;
+          if constexpr (KIN) {  // g2
+            vd h = b4 * qb[j + 2] - simd::set1(1.0 * (2 * j + 1)) * b2 * qb[j];
+            if (j > 1) h = h + simd::set1(1.0 * j * (j - 1)) * qb[j - 2];
+            g2[j] = h;
+          }
+        }
+        for (int i = 0; i < NA; ++i) {
+          const vd f0 = qa[i], mi = m1[i];
+          double* s0 = Td + sz(i * NB) * W;
+          double* s1 = s0 + sz(NK) * W;
+          double* s2 = s1 + sz(NK) * W;
+          for (int j = 0; j < NB; ++j) {
+            const std::size_t o = sz(j) * W;
+            simd::store(s0 + o, simd::load(s0 + o) + f0 * qb[j]);
+            simd::store(s1 + o, simd::load(s1 + o) + mi * qb[j]);
+            simd::store(s2 + o, simd::load(s2 + o) + mi * g1[j]);
+          }
+          if constexpr (KIN) {
+            const vd hi = h2[i];
+            double* t1 = s2 + sz(NK) * W;
+            double* t2 = t1 + sz(NK) * W;
+            for (int j = 0; j < NB; ++j) {
+              const std::size_t o = sz(j) * W;
+              simd::store(t1 + o, simd::load(t1 + o) + hi * g1[j]);
+              simd::store(t2 + o, simd::load(t2 + o) + hi * g2[j]);
+            }
+          }
+        }
+      }
+    }
+    if (!x.seg) lane_weights(x, t0);
+    for (int ca = 0; ca < nca; ++ca)
+      for (int cb = 0; cb < ncb; ++cb) {
+        const int pa[3] = {x.pa->i[ca], x.pa->j[ca], x.pa->k[ca]};
+        const int pb[3] = {x.pb->i[cb], x.pb->j[cb], x.pb->k[cb]};
+        vd s0[3], s1[3], s2[3];
+        [[maybe_unused]] vd k0[3], k1[3], k2[3];
+        for (int d = 0; d < 3; ++d) {
+          const double* Td = tab + sz(d * ntab * NK + pa[d] * NB + pb[d]) * W;
+          s0[d] = simd::load(Td);
+          s1[d] = simd::load(Td + sz(NK) * W);
+          s2[d] = simd::load(Td + sz(2 * NK) * W);
+          if constexpr (KIN) {
+            k0[d] = simd::set1(-0.5) * s2[d];
+            k1[d] = simd::load(Td + sz(3 * NK) * W);
+            k2[d] = simd::load(Td + sz(4 * NK) * W);
+          }
+        }
+        for (int c = 0; c < 6; ++c) {
+          const int u = cu[c], v = cv[c];
+          vd val;
+          if (u == v) {
+            const int w1 = (u + 1) % 3, w2 = (u + 2) % 3;
+            if constexpr (KIN)
+              val = k2[u] * s0[w1] * s0[w2] + s2[u] * (k0[w1] * s0[w2] + s0[w1] * k0[w2]);
+            else
+              val = s2[u] * s0[w1] * s0[w2];
+          } else {
+            const int w = 3 - u - v;
+            if constexpr (KIN)
+              val = (k1[u] * s1[v] + s1[u] * k1[v]) * s0[w] + s1[u] * s1[v] * k0[w];
+            else
+              val = s1[u] * s1[v] * s0[w];
+          }
+          accumulate(x, (sz(c) * sz(nca) + sz(ca)) * sz(ncb) + sz(cb), nel, val);
+        }
+      }
+  }
+}
+
 }  // namespace
 
 void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double* origin, int order, Angular ang,
@@ -349,7 +483,8 @@ void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double*
   const bool seg = Kab == 1;
   const bool sph = ang == Angular::Spherical;
   const int nca = ncart(la), ncb = ncart(lb);
-  const int ncomp = kind == kMultipole ? multipole_ncomp(order) : kind == kOverlapDeriv ? 3 : 1;
+  const bool hess = kind == kOverlapHess || kind == kKineticHess;
+  const int ncomp = kind == kMultipole ? multipole_ncomp(order) : kind == kOverlapDeriv ? 3 : hess ? 6 : 1;
   // spherical folding of l <= 1 indices (not for multipoles: see header)
   const bool fold_ok = sph && kind != kMultipole;
   const gh::CartPowers* pa = (fold_ok && la == 1) ? &kP1Sph : &gh::cart_powers(la);
@@ -421,7 +556,11 @@ void one_body_gh(int kind, const ShellView& a, const ShellView& b, const double*
 
   // ---- pass 2 ------------------------------------------------------------------------------------
   const Ctx x{R, sz(stride), stride / W, la, lb, order, pa, pb, &gh::cart_powers(order), accv, seg, Kab, wpair, wv};
-  if (la <= 3 && lb <= 3 && order <= 2) {
+  if (kind == kOverlapHess) {
+    pass2_hess<false>(x, ws);
+  } else if (kind == kKineticHess) {
+    pass2_hess<true>(x, ws);
+  } else if (la <= 3 && lb <= 3 && order <= 2) {
     const int slot = kind == kOverlap ? 0 : kind == kKinetic ? 1 : kind == kOverlapDeriv ? 4 : 1 + order;
     kPass2[sz(slot * 16 + la * 4 + lb)](x);
   } else {

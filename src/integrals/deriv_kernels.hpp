@@ -58,6 +58,8 @@ namespace bite::kernel {
 
 /// Highest angular momentum of a differentiated shell.
 inline constexpr int deriv_max_l = max_angular_momentum - 1;
+/// Highest angular momentum of a twice-differentiated shell (second-derivative entry points).
+inline constexpr int hess_max_l = max_angular_momentum - 2;
 
 /// Centre selection bits (argument order of the kernel).
 enum : unsigned { kDerivA = 1u, kDerivB = 2u, kDerivC = 4u, kDerivD = 8u };
@@ -89,6 +91,13 @@ DerivShell make_deriv_shell(const ShellView& s, Workspace& ws);
 void overlap_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
 /// d<a|-1/2 nabla^2|b>                      out[2][3][a][b]
 void kinetic_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
+/// Second derivatives with respect to the FIRST centre, d2<a|b>/dA_u dA_v, out[6][a][b] with (u, v) = xx, xy,
+/// xz, yy, yz, zz (Gauss-Hermite quadrature of the twice-differentiated 1-D factors, one_body_gh.cpp). The
+/// integral depends on A - B only: d2/dB_u dB_v = AA, d2/dA_u dB_v = -AA. l <= hess_max_l, else
+/// std::invalid_argument.
+void overlap_hess(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
+/// d2<a|-1/2 nabla^2|b>/dA_u dA_v, out[6][a][b] (as overlap_hess)
+void kinetic_hess(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
 /// d<a|-sum_C q_C/|r-C||b> w.r.t. the two FUNCTION centres     out[2][3][a][b]
 void nuclear_deriv(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang,
                    Workspace& ws, double* out);
