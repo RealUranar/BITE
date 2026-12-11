@@ -39,7 +39,7 @@ struct AngKeyHash {
 /// a pure function of the key, so results do not depend on what is cached); it lives across kernel calls, i.e. is
 /// shared between the shell pairs of a row, the shells of one atom and the l+1 / l-1 calls of the gradient.
 struct Scratch {
-  std::vector<double> v[12];
+  std::vector<double> v[16];
   kernel::Workspace local;
   std::unordered_map<AngKey, std::vector<double>, AngKeyHash> ang;
   std::size_t ang_doubles = 0;
@@ -56,5 +56,14 @@ void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot,
 /// The two views of that shell share primitive exponents and centres, and their degrees differ by two.
 void cart_block_shifted(const ShellView& a, const ShellView& b, const ShellView& lower, int side, const EcpPotential& pot,
                         const double* C, double* out, double* out_lower, Scratch& s);
+
+/// Both sides of a gradient term at once: out[0] += <a_plus|U|b>, out[1] += <a_minus|U|b> (if a.l > 0),
+/// out[2] += <a|U|b_plus>, out[3] += <a|U|b_minus> (if b.l > 0), with a_plus / a_minus the degrees l+1 / l-1 of a
+/// (same exponents and centre; likewise for b). Both functions off the ECP centre and a local part that is empty or
+/// Gaussian go through one pass per primitive pair and channel (shared radial nodes, one projection pass per shell
+/// for its three degrees); otherwise the same as cart_block_shifted / cart_block per side.
+void cart_block_deriv(const ShellView& a, const ShellView& b, const ShellView& a_plus, const ShellView& a_minus,
+                      const ShellView& b_plus, const ShellView& b_minus, const EcpPotential& pot, const double* C,
+                      double* const* out, Scratch& s);
 
 }  // namespace bite::ecpk

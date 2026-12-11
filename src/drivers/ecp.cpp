@@ -129,23 +129,10 @@ double cart2sph_rowsum(int l, Angular ang) {
   return m;
 }
 
-// d/dX (X = centre of a if side == 0, of b if side == 1) of the cartesian block of one centre:
-// out[x][ka][ca][kb][cb] (cartesian components of the ORIGINAL shells).
-void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCenter& c, double* out, ecpk::Scratch& s,
-                 std::vector<double>& bp, std::vector<double>& bm) {
+// d/dX (X = centre of a if side == 0, of b if side == 1) of the cartesian block from the blocks bp, bm of the l+1 and
+// l-1 shells of that side: out[x][ka][ca][kb][cb] (cartesian components of the ORIGINAL shells).
+void deriv_combine(const ShellView& a, const ShellView& b, int side, const double* bp, const double* bm, double* out) {
   const ShellView& d = side == 0 ? a : b;
-  DerivShells ds(d);
-  const ShellView& ap = side == 0 ? ds.plus : a;
-  const ShellView& bpv = side == 0 ? b : ds.plus;
-  bp.assign(cdim(ap) * cdim(bpv), 0.0);
-  if (d.l > 0) {
-    const ShellView& am = side == 0 ? ds.minus : a;
-    const ShellView& bmv = side == 0 ? b : ds.minus;
-    bm.assign(cdim(am) * cdim(bmv), 0.0);
-    ecpk::cart_block_shifted(ap, bpv, ds.minus, side, c.potential, c.position.data(), bp.data(), bm.data(), s);
-  } else {
-    ecpk::cart_block(ap, bpv, c.potential, c.position.data(), bp.data(), s);
-  }
   const int na = ncart(a.l), nb = ncart(b.l), l = d.l;
   const std::size_t blk = cdim(a) * cdim(b);
   for (int x = 0; x < 3; ++x)
@@ -175,14 +162,49 @@ void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCent
           }
 }
 
+// The same, with the blocks computed here (one side).
+void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCenter& c, double* out, ecpk::Scratch& s,
+                 std::vector<double>& bp, std::vector<double>& bm) {
+  const ShellView& d = side == 0 ? a : b;
+  DerivShells ds(d);
+  const ShellView& ap = side == 0 ? ds.plus : a;
+  const ShellView& bpv = side == 0 ? b : ds.plus;
+  bp.assign(cdim(ap) * cdim(bpv), 0.0);
+  if (d.l > 0) {
+    const ShellView& am = side == 0 ? ds.minus : a;
+    const ShellView& bmv = side == 0 ? b : ds.minus;
+    bm.assign(cdim(am) * cdim(bmv), 0.0);
+    ecpk::cart_block_shifted(ap, bpv, ds.minus, side, c.potential, c.position.data(), bp.data(), bm.data(), s);
+  } else {
+    ecpk::cart_block(ap, bpv, c.potential, c.position.data(), bp.data(), s);
+  }
+  deriv_combine(a, b, side, bp.data(), bm.data(), out);
+}
+
+// Both sides (functions off the ECP atom): blocks of the l+1 / l-1 shells of a and of b from one kernel call
+// (ecpk::cart_block_deriv), out[side][x][ka][ca][kb][cb].
+void deriv_blocks_both(const ShellView& a, const ShellView& b, const EcpCenter& c, double* out0, double* out1,
+                       ecpk::Scratch& s, std::vector<double>* v) {
+  const DerivShells da(a), db(b);
+  v[0].assign(cdim(da.plus) * cdim(b), 0.0);
+  v[1].assign(a.l > 0 ? cdim(da.minus) * cdim(b) : 0, 0.0);
+  v[2].assign(cdim(a) * cdim(db.plus), 0.0);
+  v[3].assign(b.l > 0 ? cdim(a) * cdim(db.minus) : 0, 0.0);
+  double* const o[4] = {v[0].data(), v[1].data(), v[2].data(), v[3].data()};
+  ecpk::cart_block_deriv(a, b, da.plus, da.minus, db.plus, db.minus, c.potential, c.position.data(), o, s);
+  deriv_combine(a, b, 0, v[0].data(), v[1].data(), out0);
+  deriv_combine(a, b, 1, v[2].data(), v[3].data(), out1);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Per-thread workspace, kept in the thread's ThreadState (ThreadState::ecp) so that release_memory() frees it.
 struct EcpWork final : drv::Retained {
   ecpk::Scratch s;
-  std::vector<double> bp, bm, dc, tmp, ds;
+  std::vector<double> bp, bm, dc, tmp, ds, dc1, blk4[4];
   std::size_t doubles() const noexcept override {
     std::size_t n = s.ang_doubles + s.local.capacity() + bp.capacity() + bm.capacity() +
-                    dc.capacity() + tmp.capacity() + ds.capacity();
+                    dc.capacity() + tmp.capacity() + ds.capacity() + dc1.capacity();
+    for (const std::vector<double>& v : blk4) n += v.capacity();
     for (const std::vector<double>& v : s.v) n += v.capacity();
     return n;
   }
@@ -245,8 +267,9 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
   });
 }
 
-// shortcut: 2 fused kernel calls (shells l+1 and l-1 of one function each) per shell pair and centre; they share the
-// cached angular tables (Scratch::ang), and D is not folded in early.
+// shortcut: one kernel call per shell pair and centre (ecpk::cart_block_deriv: the l+1, l and l-1 projections of each
+// shell in one pass over shared radial nodes; two calls, one per side, when a function sits on the ECP atom); D is not
+// folded in early.
 // Exact bookkeeping: the derivative gs of one side is added to that function's atom and subtracted from c.atom (the
 // ECP atom's term is -(gs[0] + gs[1])). For a function on the ECP atom (same atom index, same position) both indices
 // are the same, so its gs cancels exactly (local and semi-local parts alike) and is not computed (gs = 0 for that
@@ -330,12 +353,21 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
         const bool on[2] = {on_centre(a), on_centre(b)};
         if (on[0] && on[1]) continue;
         double gs[2][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+        const bool both = !on[0] && !on[1];
+        if (both) {
+          dc.assign(3 * blk, 0.0);
+          w.dc1.assign(3 * blk, 0.0);
+          deriv_blocks_both(a, b, c, dc.data(), w.dc1.data(), s, w.blk4);
+        }
         for (int side = 0; side < 2; ++side) {
           if (on[side]) continue;
-          dc.assign(3 * blk, 0.0);
-          deriv_block(a, b, side, c, dc.data(), s, bp, bm);
+          if (!both) {
+            dc.assign(3 * blk, 0.0);
+            deriv_block(a, b, side, c, dc.data(), s, bp, bm);
+          }
+          const double* dside = both && side == 1 ? w.dc1.data() : dc.data();
           for (int x = 0; x < 3; ++x) {
-            const double* v = dc.data() + static_cast<std::size_t>(x) * blk;
+            const double* v = dside + static_cast<std::size_t>(x) * blk;
             if (sph) {
               tmp.resize(blk);
               ds.resize(blk);

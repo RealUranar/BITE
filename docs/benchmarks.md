@@ -1388,3 +1388,49 @@ old output at most 1.9e-15 of the block maximum; 1 and 8 threads bit-identical.
 The work is already split dynamically by shell row (largest first), so one ECP centre does not leave threads idle;
 only the tiny RbH case (14 rows, 7-14 ms) lacks tasks. The 14.7 % share of `ecp_gradient_impl` in the DUSK
 end-to-end profile (`audit/E2E_PROFILE.md`) is single-thread kernel cost, not imbalance; no finer split was made.
+
+## AKL007, 2026-12-11: `ecp_gradient`, both sides in one pass (backlog rows 11, 12, I39)
+
+Profile before (`prof.sh`, 1 thread, `ecp_gradient` iodobenzene / def2-TZVP and AuCl(PH3) / def2-SVP, grouped by
+source line): projection sums 25 / 17 %, weighted monomials and powers 19 / 16 %, horizontal reduction and output of
+the projections 8 / 10 %, projection products 9 / 11 %, w weights and their exp 6 / 6 %, radial weights 1.6 / 1.4 %
+(rest unattributed lines of the same functions). Nothing was evaluated twice in the strict sense: the l+1 / l-1
+shells of one side already shared one pass (c10518b), and side a (a+-, b) and side b (a, b+-) need different
+projections. What the two calls per shell pair repeated: the radial nodes (same terms, same interval for both sides),
+the per-pass set-up of every projection (w weights, exp, table lookup, powers of v) and the transposition of the
+partner. Changes:
+
+- `ecpk::cart_block_deriv`: one call per shell pair and centre when neither function sits on the ECP centre and the
+  local part is Gaussian or empty (otherwise the two old calls). Per primitive pair and channel one radial integral
+  over the four blocks [a+ b][a- b][a b+][a b-]; each side keeps its own absolute tolerance, and all four segments
+  must converge. Per radial node one projection pass per shell for its degrees l+1, l and l-1 (one rule, that of
+  degree l+1 plus channel; rows packed and padded once). The l projection of the partner now runs on the larger rule
+  (rounding-level change) and a side may take one more radial level because the other needs it.
+- `project_points`: the weighted monomials have the degree as a compile-time constant (the powers stay in registers;
+  same operations in the same order), and for an odd number of m (every channel) the padding column is not summed
+  (channel l = 0: half the sums). Bit-identical; the `ecp` matrix is bit-identical to the old one.
+
+Accuracy against the old path (RbH, CH3I, AuCl(PH3), iodobenzene; spherical and cartesian; screening off and default;
+1 and 8 threads): largest gradient deviation 4.9e-17 of max|g| (CH3I cartesian), RbH cartesian and AuCl(PH3)
+spherical bit-identical; 1 and 8 threads bit-identical; `ecp` matrices bit-identical. `properties.test_ecp`
+(brute-force oracle) and `golden.test_golden_pyscf_ecp` pass.
+
+`ab.sh`, suite `scf`, filter `ecp_gradient`, n = 10 paired rounds, AKL011 exclusive (Xeon Platinum 8160), old = integration-w5 ffdf112 plus
+the bench cases of 092acbf (`bench/20261211-054649-i39-ecp-grad`), new / old with 95 % interval, times = minimum over rounds:
+
+| Case (def2 ECP) | 1 thread | 8 threads | ms old -> new (1 thread) |
+|---|---|---|---|
+| RbH / def2-SVP (29 functions) | 0.726 [0.720, 0.733] | 0.763 [0.724, 0.804] | 32 -> 24 |
+| CH3I / def2-SVP (55) | 0.690 [0.681, 0.700] | 0.698 [0.690, 0.707] | 387 -> 269 |
+| AuCl(PH3) / def2-SVP (83) | 0.665 [0.662, 0.668] | 0.696 [0.685, 0.706] | 945 -> 630 |
+| iodobenzene / def2-TZVP (266) | 0.709 [0.706, 0.713] | 0.700 [0.694, 0.706] | 4462 -> 3156 |
+
+The night case 12 CH3I / def2-SVP (660 functions, same job): 0.693 [0.688, 0.698] and 0.694 [0.690, 0.698]. After
+the change `ecp_gradient` / `ecp` on iodobenzene at 1 thread is about 2.4 (3156 ms here, 1312 ms in the matrix run
+below on another node; was 3.1); the remaining factor
+is the work itself (each shell projected at three degrees on the rule of the highest, plus four products per node).
+
+`ecp` matrix (only the `project_points` changes, bit-identical), same suite with `--quick`, filter `scf/ecp `, n = 10,
+AKL008 shared node (`bench/20261211-060042-i39-ecp-matrix`): iodobenzene 0.835 [0.831, 0.840] / 0.829 [0.819, 0.840]
+(1 / 8 threads; 1571 -> 1312 ms), AuCl(PH3) 0.865 [0.856, 0.875] / 0.891 [0.865, 0.917], CH3I 0.875 [0.857, 0.893] /
+0.903 [0.888, 0.918], RbH 0.939 [0.813, 1.086] (no difference) / 0.897 [0.860, 0.937].
