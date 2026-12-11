@@ -4,7 +4,9 @@
 // stores the ket prefix 0 .. nq[p]-1 (Q_p Q_q >= tau_b); block (p, q) lives at rowoff[p] + f_p cum[q]
 // (layout of coulomb_4c's packed buffer) and holds deg * (ab|cd), deg the orbit size factor of build_jk.
 // Contraction: build_jk's quartet update over the stored blocks, chunks = fixed ranges of bra rows (from the
-// stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count.
+// stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count. Only the parts
+// of a chunk buffer the chunk can write (J of its bra pairs and ket prefixes, K rows of its bra shells) are folded,
+// and the folder clears them (PartFold); new buffers are allocated outside the fold's lock.
 // Quartets whose four shells have 1, 3 or 5 functions (s, p, spherical d) run a kernel compiled for that
 // shape (81 instantiations: block sums in registers, one update of J / K per block, FMA where available);
 // the others the general per-element update. Kets stay in Schwarz order (grouping them by shape inside
@@ -567,6 +569,72 @@ struct ValueWindow {
   explicit ValueWindow(const StoredJK::Impl& impl) : m(impl) {}
   ~ValueWindow() { m.held -= buf.size() * sizeof(double); }
 };
+
+/// OrderedFold (drivers/contracted_detail.hpp) restricted to the parts of each chunk buffer that the chunk can
+/// write (part_off[c] .. part_off[c + 1] - 1 of `parts`, [begin, end) in doubles). The folder adds only those
+/// parts and clears them behind itself, so a buffer is all zero whenever it is handed out and needs no clearing
+/// pass of its own. Outside the parts a buffer holds exact zeros, and adding +0.0 never changes the target (it
+/// starts at +0.0, and a round-to-nearest sum is -0.0 only if both terms are): bit-identical to folding whole
+/// buffers, at the traffic of the parts (about half of the buffer on the P1_test molecule).
+class PartFold {
+ public:
+  using Part = std::pair<size_t, size_t>;
+  PartFold(size_t nchunks, size_t len, double* target, const std::vector<size_t>& part_off,
+           const std::vector<Part>& parts)
+      : len_(len), target_(target), off_(part_off), parts_(parts), slot_(nchunks, nullptr) {}
+
+  /// An all-zero buffer of len doubles (a new one is allocated outside the lock, see OrderedFold::acquire).
+  double* acquire() {
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      if (!free_.empty()) {
+        double* b = free_.back();
+        free_.pop_back();
+        return b;
+      }
+    }
+    auto fresh = std::make_unique<double[]>(len_);  // value-initialised: zero
+    double* b = fresh.get();
+    std::lock_guard<std::mutex> lk(m_);
+    store_.push_back(std::move(fresh));
+    return b;
+  }
+
+  /// Hands in the finished buffer of chunk c; as OrderedFold::submit (one folder at a time, chunk order).
+  void submit(size_t c, double* buf) {
+    std::unique_lock<std::mutex> lk(m_);
+    slot_[c] = buf;
+    if (folding_) return;
+    folding_ = true;
+    while (next_ < slot_.size() && slot_[next_] != nullptr) {
+      double* src = slot_[next_];
+      const size_t c0 = next_;
+      lk.unlock();
+      for (size_t k = off_[c0]; k < off_[c0 + 1]; ++k)
+        for (size_t i = parts_[k].first; i < parts_[k].second; ++i) {
+          target_[i] += src[i];
+          src[i] = 0.0;
+        }
+      lk.lock();
+      free_.push_back(src);
+      slot_[next_] = nullptr;
+      ++next_;
+    }
+    folding_ = false;
+  }
+
+ private:
+  size_t len_;
+  double* target_;
+  const std::vector<size_t>& off_;
+  const std::vector<Part>& parts_;
+  std::mutex m_;
+  std::vector<double*> slot_;
+  size_t next_ = 0;
+  bool folding_ = false;
+  std::vector<std::unique_ptr<double[]>> store_;
+  std::vector<double*> free_;
+};
 }  // namespace
 
 // Fixed accumulation orders per mode: bit-identical per thread count.
@@ -656,8 +724,65 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       }
   }
   const size_t lenJ = wantJ ? ndens * S : 0, lenK = wantK ? ndk * n2 : 0;
+
+  // Ket prefix of every bra row: the stored one, shortened where even the largest density weight cannot pass
+  // the screening test (the ket factors decrease along the prefix, so the dropped tail would fail every test).
+  std::vector<size_t> row_end(np);
+  for (size_t p = 0; p < np; ++p) {
+    size_t end = static_cast<size_t>(m.nq[p]);
+    if (shorten_prefix && end != 0) {
+      auto possible = [&](double qk) { return !(m.q[p] * qk * density_bound < tau); };
+      if (!possible(m.q[end - 1])) {
+        const auto it = std::partition_point(m.q.begin(), m.q.begin() + static_cast<std::ptrdiff_t>(end), possible);
+        end = static_cast<size_t>(it - m.q.begin());
+      }
+    }
+    row_end[p] = end;
+  }
+  // What chunk c can write in its buffer: J of its bra pairs (cum[bounds[c]] .. cum[bounds[c + 1]]) and of the
+  // ket prefixes of its rows (0 .. cum[max row_end]), K in the rows of its bra shells (all columns). Only these
+  // parts are folded and cleared (PartFold).
+  std::vector<size_t> part_off(nch + 1, 0);
+  std::vector<PartFold::Part> parts;
+  {
+    std::vector<char> row_used(wantK ? n : 0);
+    for (size_t c = 0; c < nch; ++c) {
+      if (wantJ) {
+        size_t hi = 0;
+        for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) hi = std::max(hi, row_end[p]);
+        const size_t jb = static_cast<size_t>(m.cum[bounds[c]]), je = static_cast<size_t>(m.cum[bounds[c + 1]]);
+        const size_t jk = static_cast<size_t>(m.cum[hi]);  // hi <= bounds[c + 1]: stored kets q <= p
+        for (size_t d = 0; d < ndens; ++d) {
+          if (jk >= jb) {
+            parts.push_back({d * S, d * S + std::max(jk, je)});
+          } else {
+            if (jk > 0) parts.push_back({d * S, d * S + jk});
+            parts.push_back({d * S + jb, d * S + je});
+          }
+        }
+      }
+      if (wantK) {
+        std::fill(row_used.begin(), row_used.end(), 0);
+        for (size_t p = bounds[c]; p < bounds[c + 1]; ++p)
+          for (const size_t sh : {static_cast<size_t>(m.pairs[p].i), static_cast<size_t>(m.pairs[p].j)})
+            std::fill_n(row_used.begin() + static_cast<std::ptrdiff_t>(O.v[sh].offset), O.dim[sh], 1);
+        for (size_t d = 0; d < ndk; ++d)
+          for (size_t a = 0; a < n;) {
+            if (!row_used[a]) {
+              ++a;
+              continue;
+            }
+            size_t b = a;
+            while (b < n && row_used[b]) ++b;
+            parts.push_back({lenJ + d * n2 + a * n, lenJ + d * n2 + b * n});
+            a = b;
+          }
+      }
+      part_off[c + 1] = parts.size();
+    }
+  }
   std::vector<double> acc(lenJ + lenK, 0.0);
-  OrderedFold fold(nch, lenJ + lenK, acc.data());
+  PartFold fold(nch, lenJ + lenK, acc.data(), part_off, parts);
   // memory window on the chunk buffers alive at a time, as in build_jk (decides only WHEN a chunk runs)
   const size_t buf_bytes = std::max<size_t>(1, (lenJ + lenK) * sizeof(double));
   const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
@@ -710,19 +835,10 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
       double wb = 0.0;
-      size_t end = static_cast<size_t>(m.nq[p]);
+      const size_t end = row_end[p];
       if (scr) {
         if (wantJ) wb = Dmax[I * ns + Jn];
         for (size_t k = 0; k < Mp.size(); ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
-      }
-      if (shorten_prefix && end != 0) {
-        // The ket factors are decreasing. Even with the largest possible density weight for
-        // any quartet, the tail beyond this prefix fails the exact screening test below.
-        auto possible = [&](double qk) { return !(m.q[p] * qk * density_bound < tau); };
-        if (!possible(m.q[end - 1])) {
-          const auto it = std::partition_point(m.q.begin(), m.q.begin() + static_cast<std::ptrdiff_t>(end), possible);
-          end = static_cast<size_t>(it - m.q.begin());
-        }
       }
       // FI != 0: bra shape FI x FJ and ket shape FK x FL (s, p and spherical d shells) are compile-time
       // constants. The block's J and K contributions are summed in local (register / stack) accumulators

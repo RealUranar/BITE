@@ -131,7 +131,8 @@ class OrderedFold {
  public:
   OrderedFold(size_t nchunks, size_t len, double* target) : len_(len), target_(target), slot_(nchunks, nullptr) {}
 
-  /// A zeroed buffer of len doubles.
+  /// A zeroed buffer of len doubles. A new buffer is allocated (and its pages faulted in) outside the lock: under
+  /// it, every thread handing in or taking a buffer waited for the page faults of another's allocation.
   double* acquire() {
     double* b = nullptr;
     {
@@ -139,12 +140,16 @@ class OrderedFold {
       if (!free_.empty()) {
         b = free_.back();
         free_.pop_back();
-      } else {
-        store_.push_back(std::make_unique<double[]>(len_));
-        b = store_.back().get();
       }
     }
-    std::fill(b, b + len_, 0.0);
+    if (b) {
+      std::fill(b, b + len_, 0.0);
+      return b;
+    }
+    auto fresh = std::make_unique<double[]>(len_);  // value-initialised: zero
+    b = fresh.get();
+    std::lock_guard<std::mutex> lk(m_);
+    store_.push_back(std::move(fresh));
     return b;
   }
 
