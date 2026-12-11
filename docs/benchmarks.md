@@ -217,7 +217,8 @@ data per call), and drivers at 8 threads (ms).
 ## Second derivatives (`hessians.hpp`, indicative)
 
 Each Hessian helper against the gradient helper of the same class on the same weights (full 3N x 3N output), and the
-per-atom derivative matrices of `nuclear_deriv_atoms` against `nuclear_gradient`. None of these is an `ab.sh` run
+per-atom derivative matrices of `nuclear_deriv_atoms` / `ecp_deriv_atoms` against `nuclear_gradient` / `ecp_gradient`
+(`ecp_hessian` and `ecp_deriv_atoms` live in `ecp.hpp`). None of these is an `ab.sh` run
 (there is no old side); they place the cost in units of the gradient. A 5-point finite difference of a gradient needs
 12 N gradients.
 
@@ -296,6 +297,27 @@ and primitive pair). At 8 threads part of the time is writing the 48 MB (an earl
 evaluated every charge for every pair, took 14.4 ms). A call for one atom visits every shell pair but evaluates only
 the charges on that atom for pairs without a shell there, about 0.4 gradients per atom; batches of several atoms
 amortise the pair setup. No backlog row.
+
+### ECP Hessian and per-atom ECP derivative matrices against the gradient (AKL007, 2026-12-11)
+
+`ecp_hessian` (full 3N x 3N) and `ecp_deriv_atoms` (all atoms in one call) against `ecp_gradient` (random
+non-symmetric density, spherical), iodobenzene/def2-TZVP + ECP28MWB on I (12 atoms, 266 functions; the DUSK case of
+`bench/scf_cases_ecp.hpp`), minimum of 5 calls (3 for `ecp_deriv_atoms`), exclusive Slurm node AKL008 (Xeon Platinum
+8160, `OMP_PROC_BIND=close`), skipped test case `timing: ecp_hessian ...` of `test_ecp_hessian.cpp` at 960982d.
+Neither new function screens; the ratios are against the gradient with default screening / screening off:
+
+| threads | gradient (ms), default / off | `ecp_hessian` (ms) | ratio | `ecp_deriv_atoms` (ms) | ratio (off) |
+|---|---|---|---|---|---|
+| 1 | 3130 / 3273 | 6884 | 2.20 / 2.10 | 3168 | 0.97 |
+| 8 | 446 / 471 | 1056 | 2.37 / 2.24 | 466 | 0.99 |
+
+Per (shell pair, centre) with both functions off the ECP centre the Hessian kernel integrates nine primitive blocks
+(degrees la + lb + 2 down to la + lb - 2) per radial integral against four in the gradient, on angular rules of one
+degree more, with five projection degrees per shell instead of three; pairs with a function on the I centre need only
+the other function's block (two calls). Memory: the accumulator's chunk buffers are 128 x 666 doubles (0.7 MB); the
+peak RSS of the process rose by 24 MB (1 thread) and 164 MB (8 threads) over the gradient runs, mainly the per-thread
+angular-table caches of the higher projection degrees (at most 64 MiB per thread, as for `ecp`); the `ecp_deriv_atoms`
+output is 20 MB (`3 natom nbf^2` doubles) and its work that of one unscreened gradient. No backlog row.
 
 ## Density-contracted drivers (suite `contracted`)
 Sizes: decane/def2-SVP nbf 250, naux 1146; benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.

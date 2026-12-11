@@ -265,13 +265,15 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   | `nuclear_hessian(b, q, D, qatom)` | `sum D_mn d^2 V_mn`, `V = -sum_k q_k/\|r - C_k\|` (all blocks, charges included) | `bite_nuclear_hessian` |
   | `coulomb_2c_hessian(aux, c, c2)` | `sum c_P c2_Q d^2(P\|Q)` | `bite_coulomb_2c_hessian` |
   | `coulomb_3c_hessian(orb, aux, D, c)` | `sum D_mn c_P d^2(mn\|P)` (density convention of `coulomb_3c_gradient`) | `bite_coulomb_3c_hessian` |
+  | `ecp_hessian(b, centers, D)` (`ecp.hpp`) | `sum D_mn d^2 U_mn`, semi-local ECP (function and ECP-centre blocks; centres move with `EcpCenter::atom`, `-1` fixed, as `ecp_gradient`) | `bite_ecp_hessian` |
 
   `opt.omega` selects the operator of the Coulomb classes as everywhere; the one-electron classes ignore it.
   libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
   libcint `int1e_ipipovlp` / `ipipkin` / `ipipnuc` / `int2c2e_ipip1`, `d^2/dA dB` = `int1e_ipovlpip` / `ipkinip` /
   `ipnucip` / `int2c2e_ip1ip2`, the charge blocks of `V` = `int1e_ipiprinv` / `iprinvip`; for `(ab|c)`:
-  `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). The ECP and RI-J/K Hessians follow (design:
-  `S6_HESSIAN_DESIGN.md`); every other class has first derivatives only. Second derivatives with respect to point
+  `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC). A function on an ECP centre (same atom and
+  position) moves with it, as in `ecp_gradient`. The RI-J/K Hessians follow (design: `S6_HESSIAN_DESIGN.md`); every
+  other class has first derivatives only. Second derivatives with respect to point
   positions (not atoms) are `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
 * Per-atom first-derivative matrices (`hessians.hpp`, for CPHF right-hand sides): `nuclear_deriv_atoms(b, q, qatom,
   atoms)` = `dV_{mu nu}/dR_{atoms[k], x}` as `out[k][x][mu][nu]` (`[atoms.size()][3][nbf][nbf]`, overwritten, exactly
@@ -279,7 +281,10 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   centres (`Shell::atom`) and charge positions (`qatom` as in `nuclear_gradient`, `-1` fixed) together.
   `sum D out[k][x]` = `nuclear_gradient` component `3 atoms[k] + x`. Any non-negative atom indices in any order;
   each matrix depends only on its atom (not on the rest of the list), so callers batch atoms to bound memory.
-  Differentiated shells `l <= 9` (a first derivative). `ecp_deriv_atoms` and `ri_jk_deriv` follow.
+  Differentiated shells `l <= 9` (a first derivative). `ecp_deriv_atoms(b, centers, atoms)` (`ecp.hpp`; C:
+  `bite_ecp_deriv_atoms`) is the same for the ECP matrix `U`: functions of the atom and ECP centres with
+  `EcpCenter::atom` equal to it move, `sum D out[k][x]` = `ecp_gradient` component `3 atoms[k] + x` (screening off),
+  shells `l <= 10` (the limits of `ecp_gradient`). `ri_jk_deriv` follows.
 
 ## 7. Equality and symmetry guarantees
 

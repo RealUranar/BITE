@@ -473,6 +473,12 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
     the coefficients into the ket per auxiliary shell; only the AA, AC and CC centre pairs are computed, the rest by
     translational invariance. No memory beyond the per-thread workspaces and the accumulator's chunk buffers. About
     2 screened `coulomb_3c_gradient` calls (it screens nothing).
+  * `ecp_hessian(b, centers, D)` (`ecp.hpp`) = `sum D_{mu nu} d2U_{mu nu}/dR_{A x} dR_{B y}` for the semi-local
+    ECP `U`, with the atom mapping of `ecp_gradient`: centre `C` moves with `EcpCenter::atom` (`-1`: fixed, its rows
+    and columns dropped; `make_ecp` sets the atom), and a function on the ECP centre (same atom and position) moves
+    with it. Function-function, function-centre and centre-centre blocks; the radial quadrature and its convergence
+    criterion are those of `ecp`. About 2.2 `ecp_gradient` calls (iodobenzene/def2-TZVP, 1 and 8 threads). C:
+    `bite_ecp_hessian` (arguments of `bite_ecp_gradient`).
 
 * Per-atom first-derivative matrices for CPHF right-hand sides (`hessians.hpp`):
   `nuclear_deriv_atoms(b, q, qatom, atoms)` returns `out[k][x][mu][nu] = dV_{mu nu}/dR_{atoms[k], x}`
@@ -488,9 +494,15 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   per call about 0.4 x each (`docs/benchmarks.md`). C: `bite_nuclear_deriv_atoms` (arguments of
   `bite_nuclear_gradient` plus `atoms[natoms_list]`, `nout >= 3 natoms_list nbf^2`).
 
-  The ECP and RI-J/K Hessians and the other per-atom derivative matrices (`ecp_deriv_atoms`, `ri_jk_deriv`) are
-  planned (conventions.md section 6). A one-electron energy Hessian at frozen `D` and `W`, and a batch of CPHF
-  right-hand-side matrices:
+  `ecp_deriv_atoms(b, centers, atoms)` (`ecp.hpp`) is the same for the ECP matrix: `out[k][x][mu][nu] =
+  dU_{mu nu}/dR_{atoms[k], x}` with the functions and ECP centres of the atom moving (mapping of `ecp_gradient`),
+  `sum D out[k][x]` = `ecp_gradient` (screening off) to rounding (at most 3.4e-15 relative in the tests), the same
+  list, batching and reproducibility rules; shells `l <= 10`; no screening. All atoms in one call cost about one
+  unscreened `ecp_gradient`. C: `bite_ecp_deriv_atoms` (arguments of `bite_ecp_gradient` without `D`, plus
+  `atoms[natoms_list]`).
+
+  The RI-J/K Hessians and `ri_jk_deriv` are planned (conventions.md section 6). A one-electron energy Hessian at
+  frozen `D` and `W`, and a batch of CPHF right-hand-side matrices:
 
 ```cpp
     std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]

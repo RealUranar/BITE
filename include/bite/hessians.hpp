@@ -1,5 +1,6 @@
 // bite - second derivatives with respect to nuclear (atom) coordinates: contracted nuclear Hessians, and the
 // per-atom first-derivative matrices that CPHF right-hand sides need (own conventions, at the end).
+// The ECP analogues, ecp_hessian and ecp_deriv_atoms, follow the same conventions and live in bite/ecp.hpp.
 //
 // ================================================================================================
 // Conventions (shared by every Hessian helper; the first-derivative rules of derivatives.hpp, one order higher)

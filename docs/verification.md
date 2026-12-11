@@ -369,6 +369,37 @@ matrix is exactly symmetric; 1, 3 and 8 threads give bit-identical results, and 
 another order with repeats (benzene/def2-TZVP). `bite_nuclear_deriv_atoms` returns the C++ result bit for bit, with
 and without `charge_atom` (water/def2-SVP).
 
+### `ecp_hessian` and `ecp_deriv_atoms` (AKL007, 2026-12-11)
+
+`tests/properties/test_ecp_hessian.cpp`. `ecp_hessian` against the 5-point central difference of `ecp_gradient`
+(screening off) and `ecp_deriv_atoms` against the 5-point central difference of the matrix `ecp()` (screening off),
+every shell and ECP centre of atom `A` moved along `x`, h = 1e-3 bohr, criterion 1e-9 max |H| / max |out|; random
+non-symmetric `D`. `sum_mn D_mn out[A x]` against `ecp_gradient` (screening off, criterion 1e-12 max |g|). Row sums of
+`H` and `sum_A out[A x]` against zero when every centre is on an atom (criterion 1e-12). The def2 cases have functions
+on the ECP atom (moving with the centre) and off it; the synthetic case has s-g shells (general contractions, one tight
+s), a made-up potential with powers 0, 1, 2 in every part on an atom with functions (numerical local part, per-call
+fallback), Gaussian (def2-type) potentials on a shell-less atom and on an atom with functions but 0.3 bohr away from
+them (projectors up to g, the fused one-pass kernel), and, in the "+ fixed" case, a fixed centre (`atom = -1`) exactly
+at the functions of another atom.
+
+| System | `ecp_hessian` vs FD (sph / cart) | `ecp_deriv_atoms` vs FD | gradient | invariance, max over sph / cart (H rows, sum over atoms) |
+|---|---|---|---|---|
+| CH3I/def2-SVP + ECP28MWB (I) | 2.4e-12 / 4.0e-12 | 1.9e-12 / 2.1e-12 | 1.7e-15 / 1.8e-15 | 6.5e-16, 1.3e-18 |
+| AuClH/def2-SVP + ECP60MWB (Au) | 3.8e-13 / 5.3e-13 | 1.4e-12 / 2.0e-12 | 3.4e-15 / 1.3e-15 | 2.1e-16, 4.9e-19 |
+| synthetic s-g, three centres | 1.1e-11 / 3.5e-12 | 4.0e-12 / 2.7e-12 | 2.5e-15 / 1.9e-15 | 5.2e-16, 1.5e-16 |
+| synthetic s-g, + fixed centre at a function centre | 3.0e-10 / 2.9e-10 | 3.5e-11 / 2.4e-11 | 9.9e-16 / 2.8e-15 | (fixed centre) |
+
+The fixed centre sits exactly at the functions of atom 2 at the reference geometry; the finite difference then
+straddles d = 0 of a potential with r^-2 and r^-1 terms, whose integrals are not smooth enough in d for the 5-point rule
+to reach the 1e-12 of the other cases. `H` is exactly symmetric, `out` exactly symmetric in mu, nu; 1, 3 and 8 threads
+give bit-identical results for both (CH3I, AuClH), default options equal `Screening::off()` bit for bit (neither
+screens), `H(D)` = `H((D + D^T)/2)` to 1e-13, a subset of the atoms in another order with repeats gives the same doubles
+as the full list, and everything on one atom gives exact zeros. `bite_ecp_hessian` / `bite_ecp_deriv_atoms` return the
+C++ results bit for bit (IRb/def2-SVP, both atoms with ECPs). libcint reference: the design names
+`ECPscalar_ipipnuc` / `ECPscalar_ipnucip`; these belong to PySCF's libnp ECP code, not to libcint, and the libcint used
+by configuration A (`tools/libcint` at bffd551) has no ECP integrals, so there is no libcint comparison (as for
+`ecp` and `ecp_gradient`, which are checked against stored PySCF values and the quadrature oracle).
+
 ## Known limitations
 - **erfc in the delta-like regime** (|omega|^2 >> exponents, high L): the kernel is nearly (pi/omega^2)
   delta(r), the seeds G_n are nearly independent of n, and the McMurchie-Davidson contraction cancels by up to
