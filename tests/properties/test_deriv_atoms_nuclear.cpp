@@ -8,12 +8,14 @@
 //    = -(sum over the fixed charges of dV/dC_x) (DerivEngine::nuclear_all, l+-1 method) otherwise;
 //  * all charges fixed: out[A] = function part from nuclear_deriv (ip1 form) and its transpose;
 //  * exact symmetry in mu, nu; bit-identical for 1, 3 and 8 threads; atom subsets, order, repeats, atoms without
-//    shells or charges; argument errors.
+//    shells or charges; argument errors;
+//  * C ABI bite_nuclear_deriv_atoms (bit-identical to the C++ call).
 #include <doctest.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -21,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "bite/bite.h"
 #include "bite/bite.hpp"
 #include "common/molecules.hpp"
 #include "common/portable_random.hpp"
@@ -396,4 +399,60 @@ TEST_CASE("timing: nuclear_deriv_atoms vs nuclear_gradient, decane def2-SVP" * d
                        << " ms, deriv_atoms all atoms " << ta * 1e3 << " ms = " << ta / tg << " gradients (output "
                        << out.size() * 8.0 / 1e6 << " MB), one atom per call " << t1 * 1e3 << " ms in total");
   }
+}
+
+TEST_CASE("C ABI bite_nuclear_deriv_atoms mirrors the C++ API") {
+  const auto atoms = water();
+  const std::filesystem::path path = std::filesystem::path(BITE_SOURCE_DIR) / "data" / "basis" / "def2-svp.gbs";
+  std::vector<int> Z;
+  std::vector<double> xyz, charge;
+  for (const Atom& a : atoms) {
+    Z.push_back(a.Z);
+    charge.push_back(static_cast<double>(a.Z));
+    xyz.insert(xyz.end(), a.position.begin(), a.position.end());
+  }
+  bite_basis* hb = nullptr;
+  REQUIRE(bite_basis_from_gaussian94(&hb, path.string().c_str(), 3, Z.data(), xyz.data(), 1, BITE_NORM_UNIT) == 0);
+  const Basis b = make_basis(atoms, load("def2-svp"), Angular::Spherical);
+  const std::vector<PointCharge> q = nuclei(atoms);
+  const std::size_t n = b.nbf();
+  bite_exec_options o{};
+  REQUIRE(bite_exec_options_init(&o) == BITE_OK);
+  o.nthreads = 3;
+  const std::vector<int64_t> at64 = {2, 0, 2};
+  const std::vector<int> at = {2, 0, 2};
+  const std::size_t need = 3 * at.size() * n * n;
+  const int64_t nneed = static_cast<int64_t>(need);
+  Vec h(need);
+  // charge_atom NULL: charge k on atom k
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, at64.data(), 3, h.data(),
+                                 nneed, &o) == BITE_OK);
+  const Vec ref = nuclear_deriv_atoms(b, q, {}, at, threads(1));
+  CHECK(std::memcmp(h.data(), ref.data(), need * sizeof(double)) == 0);
+  // explicit charge atoms with a fixed charge (-1)
+  const std::vector<int64_t> qa64 = {0, 1, -1};
+  const std::vector<int> qa = {0, 1, -1};
+  const Vec ref2 = nuclear_deriv_atoms(b, q, qa, at, threads(1));
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), qa64.data(), at64.data(), 3, h.data(),
+                                 nneed, &o) == BITE_OK);
+  CHECK(std::memcmp(h.data(), ref2.data(), need * sizeof(double)) == 0);
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, at64.data(), 3, h.data(),
+                                 nneed - 1, &o) == BITE_ERR_BUFFER_TOO_SMALL);
+  const std::vector<int64_t> bad = {0, 3};  // atom outside [0, natom)
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, bad.data(), 2, h.data(),
+                                 nneed, &o) != BITE_OK);
+  const std::vector<int64_t> badq = {0, 1, 3};  // charge atom outside [-1, natom)
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), badq.data(), at64.data(), 3, h.data(),
+                                 nneed, &o) != BITE_OK);
+  // empty atom list: nothing to write
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, nullptr, 0, nullptr, 0,
+                                 nullptr) == BITE_OK);
+  // explicit shell and charge atoms: everything on atom 0 of a 2-atom system -> atom 1 gives zero matrices
+  std::vector<int64_t> sa(b.nshell(), 0);
+  const std::vector<int64_t> qa0 = {0, 0, 0}, one = {1};
+  Vec h1(3 * n * n, 1.0);
+  CHECK(bite_nuclear_deriv_atoms(hb, sa.data(), 2, 3, charge.data(), xyz.data(), qa0.data(), one.data(), 1, h1.data(),
+                                 static_cast<int64_t>(h1.size()), nullptr) == BITE_OK);
+  CHECK(maxabs(h1) == 0.0);
+  bite_basis_destroy(hb);
 }

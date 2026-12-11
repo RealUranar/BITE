@@ -390,6 +390,15 @@ BITE_API int bite_nuclear_hessian(const bite_basis* basis, const int64_t* shell_
                                       int64_t ncharge, const double* charge, const double* xyz,
                                       const int64_t* charge_atom, const double* D, int64_t nD, double* out,
                                       int64_t nout, const bite_exec_options* opts);
+/* Per-atom nuclear-attraction derivative matrices for CPHF right-hand sides (bite::nuclear_deriv_atoms):
+ * out[k][x][mu][nu] = dV_mn/dR_{atoms[k],x} (functions and charges of the atom move), row-major,
+ * nout >= 3*natoms_list*nbf^2, exactly symmetric in mu, nu. shell_atom, natom, ncharge, charge, xyz and
+ * charge_atom as bite_nuclear_gradient; atoms[natoms_list] in [0, natom), any order, repeats allowed.
+ * omega is not used. Shells must have l <= 9. */
+BITE_API int bite_nuclear_deriv_atoms(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                          int64_t ncharge, const double* charge, const double* xyz,
+                                          const int64_t* charge_atom, const int64_t* atoms, int64_t natoms_list,
+                                          double* out, int64_t nout, const bite_exec_options* opts);
 /* Density-contracted gradient. Da and Db each hold nterm row-major nbf x nbf matrices.
  * cj and ck each hold nterm weights (or NULL with length zero for no contribution).
  * out[atom][xyz]; shell_atom[nshell] or NULL to use the basis's existing owners. */
