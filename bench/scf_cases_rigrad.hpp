@@ -4,7 +4,8 @@
 //     DerivEngine per thread, all nine centre blocks of every significant shell pair (coulomb_3c_significant_pairs) with
 //     every auxiliary shell, contracted with a separable weight u_mu u_nu v_P (the consumer's Gamma gemm left out);
 //   "ri3c libcint check": the same loop against libcint int3c2e_ip1 (both orders of the pair) + int3c2e_ip2;
-//   "ri3c classes": per-class time of the loop (one thread, each call timed), bite against libcint (print only);
+//   "ri3c classes": per-class time of the loop (one thread, each call timed, after one discarded warm-up pass: the
+//     first calls carry one-time costs), bite against libcint (print only);
 //   "rigrad ri_jk_gradient": the library driver, J + K of an RHF-like term (core density, cj = 1/2, ck = -1/4).
 // def2-universal-jkfit throughout; 1 and 8 threads.
 #pragma once
@@ -143,6 +144,9 @@ inline void class_profile(const Loop& L, LcCtx& lc1, LcCtx& lc2, const std::stri
   std::map<std::array<int, 6>, Acc> acc;
   DerivEngine e(L.orb->angular());
   double sink = 0, tb_all = 0, tl_all = 0;
+  for (int pass = 0; pass < 2; ++pass) {  // pass 0 only warms up (first-call costs), pass 1 is reported
+  acc.clear();
+  tb_all = tl_all = 0;
   for (const ShellPair pr : L.pairs) {
     const ShellView sa = L.orb->shell(pr.i), sb = L.orb->shell(pr.j);
     for (int k = 0; k < na; ++k) {
@@ -169,6 +173,7 @@ inline void class_profile(const Loop& L, LcCtx& lc1, LcCtx& lc2, const std::stri
       tl_all += t2 - t1;
     }
   }
+  }  // pass
   // by angular class (primitive counts summed over)
   std::map<std::array<int, 3>, Acc> byl;
   for (const auto& [key, a] : acc) {

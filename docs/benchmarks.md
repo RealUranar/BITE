@@ -1669,3 +1669,33 @@ Follow-up (review): the Q_P sort used `>` on the keys, undefined behaviour in `s
 `gamma_aux_before` (`drivers/jaux_screen.hpp`) orders NaN keys last in their l group; the prefix scan stops before
 them, so they are skipped as before. Fingerprints unchanged (`bench/20261211-131220-i44-nanfix-fp`, n = 1, 1 and 8
 threads); no timing change expected (one comparison per sort step, once per call).
+
+## AKL007, 2026-12-11: density-weighted screening of the RI 3c derivative contraction (I50, backlog row 26)
+
+Question: does the contraction behind `DerivEngine::coulomb` (11.4 % of the DUSK n-octane SCF + gradient profile, 9.7 % of
+iodobenzene, `audit/E2E_PROFILE.md`) skip (pair, P) triples by the density weight? BITE's contractions do
+(`coulomb_3c_gradient`, `ri_jk_gradient`: Schwarz x block sum of the weight, default `Screening`); the profiled calls come
+from DUSK's own RI-K loop (`src/scf/gradient.cpp` `ri_exchange_gradient`), which calls the engine for every significant pair
+and every auxiliary shell. Measured in an instrumented scratch copy of DUSK built against this tree (`audit/i50`, consumers
+untouched), n-octane / def2-TZVP B3LYP + def2-universal-jkfit, DUSK's `integral_threshold` 1e-12, converged SCF density:
+
+| skip test | triples skipped | engine time skipped |
+|---|---|---|
+| ideal: $|w|\max|\partial(ab|P)|\sum|\Gamma| < \tau$ (exact block maximum, not usable in practice) | 21.0 % | 23.9 % |
+| rigorous: $|w|\,B_{abP}\sum|\Gamma| < \tau$ with `coulomb_3c_deriv_bounds` | 13.0 % | 13.8 % |
+| BITE `ri_jk_gradient` three-index pass (all pairs, same rule family) | 23.9 % of its blocks | 3c pass 0.68 s against 0.86 s unscreened at 8 threads (5.06 / 6.30 s at 1 thread) |
+
+Ideal skip fractions at 1e-10 / 1e-11 / 1e-13 / 1e-14: 35.5 / 27.3 / 16.0 / 12.0 % of the triples.
+
+A/B in that DUSK copy, same binary, test off / on (`I50_SKIP`), n = 10 paired runs alternating the order, shared node
+(16 cpus), skip / full with 95 % interval:
+
+| | 1 thread | 8 threads |
+|---|---|---|
+| `ri_exchange_gradient` wall (incl. the bounds) | 0.893 [0.889, 0.896] (5.75 -> 5.14 s) | 0.901 [0.898, 0.904] (0.952 -> 0.856 s) |
+| DerivEngine::coulomb time (thread sum) | 0.863 [0.860, 0.867] | 0.869 [0.866, 0.872] |
+| whole dusk_cli run (SCF + gradient) | 0.983 [0.978, 0.989] (41.6 -> 40.9 s) | 0.991 [0.984, 0.997] (7.73 -> 7.64 s) |
+
+Max gradient difference test on / off 9.7e-12 (max |g| 1.8e-2), between two unscreened runs 2.3e-15. The
+bounds cost 0.21 s at 1 thread, 0.03 s at 8 threads. Library code paths are unchanged: `ab.sh` (old = integration-w9 7e810cf), rigrad cases:
+n-octane engine loop 0.995 [0.992, 0.998] / 0.993 [0.982, 1.005], `ri_jk_gradient` J+K 0.998 [0.994, 1.003] / 0.993 [0.984, 1.001] at 1 / 8 threads; all 12 cases (water, benzene, n-octane): 3 faster (0.985 to 0.995, code layout), 9 no difference, none slower (n = 10, exclusive AKL018, `bench/20261211-170007-i50-rigrad`).
