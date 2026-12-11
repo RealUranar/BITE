@@ -134,12 +134,9 @@ struct DensityFitter::Impl {
     std::call_once(root_once, [&] {
       X.assign(n * n, 0.0);
       if (info.method == FitInfo::Method::Cholesky) {
-        // Y = L^-1 (LAPACK dtrtri with MKL, else forward substitution), X = Y^T
-        std::vector<double> Y = L;
-        if (la::invert_lower(static_cast<int>(n), Y.data(), metric_threads) != 0)
+        // X = L^-T in fixed row blocks (independent of metric_threads; forward substitution without BLAS)
+        if (la::inverse_transpose_lower_fixed(static_cast<int>(n), L.data(), X.data(), metric_threads) != 0)
           throw std::runtime_error("bite::DensityFitter: singular Cholesky factor");
-        for (size_t P = 0; P < n; ++P)
-          for (size_t Q = P; Q < n; ++Q) X[P * n + Q] = Y[Q * n + P];
       } else {
         for (size_t k = 0; k < n; ++k) {
           const double f = std::sqrt(winv[k]);
@@ -166,7 +163,8 @@ struct DensityFitter::Impl {
     bool done = false;
     if (opt.solver != FitOptions::Solver::Eigen) {
       L = M;
-      const int fail = la::cholesky(ni, L.data(), metric_threads);
+      // fixed tiles: L (and so X and the B tensor) has the same bits for every metric_threads
+      const int fail = la::cholesky_fixed_tiles(ni, L.data(), metric_threads);
       if (fail == 0) {
         info.method = FitInfo::Method::Cholesky;
         info.condition = la::cholesky_condition(ni, L.data(), la::norm1(ni, M.data()), metric_threads);

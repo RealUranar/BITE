@@ -131,9 +131,12 @@ struct FitResult {
 /// Thread-safe for concurrent const use.
 ///
 /// Reproducibility: gamma is bit-identical for every thread count and the solves are done per vector
-/// (independent of how many densities are fitted together). MKL factorisation and triangular inversion
-/// may differ in the last bits between thread counts. Setting metric_threads to 1 fixes these operations
-/// to one thread while leaving the integrals and tensor transforms free to use exec.nthreads.
+/// (independent of how many densities are fitted together). The Cholesky factorisation and the inverse
+/// root X = L^-T run in fixed tiles (single-threaded BLAS per tile), so on the Cholesky path X and the
+/// B tensor are bit-identical for every thread count and every metric_threads. The eigen path (LAPACK
+/// dsyevd) and the condition estimate may still differ in the last bits between MKL thread counts;
+/// setting metric_threads to 1 fixes these operations to one thread while leaving the integrals and
+/// tensor transforms free to use exec.nthreads.
 /// Robustness: Cholesky failure or a condition estimate above max_condition switches (Solver::Auto) to
 /// the eigen-decomposition pseudo-inverse; info() reports method, condition, dropped eigenvectors, reason.
 class DensityFitter {
@@ -182,8 +185,9 @@ class DensityFitter {
   // B then has info().ndropped zero columns (naux - info().ndropped carry the tensor) and B B^T uses the
   // pseudo-inverse. The three-index integrals are screened as coulomb_3c_packed / coulomb_3c_pairs
   // (exec.screening). Thread count: integrals and transformation are bit-identical for every thread count
-  // given X; X itself comes from the LAPACK factorisation (see the class comment), which may differ in the
-  // last bits between thread counts, and on the eigen path may then be a different basis of the kept space.
+  // given X. On the Cholesky path X is too (see the class comment); on the eigen path X comes from LAPACK
+  // dsyevd, which may differ in the last bits between thread counts and may then be a different basis of
+  // the kept space (metric_threads = 1 holds it fixed).
   // B B^T is unaffected to rounding times the condition number. Note that the long-range metric
   // (omega > 0) is ill-conditioned by nature: expect the eigen path and dropped columns there.
   // Cost: the integrals plus nrow * naux^2 multiply-adds; memory: the output and naux^2 doubles for X.
