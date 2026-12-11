@@ -2,11 +2,12 @@
 //  * ecp_hessian against a 5-point central difference (h = 1e-3 bohr) of ecp_gradient (screening off) in every atom
 //    coordinate (shells AND ECP centres of the atom move), criterion max|H - H_FD| <= 1e-9 max|H|;
 //  * ecp_deriv_atoms against a 5-point central difference of ecp() (screening off), the same criterion;
-//  * systems: CH3I and HI-like def2-SVP + def2 ECP28MWB (I), AuClH def2-SVP + def2 ECP60MWB (Au) (functions on and off
-//    the ECP centres), synthetic generally contracted shells s-g with made-up potentials (powers 0, 1, 2 in the local
-//    part: numerical path; Gaussian local parts: fused path; projectors up to g), an ECP centre on a shell-less atom,
-//    one on an atom with shells but displaced from them, one fixed (atom -1) at a function centre; spherical and
-//    cartesian;
+//  * systems (default run, two atoms each): HI/def2-SVP + def2 ECP28MWB (I) sph, AuH/def2-SVP + def2 ECP60MWB (Au)
+//    cart (functions on and off the ECP centres), synthetic generally contracted shells s-g with made-up potentials
+//    (powers 0, 1, 2 in the local part: numerical path, on the atom of its functions; Gaussian local part with
+//    projectors up to g, on an atom but displaced from its functions: fused path) sph, and the same plus a fixed
+//    centre (atom -1) at a function centre cart. Skipped "long:" cases (--no-skip): CH3I, AuClH and a four-atom
+//    synthetic set with a centre on a shell-less atom, each sph and cart;
 //  * sum_mn D_mn ecp_deriv_atoms[A x] = ecp_gradient (screening off, non-symmetric D) to 1e-12 max|g|;
 //  * exact symmetry; translational invariance (rows of H, sum over atoms of the derivative matrices) <= 1e-12 max
 //    whenever every centre is on an atom; H(D) = H((D + D^T)/2); bit-identical for 1, 3 and 8 threads; atom subsets,
@@ -189,6 +190,32 @@ std::vector<Case> cases() {
   return c;
 }
 
+std::vector<Atom> auh() {  // Au-H 1.53 A, skewed
+  using bite::testing::detail::atom_ang;
+  return {atom_ang(79, 0.0, 0.0, 0.0), atom_ang(1, 0.35, -0.12, 1.49)};
+}
+
+// Two-atom cases of the default run (the full set above: skipped "long:" test cases). Synthetic: s-g on two atoms, a
+// numerical-local centre on atom 0 (its functions on it), a Gaussian one with projectors up to g on atom 1 but 0.3 bohr
+// from its functions (fused kernel); in the cartesian case also a fixed centre at the functions of atom 1.
+std::vector<Case> quick_cases() {
+  const Def2& d = def2();
+  std::vector<Case> c;
+  c.push_back({"HI/def2-SVP+ECP sph", shells_of(make_basis(hi(), d.basis, Angular::Spherical)), Angular::Spherical,
+               make_ecp(hi(), d.ecps), 2, true});
+  c.push_back({"AuH/def2-SVP+ECP cart", shells_of(make_basis(auh(), d.basis, Angular::Cartesian)), Angular::Cartesian,
+               make_ecp(auh(), d.ecps), 2, true});
+  const std::vector<Shell> s = {shell(0, kP[0], {40.0, 2.0, 0.35}, {0.2, 0.6, 0.4, 0.1, -0.5, 0.9}, 2, 0),
+                                shell(3, kP[0], {1.1}, {1.0}, 1, 0), shell(1, kP[1], {0.9}, {1.0}, 1, 1),
+                                shell(2, kP[1], {1.4, 0.4}, {0.6, 0.5}, 1, 1), shell(4, kP[1], {1.2}, {1.0}, 1, 1)};
+  const P3 off1 = {kP[1][0] + 0.2, kP[1][1] - 0.2, kP[1][2] + 0.1};
+  std::vector<EcpCenter> cs = {mixed_center(kP[0], 0, 2), gauss_center(off1, 1, 5)};
+  c.push_back({"synthetic s-g, 2 ECP centres sph", s, Angular::Spherical, cs, 2, true});
+  cs.push_back(mixed_center(kP[1], -1, 2));
+  c.push_back({"synthetic s-g, + fixed centre cart", s, Angular::Cartesian, cs, 2, false});
+  return c;
+}
+
 Basis displaced(const Case& c, int A, int x, double st, std::vector<EcpCenter>& cs) {
   std::vector<Shell> s = c.shells;
   for (Shell& sh : s)
@@ -224,10 +251,12 @@ std::vector<int> iota(int n) {
 
 }  // namespace
 
-TEST_CASE("ecp_hessian vs 5-point FD of ecp_gradient (h = 1e-3), symmetry, row sums") {
+namespace {
+
+void hessian_fd(const std::vector<Case>& list) {
   constexpr double h = 1e-3, tol = 1e-9;
   unsigned seed = 700;
-  for (const Case& c : cases()) {
+  for (const Case& c : list) {
     const Basis b(c.shells, c.ang);
     const Vec D = random_matrix(b.nbf(), ++seed);
     Vec H(9 * static_cast<std::size_t>(c.natom) * static_cast<std::size_t>(c.natom));
@@ -252,10 +281,10 @@ TEST_CASE("ecp_hessian vs 5-point FD of ecp_gradient (h = 1e-3), symmetry, row s
   }
 }
 
-TEST_CASE("ecp_deriv_atoms vs 5-point FD of ecp() (h = 1e-3), gradient, invariance") {
+void deriv_atoms_fd(const std::vector<Case>& list) {
   constexpr double h = 1e-3, tol = 1e-9;
   unsigned seed = 900;
-  for (const Case& c : cases()) {
+  for (const Case& c : list) {
     const Basis b(c.shells, c.ang);
     const std::size_t n = b.nbf(), nn = n * n;
     const std::vector<int> all = iota(c.natom);
@@ -311,9 +340,23 @@ TEST_CASE("ecp_deriv_atoms vs 5-point FD of ecp() (h = 1e-3), gradient, invarian
   }
 }
 
+}  // namespace
+
+TEST_CASE("ecp_hessian vs 5-point FD of ecp_gradient (h = 1e-3), symmetry, row sums") { hessian_fd(quick_cases()); }
+
+TEST_CASE("ecp_deriv_atoms vs 5-point FD of ecp() (h = 1e-3), gradient, invariance") { deriv_atoms_fd(quick_cases()); }
+
+// The larger systems (CH3I, AuClH, synthetic s-g with three centres on four atoms, sph and cart): about 4 min with 8
+// threads, 11 min without OpenMP; run with --no-skip.
+TEST_CASE("long: ecp_hessian vs FD, CH3I / AuClH / synthetic, sph and cart" * doctest::skip()) { hessian_fd(cases()); }
+
+TEST_CASE("long: ecp_deriv_atoms vs FD, CH3I / AuClH / synthetic, sph and cart" * doctest::skip()) {
+  deriv_atoms_fd(cases());
+}
+
 TEST_CASE("ecp_hessian / ecp_deriv_atoms: bit-identical for 1, 3, 8 threads; weights; subsets, order, repeats") {
   const Def2& d = def2();
-  for (const auto& mol : {ch3i(), auclh()}) {
+  for (const auto& mol : {hi(), auh()}) {
     const Basis b = make_basis(mol, d.basis, Angular::Spherical);
     const std::vector<EcpCenter> cs = make_ecp(mol, d.ecps);
     const std::size_t n = b.nbf(), nn = n * n;

@@ -389,10 +389,14 @@ at the functions of another atom.
 | synthetic s-g, three centres | 1.1e-11 / 3.5e-12 | 4.0e-12 / 2.7e-12 | 2.5e-15 / 1.9e-15 | 5.2e-16, 1.5e-16 |
 | synthetic s-g, + fixed centre at a function centre | 3.0e-10 / 2.9e-10 | 3.5e-11 / 2.4e-11 | 9.9e-16 / 2.8e-15 | (fixed centre) |
 
-The fixed centre sits exactly at the functions of atom 2 at the reference geometry; the finite difference then
+The table is the skipped "long:" run (`--no-skip`; 11 min without OpenMP). The default ctest run (55 s without OpenMP)
+has two-atom cases with the same coverage, HI sph and AuH cart (def2), and two synthetic s-g sets on two atoms (sph;
+cart with a fixed centre at a function centre): `ecp_hessian` within 7.7e-12 (6.0e-11 with the fixed centre),
+`ecp_deriv_atoms` within 4.1e-12 (1.6e-11), gradient 1.5e-15. The fixed centre sits exactly at the functions of
+another atom at the reference geometry; the finite difference then
 straddles d = 0 of a potential with r^-2 and r^-1 terms, whose integrals are not smooth enough in d for the 5-point rule
 to reach the 1e-12 of the other cases. `H` is exactly symmetric, `out` exactly symmetric in mu, nu; 1, 3 and 8 threads
-give bit-identical results for both (CH3I, AuClH), default options equal `Screening::off()` bit for bit (neither
+give bit-identical results for both (HI, AuH), default options equal `Screening::off()` bit for bit (neither
 screens), `H(D)` = `H((D + D^T)/2)` to 1e-13, a subset of the atoms in another order with repeats gives the same doubles
 as the full list, and everything on one atom gives exact zeros. `bite_ecp_hessian` / `bite_ecp_deriv_atoms` return the
 C++ results bit for bit (IRb/def2-SVP, both atoms with ECPs). libcint reference: the design names
