@@ -1786,3 +1786,23 @@ n-octane engine loop 0.995 [0.992, 0.998] / 0.993 [0.982, 1.005], `ri_jk_gradien
 One Gauss-Hermite pass per shell pair gives all six second-derivative components (pairs on one atom skipped); the
 kinetic gradient builds its derivative from the l+-1 auxiliary shells and is not cheaper. The Hessian pass has no
 compile-time specialisation for l <= 3 (the gradient's overlap pass has); at these ratios that is not worth a backlog row.
+
+### Nuclear-attraction Hessian against the gradient (AKL007, 2026-12-11)
+
+`nuclear_hessian` (full 3N x 3N, nuclei as charges, random non-symmetric density, spherical) against `nuclear_gradient`
+on the same density, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160, 16 cpus reserved,
+`OMP_PROC_BIND=close`), commit 6943b21:
+
+| Molecule | threads | gradient (ms) | Hessian (ms) | ratio |
+|---|---|---|---|---|
+| benzene/def2-TZVP (222) | 1 | 31.9 | 58.7 | 1.84 |
+| benzene/def2-TZVP (222) | 8 | 4.50 | 8.64 | 1.92 |
+| decane/def2-SVP (250) | 1 | 65.1 | 155.4 | 2.39 |
+| decane/def2-SVP (250) | 8 | 9.05 | 22.4 | 2.48 |
+| decane/def2-TZVP (442) | 1 | 176.4 | 428.1 | 2.43 |
+| decane/def2-TZVP (442) | 8 | 24.4 | 61.7 | 2.53 |
+
+Per (primitive pair, charge) the Hessian evaluates R to order L + 2 (the gradient: L + 1) and contracts it into 15
+numbers (d2/dA dC: 9, d2/dC2: 6) instead of 3, plus one d2/dA2 contraction per primitive pair over the summed R. The
+contracted second-derivative bra is built per primitive pair from the cartesian 1-D tables (no compile-time
+specialisation). At 2.5 x the gradient for 3N x 3N output this is inside the design estimate and has no backlog row.

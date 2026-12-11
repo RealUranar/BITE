@@ -249,14 +249,16 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   need not be symmetric. An energy-weighted density enters `overlap_gradient` with the sign your energy
   expression has: the library returns `sum W dS` and nothing else.
 * Differentiated shells must have `l <= 9` (`max_angular_momentum - 1`).
-* Second derivatives (`hessians.hpp`) exist for the overlap and the kinetic energy: `overlap_hessian(b, W)` =
-  `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}`, `kinetic_hessian(b, D)` likewise with `T`, result
+* Second derivatives (`hessians.hpp`) exist for the overlap, the kinetic energy and the nuclear attraction:
+  `overlap_hessian(b, W)` = `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}`, `kinetic_hessian(b, D)` likewise with `T`,
+  `nuclear_hessian(b, q, D, qatom)` likewise with `V` (charge positions follow `qatom` as in `nuclear_gradient`;
+  translationally invariant when no charge is fixed with `-1`), result
   `[3 natom][3 natom]` (`out[(3A + x)*3*natom + 3B + y]`), with the rules of the gradient helpers above (total
   derivative with respect to atom positions through `Shell::atom`, matrices need not be symmetric, `out`
   overwritten). The result is exactly symmetric and its row sums over `B` vanish to rounding (translational
   invariance). Twice-differentiated shells must have `l <= 8` (`max_angular_momentum - 2`). Further second-derivative
-  entry points (nuclear attraction, Coulomb classes, ECP, RI-J/K) may be added with the same layout and rules; every
-  other class has first derivatives only.
+  entry points (Coulomb classes, ECP, RI-J/K) may be added with the same layout and rules; every other class has
+  first derivatives only.
 
 ## 7. Equality and symmetry guarantees
 

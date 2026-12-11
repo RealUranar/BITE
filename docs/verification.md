@@ -148,6 +148,7 @@ element unless said otherwise.
 | derivative tensors (`*_deriv_orb`, `coulomb_3c_deriv_aux`, `nuclear_charge_deriv`, `multipole_deriv` 1-2), `DerivEngine` | libcint ip integrals | `ref.test_deriv_drivers`, `ref.test_deriv_blocks`, `ref.test_deriv_fast_*` | see those files |
 | `overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c_gradient`, `coulomb_3c_gradient`, `coulomb_4c_gradient` (J, K, omega 0 / erf / erfc) | libcint ip integrals, contracted in the test | `ref.test_ref_gradients` | 1e: 1.3e-12, 2c: 4.0e-12, 3c: 9.3e-13, 4c: 4.9e-13 |
 | `overlap_hessian`, `kinetic_hessian` | 5-point central differences (h = 1e-3 bohr) of `overlap_gradient` / `kinetic_gradient` and of gradients contracted from libcint `int1e_ipovlp` / `int1e_ipkin`; libcint `int1e_ipipovlp`, `ipovlpip`, `ipipkin`, `ipkinip`, every block directly; see the section below | `properties.test_hessian_1e`, `ref.test_ref_hessian_1e` | FD: 4.8e-11; libcint overlap 5.5e-14, kinetic and l <= 8: 4.0e-9 (libcint's digit loss, below) |
+| `nuclear_hessian` | 5-point central differences (h = 1e-3 bohr) of `nuclear_gradient`, shells and charges moved with their atom; libcint `int1e_ipipnuc`, `ipnucip` (function blocks) and `int1e_ipiprinv`, `iprinvip` per charge (charge blocks by invariance of each term); charge-charge blocks against `-q contract_point_potential_hessian`; see the section below | `properties.test_hessian_nuclear`, `ref.test_ref_hessian_nuclear` | FD: 3.2e-11; libcint molecules 1.4e-13, l <= 8: 1.8e-9; point potential 1.2e-15 |
 | `ri_jk_gradient` (RI-J/K gradient, omega 0 / erf / erfc, spherical and Cartesian, Cholesky and eigen path) | central finite differences (4 points, Richardson) of the RI energy from `DensityFitter::coulomb_matrix` and `b_tensor_packed` at displaced geometries; plain-loop contraction of the dense derivative tensors (`coulomb_3c_deriv_orb/aux`, `coulomb_2c_deriv`, themselves checked against libcint); J only at omega 0 against `coulomb_3c_gradient` / `coulomb_2c_gradient` | `properties.test_ri_jk_gradient` | FD: 7.4e-11 relative (Cholesky), 7.0e-9 (eigen path, omega 0.3); dense: 2.9e-12 / 2.0e-8; J only: 0 (bit-identical) |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
@@ -225,6 +226,32 @@ gradient only. The test therefore holds libcint's second-derivative integrals to
 molecules and to 1e-8 otherwise. In libcint's sum, the pairs on one atom (which BITE skips) cancel to 1.2e-15 of the
 magnitude of their terms. Row sums sum_B H[A x][B y] are at most 1.0e-16 max |H|, the matrix is exactly symmetric,
 and 1, 3 and 8 threads give bit-identical results (benzene/def2-TZVP).
+
+### `nuclear_hessian` (AKL007, 2026-12-11)
+
+Random non-symmetric densities; max |H - reference| relative to max |H|. FD: 5-point central difference of
+`nuclear_gradient` in every atom coordinate (shells and charges of the atom moved), h = 1e-3 bohr (criterion 1e-9).
+libcint: `int1e_ipipnuc` / `int1e_ipnucip` with the charges as libcint atoms for the function-function blocks, and per
+charge `int1e_ipiprinv` / `int1e_iprinvip` (rinv origin at the charge) for the function-charge and charge-charge
+blocks, which follow from `AC = -(AA + AB)`, `CC = AA + AB + BA + BB` of each term; every ordered shell pair, pairs on
+one atom included. libcint takes `-|Z|` for its atoms, so the libcint cases use positive integer charges; the FD cases
+also have fractional, negative and zero charges.
+
+| System (charges) | FD of `nuclear_gradient` | libcint |
+|---|---|---|
+| water/cc-pVQZ sph / cart (nuclei) | 1.2e-11 / 2.9e-12 | 1.5e-14 / 4.3e-14 |
+| COFNH2/def2-SVP sph / cart (nuclei, one on a shell-less atom, one fixed) | 8.7e-13 / 1.5e-12 | |
+| COFNH2/cc-pVTZ sph / cart (nuclei, one on a shell-less atom, one fixed) | | 8.5e-14 / 1.4e-13 |
+| synthetic l <= 8 sph / cart (5 charges: two on one atom, one on a shell-less atom at a function centre, one zero) | 3.2e-11 / 1.1e-11 | 1.8e-9 / 1.5e-10 (3 charges) |
+
+For the synthetic shells libcint's own two families differ by 1.6e-11 (sum over charges of `ipiprinv` against
+`ipipnuc`), and its second-derivative integrals lose digits at high l as described for `ipipkin` above; tolerance
+1e-8 there, 1e-10 for the molecules. A charge exactly at a tight core function of another atom (def2-SVP carbon 1s,
+exponent 1.2e3) is beyond the 5-point FD at h = 1e-3: its truncation error reaches 3e-7 max |H|, uniformly on the
+diagonal d2/dC2 elements; the analytic block agrees there with `-q contract_point_potential_hessian` (charges on
+shell-less atoms at an O and an H centre and off-centre, water/def2-TZVP: 8.7e-16 / 1.2e-15 of the block, sph / cart),
+so the FD case puts that charge 0.9 bohr away. Row sums are at most 9.5e-16 max |H| when every charge is on an atom,
+the matrix is exactly symmetric, and 1, 3 and 8 threads give bit-identical results (benzene/def2-TZVP).
 
 ### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
 
