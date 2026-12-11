@@ -1275,3 +1275,19 @@ other jobs on the same L3 seems to penalise more. Treat it as node-specific. Wit
 because the set-up is parallel while one call of up to 128 points is one task. The same change fixes
 `contract_point_potential` for bases whose pair data exceed one 256 MiB chunk: each chunk overwrote `G` instead of
 adding to it (only the last chunk's pairs survived); no test basis reaches that size.
+
+## AKL007, 2026-12-11: `mo_eri` fourth-index transform as gemms (backlog row 18, I35)
+
+`ab.sh`, suite `scf`, filter `scf/mo_eri`, n = 10 paired rounds, AKL008 shared node (16 cpus, Xeon Platinum 8160),
+old = integration-w4 6bb4603, new = `transform_fourth` with a per-d-shell slab and two single-threaded gemms per bra
+row (`bench/20261211-044406-i35-moeri-gemm`), new / old with 95 % interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| `mo_eri` (ia\|jb) benzene/def2-SVP | 0.797 [0.791, 0.803] | 0.895 [0.891, 0.899] |
+| `mo_eri` full water/cc-pVTZ | 0.911 [0.891, 0.931] | 0.961 [0.952, 0.969] |
+
+Rejected variants of the same item (same cases): a register-blocked loop that keeps the old summation order
+(bit-identical) 1.47 / 1.44 (benzene) and 1.16 / 1.14 (water), with FMA 1.10 / 1.08 and 1.04 / 1.02: the
+per-quartet work is too small (s and p shells) for anything but a long gemm. Deviation of the gemm version from the
+old output at most 1.9e-15 of the block maximum; 1 and 8 threads bit-identical.

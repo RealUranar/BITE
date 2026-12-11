@@ -32,43 +32,68 @@ int blas_size(size_t n) {
 
 // Accumulate the fourth-index transform into [a][b][all AO c][MO s] for one ordered bra shell pair.
 // The kernel receives canonical pairs, so screening and symmetry use the same representatives as coulomb_4c.
-void transform_fourth(const Shells& shells, const std::vector<drv::ctr::PairIJ>& pairs, const PairTable& table,
-                      size_t a, size_t b, MOCoefficients c4, double omega, double threshold, ThreadState& st) {
-  const size_t na = shells.dim[a], nb = shells.dim[b], n = shells.nbf, ns = c4.nmo;
+// Ket pairs are taken per second shell d: the blocks (ab|c d) of the canonical pairs (c >= d) are gathered into a
+// slab S[ab][AO c][d] (screened pairs stay zero), then per bra row two single-threaded gemms add
+//   rows c (shells >= d):  T[c][s] += sum_{id} S[c][id] c4[d0+id][s]
+//   rows d:                T[d0+id][s] += sum_{c in shells > d} S[c][id] c4[c][s]
+// (same terms as the element-wise scatter this replaced, summed in the gemm's order). The slab is cut into groups
+// of c shells of at most max(maxdim, nbf * nmo4 / nd) functions, so it never exceeds max(maxdim^4, the size of T).
+void transform_fourth(const Shells& shells, const PairTable& table, size_t a, size_t b, MOCoefficients c4, double omega,
+                      double threshold, ThreadState& st) {
+  const size_t na = shells.dim[a], nb = shells.dim[b], n = shells.nbf, ns = c4.nmo, nsh = shells.size();
   const size_t p = packed_pair_index(std::max(a, b), std::min(a, b));
   const size_t bra_size = product(na, nb);
   st.tmp.assign(product(product(bra_size, n), ns), 0.0);
   if (table.d[p].nprim == 0) return;
+  const int m4 = blas_size(ns);
+  const double* const C4 = c4.values.data();
 
-  for (size_t q = 0; q < pairs.size(); ++q) {
-    if (table.d[q].nprim == 0 || (threshold > 0.0 && table.q[p] * table.q[q] < threshold)) continue;
-    const auto [c, d] = pairs[q];
-    const size_t nc = shells.dim[c], nd = shells.dim[d], ket_size = product(nc, nd);
-    const size_t c0 = shells.v[c].offset, d0 = shells.v[d].offset;
-    st.blk.resize(product(bra_size, ket_size));
-    kernel::coulomb_4c(table.d[std::max(p, q)], table.d[std::min(p, q)], omega, st.ws, st.blk.data());
-
-    for (size_t ia = 0; ia < na; ++ia)
-      for (size_t ib = 0; ib < nb; ++ib) {
-        size_t row = ia * nb + ib;
-        if (a < b || (a == b && ia < ib)) row = ib * na + ia;
-        double* const sums = st.tmp.data() + (ia * nb + ib) * n * ns;
-        for (size_t ic = 0; ic < nc; ++ic)
-          for (size_t id = 0; id < nd; ++id) {
-            const size_t col = c == d && ic < id ? id * nc + ic : ic * nd + id;
-            const bool transpose = p < q || (p == q && row < col);
-            const double value = st.blk[transpose ? col * bra_size + row : row * ket_size + col];
-            const size_t cg = c0 + ic, dg = d0 + id;
-            const double* coeff = c4.values.data() + dg * ns;
-            double* dst = sums + cg * ns;
-            for (size_t s = 0; s < ns; ++s) dst[s] += value * coeff[s];
-            if (c != d) {
-              coeff = c4.values.data() + cg * ns;
-              dst = sums + dg * ns;
-              for (size_t s = 0; s < ns; ++s) dst[s] += value * coeff[s];
-            }
+  for (size_t dsh = 0; dsh < nsh; ++dsh) {
+    const size_t nd = shells.dim[dsh], d0 = shells.v[dsh].offset;
+    const size_t cap = std::max(shells.maxdim, product(n, ns) / nd);  // functions per slab group
+    for (size_t cs = dsh; cs < nsh;) {
+      // group of c shells [cs, ce) with nf functions from AO offset f0
+      const size_t f0 = shells.v[cs].offset;
+      size_t ce = cs, nf = 0;
+      while (ce < nsh && (ce == cs || nf + shells.dim[ce] <= cap)) nf += shells.dim[ce++];
+      const size_t slab_row = product(nf, nd);
+      bool any = false;
+      for (size_t c = cs; c < ce; ++c) {
+        const size_t q = packed_pair_index(c, dsh);
+        if (table.d[q].nprim == 0 || (threshold > 0.0 && table.q[p] * table.q[q] < threshold)) continue;
+        if (!any) st.buf.assign(product(bra_size, slab_row), 0.0);
+        any = true;
+        const size_t nc = shells.dim[c], ket_size = product(nc, nd), c0 = shells.v[c].offset;
+        st.blk.resize(product(bra_size, ket_size));
+        kernel::coulomb_4c(table.d[std::max(p, q)], table.d[std::min(p, q)], omega, st.ws, st.blk.data());
+        for (size_t ia = 0; ia < na; ++ia)
+          for (size_t ib = 0; ib < nb; ++ib) {
+            size_t row = ia * nb + ib;
+            if (a < b || (a == b && ia < ib)) row = ib * na + ia;
+            double* const srow = st.buf.data() + (ia * nb + ib) * slab_row + (c0 - f0) * nd;
+            for (size_t ic = 0; ic < nc; ++ic)
+              for (size_t id = 0; id < nd; ++id) {
+                const size_t col = c == dsh && ic < id ? id * nc + ic : ic * nd + id;
+                const bool transpose = p < q || (p == q && row < col);
+                srow[ic * nd + id] = st.blk[transpose ? col * bra_size + row : row * ket_size + col];
+              }
           }
       }
+      if (any) {
+        // the pair (d, d) is in the first group only; rows d take the c != d part
+        const size_t skip = cs == dsh ? nd : 0, kf = nf - skip;
+        for (size_t r = 0; r < bra_size; ++r) {
+          const double* const S = st.buf.data() + r * slab_row;
+          double* const T = st.tmp.data() + r * n * ns;
+          la::gemm(false, false, blas_size(nf), m4, static_cast<int>(nd), 1.0, S, static_cast<int>(nd), C4 + d0 * ns,
+                   m4, 1.0, T + f0 * ns, m4, 1);
+          if (kf > 0)
+            la::gemm(true, false, static_cast<int>(nd), m4, blas_size(kf), 1.0, S + skip * nd, static_cast<int>(nd),
+                     C4 + (f0 + skip) * ns, m4, 1.0, T + d0 * ns, m4, 1);
+        }
+      }
+      cs = ce;
+    }
   }
 }
 
@@ -108,7 +133,7 @@ void transform_ket(const Setup& s, size_t a, size_t b_end, MOCoefficients c3, MO
   const size_t n = s.shells.nbf, na = s.shells.dim[a], n34 = product(c3.nmo, c4.nmo);
   const int ao = blas_size(n), m3 = blas_size(c3.nmo), m4 = blas_size(c4.nmo);
   drv::parallel_tasks(b_end, opt.nthreads, [&](size_t b, ThreadState& st) {
-    transform_fourth(s.shells, s.pairs, s.table, a, b, c4, opt.omega, s.threshold, st);
+    transform_fourth(s.shells, s.table, a, b, c4, opt.omega, s.threshold, st);
     const size_t nb = s.shells.dim[b], b0 = s.shells.v[b].offset;
     for (size_t ia = 0; ia < na; ++ia)
       for (size_t ib = 0; ib < nb; ++ib) {
