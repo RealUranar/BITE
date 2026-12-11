@@ -8,9 +8,14 @@
 //
 // All allocations are 64-byte aligned and sized in multiples of 8 doubles. Memory is NOT
 // initialised (use alloc_zero). A Workspace is not thread-safe; use one per thread.
+//
+// Debug builds only: with -DBITE_POISON_WORKSPACE every alloc() fills its memory with a quiet NaN (value 1, or
+// no value) or with -1.35e250 (-DBITE_POISON_WORKSPACE=2), so that a read of memory a kernel did not write (a
+// stale or unset SIMD lane, a reused workspace) shows up as a wrong result instead of passing by chance.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <utility>
@@ -67,6 +72,9 @@ class Workspace {
     }
     double* p = blocks_[cur_].ptr + used_;
     used_ += n;
+#ifdef BITE_POISON_WORKSPACE
+    poison(p, n);
+#endif
     return p;
   }
 
@@ -112,6 +120,17 @@ class Workspace {
   static constexpr std::size_t kMinBlock = 1 << 14;  // 128 KiB
   static constexpr std::size_t kMaxDoubles = (std::size_t{1} << 58);  // 2 EiB: never satisfiable
   static constexpr std::align_val_t kAlign{64};
+
+#ifdef BITE_POISON_WORKSPACE
+  static void poison(double* p, std::size_t n) noexcept {
+#if BITE_POISON_WORKSPACE + 0 == 2
+    const std::uint64_t bits = 0xF3DE3C0B5E6A3C1FULL;  // -1.35e250: finite, overflows when squared
+#else
+    const std::uint64_t bits = 0x7FF8DEADBEEF0BADULL;  // quiet NaN with a recognisable payload
+#endif
+    for (std::size_t i = 0; i < n; ++i) std::memcpy(p + i, &bits, sizeof bits);
+  }
+#endif
 
   void add_block(std::size_t n) {
     Block b;
