@@ -761,10 +761,9 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
     // radial weights of all nodes first, in SIMD lanes (exp by kernel::exp_neg, 2 ulp)
     const std::size_t nx = X.size();  // 32 << lev, a multiple of the SIMD width
     double rr[32 << (kRadLevels - 1)], ff[32 << (kRadLevels - 1)], fa[32 << (kRadLevels - 1)];
-    double fk[32 << (kRadLevels - 1)];  // floor_level: |f| times the condition number of the node (kRadRound)
     for (std::size_t i = 0; i < nx; i += static_cast<std::size_t>(simd::width)) {
       const simd::vd r = simd::set1(mid) + simd::set1(half) * simd::load(X.data() + i);
-      simd::vd f = simd::set1(0.0), af = simd::set1(0.0), ak = simd::set1(0.0);
+      simd::vd f = simd::set1(0.0), af = simd::set1(0.0);
       for (std::size_t k = 0; k < nt; ++k) {
         const RTerm& t = terms[k];
         if (t.E0 < -1000.0 || t.coef == 0.0) continue;
@@ -775,24 +774,31 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
         else if (t.npow == 2) e = e * (r * r);
         f = f + e;
         af = af + vabs(e);
-        if (floor_level)
-          ak = ak + vabs(e) * (simd::set1(2.0 * t.p) * vabs(d) + simd::set1(M * std::sqrt(2.0 * t.p)));
       }
       simd::store(rr + i, r);
       simd::store(ff + i, f);
       simd::store(fa + i, af);
-      if (floor_level) simd::store(fk + i, ak * r);
     }
     for (std::size_t i = 0; i < nx; ++i) {
       if (fa[i] == 0.0) continue;
       eval(rr[i], half * W[i] * ff[i], half * W[i] * fa[i], cur.data(), absv.data());
     }
     double floor_rel = 0.0;  // rounding floor relative to the absolute contributions (floor_level only)
-    if (floor_level) {
+    if (floor_level) {  // a separate pass: only at the last level of a single term (rare)
       double swa = 0.0, swk = 0.0;
       for (std::size_t i = 0; i < nx; ++i) {
+        if (fa[i] == 0.0) continue;
+        double fk = 0.0;  // |f| times the condition number of the node
+        for (std::size_t k = 0; k < nt; ++k) {
+          const RTerm& t = terms[k];
+          if (t.E0 < -1000.0 || t.coef == 0.0) continue;
+          const double d = rr[i] - t.r0;
+          const double e =
+              std::abs(t.coef) * std::exp(t.E0 - t.p * d * d) * (t.npow > 0 ? std::pow(rr[i], t.npow) : 1.0);
+          fk += e * rr[i] * (2.0 * t.p * std::abs(d) + M * std::sqrt(2.0 * t.p));
+        }
         swa += W[i] * fa[i];
-        swk += W[i] * fk[i];
+        swk += W[i] * fk;
       }
       if (swa > 0.0) floor_rel = kRadRound * std::numeric_limits<double>::epsilon() * (swk / swa);
       *rfloor = floor_rel;
@@ -811,8 +817,9 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
         if (dmax <= kRadTol * amax + atol) return true;
         return floor_level && std::max(dmax, dlast) <= floor_rel * amax + atol;  // rounding plateau
       };
-      bool ok = true;  // every segment is tested (each keeps its change for the plateau test)
-      for (int k = 0; k < nseg; ++k) ok = converged(k, k > 0 ? seg[k - 1].end : 0, seg[k].end, seg[k].atol) && ok;
+      bool ok = true;  // plateau: every segment is tested (each keeps its change for the plateau test)
+      for (int k = 0; k < nseg && (ok || plateau); ++k)
+        ok = converged(k, k > 0 ? seg[k - 1].end : 0, seg[k].end, seg[k].atol) && ok;
       if (ok) {
         std::copy(cur.begin(), cur.end(), res);
         return true;
