@@ -200,6 +200,15 @@ void nuclear_deriv_contracted(const ContractedBra& ab, std::span<const PointChar
 void nuclear_hess_contracted(const ShellView& a, const ShellView& b, Angular ang, const double* w,
                              std::span<const PointCharge> q, bool full, Workspace& ws, double aa[6], double* ac,
                              double* cc);
+/// Nuclear attraction first-derivative BLOCKS of one pair with the charges in groups (nuclear_deriv_atoms),
+/// Hermite method, rows in the row order of the pair data (= the [a][b] block):
+///   dA[x][r]          = dV[r] / dA_x, V summed over ALL charges                            [3][nrows]
+///   dC[(3 g + x)][r]  = sum_{c: group[c] == g} dV[r] / dC_{c,x}                     [ngroup (+ 1)][3][nrows]
+///   with_all: one more block g = ngroup, the sum over EVERY charge (independent of the grouping)
+/// group[c] in [0, ngroup), or -1: the charge is in no group. OVERWRITTEN. The pair needs da (kPairNeedA).
+/// Translational invariance: dV/dB = -(dA + dC[all]). A block depends only on the charges in its group.
+void nuclear_deriv_groups(const DerivPair& ab, std::span<const PointCharge> q, const int* group, int ngroup,
+                          bool with_all, Workspace& ws, double* dA, double* dC);
 
 // ---- three-centre overlap (auxiliary-shell method) ----------------------------------------------------
 template <class PairT>
