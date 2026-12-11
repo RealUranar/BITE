@@ -1669,3 +1669,66 @@ Follow-up (review): the Q_P sort used `>` on the keys, undefined behaviour in `s
 `gamma_aux_before` (`drivers/jaux_screen.hpp`) orders NaN keys last in their l group; the prefix scan stops before
 them, so they are skipped as before. Fingerprints unchanged (`bench/20261211-131220-i44-nanfix-fp`, n = 1, 1 and 8
 threads); no timing change expected (one comparison per sort step, once per call).
+
+## AKL007, 2026-12-11: `StoredJK::contract` at 8 threads: not bandwidth-bound, fold lock (I48, backlog row 13)
+
+Question (`audit/E2E_W8.md`, "W8 breakdown"): in the NoSpherA2 XCW P1_test run the contraction had efficiency 0.70
+at 8 threads (busy-time inflation 1.42, barrier idle 1.1 %); is it bound by the stream of stored integrals? Scratch
+probe (not committed): the P1_test molecule (280 functions, 3.2 GB stored, threshold 1e-12), J + K, hardware
+counters by perf_event_open inherited by the OpenMP workers (user mode; `KMP_BLOCKTIME=0`, so idle workers sleep and
+are not counted), getrusage, exclusive AKL008 / AKL011, minimum of 5 calls. "Cycles" is the user-mode cycle sum over
+all threads relative to 1 thread; "L3 miss" the share of cycles stalled on an L3 miss.
+
+| Density, placement | Threads | Time s | Read GB/s | Clock GHz | Cycles | L3 miss | Efficiency |
+|---|---|---|---|---|---|---|---|
+| core density | 1 | 0.955 | 3.4 | 3.60 | 1 | 3.3 % | - |
+| core density | 8 | 0.137 | 23.5 | 3.33 | 1.02 | 6.2 % | 0.87 |
+| core density, `OMP_PROC_BIND=close OMP_PLACES=cores` | 8 | 0.131 | 24.6 | 3.30 | 0.97 | 3.6 % | 0.92 |
+| core density | 16 | 0.075 | 43.0 | 3.26 | 1.06 | 7.1 % | 0.80 |
+| core density, 4 cores + their hyperthreads | 8 | 0.225 | 14.3 | 3.33 | 1.67 | 1.6 % | 0.53 |
+| 1e-2 D cos(0.3 (a + b)) | 8 | 0.117 | 27.6 | 3.33 | 1.02 | 6.3 % | 0.89 |
+| 1e-4 D cos(0.3 (a + b)) | 8 | 0.101 | 31.9 | 3.33 | 1.05 | 8.4 % | 0.83 |
+| 1e-6 D cos(0.3 (a + b)) | 8 | 0.089 | 36.4 | 3.34 | 1.03 | 8.4 % | 0.70 |
+
+A plain parallel sum over an array of the same 3.2 GB reads 6.7 GB/s at 1 thread, 45.6 at 8 and 71.8 at 16. The
+contraction reads the store at half that rate and still scales to 16 threads: the stream is not the limit (as the
+I46 L2-window diagnostic found at 1 thread), so cache blocking or fewer passes over it cannot pay (J and K already
+use each block once, and software prefetch was 1.02-1.10 slower in I46). With the core density the 8-thread loss is
+the all-core turbo clock (3.60 -> 3.33 GHz, factor 1.08) plus 2 % more cycles. Placement matters far more: 8 threads on
+4 cores with their hyperthread siblings take 1.65 times as long, which is how the unbound run on a shared node
+(job 2199861, `-c 16`) can show a busy-time inflation of 1.42.
+
+The difference-like densities, the regime of the incremental Fock builds that make up most of the 98 calls of the
+NoSpherA2 run (0.42 s per call at 1 thread there, 0.50 s at 1e-6 here), lost efficiency without more user cycles: at
+1e-6, 8 x wall = 0.708 thread-s against 0.548 user thread-s, so threads were blocked. Timers in a scratch build, 8
+threads: chunk compute 0.55 thread-s (1 thread 0.52), `OrderedFold::acquire` 0.03-0.04, `submit` 0.09-0.10, of which
+the folding itself (timed inside the fold) only 0.008; 5200 page faults per call against about 1000 at 1 thread.
+Cause: `acquire` allocated and value-initialised a new 0.94 MB chunk buffer (230 page faults) while holding the
+fold mutex. Under this screening the late chunks are short, so many finished buffers wait for in-order folding, new
+buffers are allocated in every call (the fold is per call), and every thread handing in or taking a buffer waited.
+
+Change: `OrderedFold::acquire` allocates outside the lock (all users: `build_jk`, `Contract3`, `StoredJK`).
+`StoredJK` folds only the parts of a chunk buffer the chunk can write (J of its bra pairs and of its rows' ket
+prefixes, the K rows of its bra shells: on P1_test 60 % of J and 47 % of the K rows on average) and the folder clears
+them, so buffers need no zeroing pass (`PartFold` in `stored_jk.cpp`). Results bit-identical: the 110 outputs of the
+I41 comparison set (water cc-pVTZ, benzene / decane / P1_test def2-SVP, ethane def2-TZVP; J, K, J + K, screening off,
+difference density, two non-symmetric densities; 1 and 8 threads) equal those of the old build (a skipped addition
+of +0.0 cannot change a sum that starts at +0.0). Probe, 1e-6, 8 threads, two rounds: old 0.0923 / 0.0909 s, lock
+change alone 0.0767 / 0.0736, both 0.0725 / 0.0722; core density and 1e-4 unchanged within 3 %, 1 thread unchanged.
+New bench case `StoredJK contract J+K dD 1e-6 P1_test/def2-SVP` (the base tree got the same case,
+`claude/i48-storedjk-bw-base` e998053).
+
+`ab.sh`, AKL011 shared node (an exclusive one would have started after more than 1 h), n = 10, old = integration-w9
+7e810cf plus the bench case, `bench/20261211-161923-i48-sjk`; new / old with 95 % interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| J + K dD 1e-6 P1_test def2-SVP | 0.992 [0.985, 1.000] (0.487 -> 0.481 s) | 0.815 [0.805, 0.826] (0.0833 -> 0.0678 s) |
+| J + K P1_test def2-SVP | 0.993 [0.985, 1.001] (0.941 -> 0.935 s) | 0.990 [0.979, 1.002] (0.131 -> 0.130 s) |
+| J + K benzene def2-SVP / water cc-pVTZ | 0.988 / 0.989 | 0.984 / 0.958 |
+| J only, K only, `nonsymmetric_k` rows (benzene, water) | 0.986-0.994, water J only 1.048 [1.021, 1.076] slower (1.64 -> 1.71 ms) | 0.922-0.992 |
+
+20 of 24 rows faster, 3 no difference, 1 slower (the 1.6 ms water J-only call at 1 thread; not investigated).
+8-thread efficiency of the difference-density case 0.73 -> 0.89. `build_jk` (shares the `OrderedFold` change), exclusive AKL008, n = 10, `bench/20261211-162516-i48-bjk`: the four
+`build_jk nonsymmetric_k` rows (benzene def2-SVP, 1 and 8 threads) 1.001-1.010, three inside the interval, one
+1.007 [1.001, 1.014]: no change beyond 1 % (one symmetric core density: few buffers wait, few are allocated).
