@@ -1660,3 +1660,8 @@ mode as a template parameter (27 row functions) 0.790 / 0.781 against 0.782 / 0.
 
 23 of 30 rows faster, none slower. Quick exclusive-node run (AKL008, n = 3): P1_test 0.782 [0.766, 0.799] and
 0.808 [0.756, 0.864].
+The slab was first allowed the size of the scratch it fills (per-thread scratch up to twice the old
+bound); it is now capped at an eighth of that bound (or one maxdim^4 block), which changes neither case's grouping
+(cap >= nbf for every ket shell). Re-run benzene (ia\|jb), n = 10, AKL010 shared node at load 24-26
+(`bench/20261211-131038-i35-moeri-cap`): 0.872 [0.850, 0.894] at 1 thread, 0.886 [0.855, 0.918] at 8; same code
+path for this case, so the 1-thread difference to 0.797 is the busier node.

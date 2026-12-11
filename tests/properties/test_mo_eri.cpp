@@ -81,6 +81,30 @@ TEST_CASE("mo_eri: path choice bounds the symmetric pass's high buffer and its B
   CHECK(drv::mo_eri_plan(1, 4, over - 1, 4 * (over - 1)).symmetric);
 }
 
+TEST_CASE("mo_eri: the fourth-index slab stays within its bound for any shell sizes") {
+  // transform_fourth groups c shells greedily (a group takes the next shell while the function count stays within
+  // the cap; the first shell always) and holds bra_size * group * nd doubles; bra_size <= maxdim^2.
+  for (std::size_t d : {1, 3, 5, 7, 10, 15, 21})
+    for (std::size_t nbf : {1, 7, 58, 114, 600})
+      for (std::size_t nmo4 : {1, 2, 9, 93, 600})
+        for (std::size_t nd = 1; nd <= d; ++nd) {
+          const std::size_t cap = drv::mo_eri_slab_functions(d, nbf, nmo4, nd);
+          CHECK(cap >= d);
+          std::size_t worst = 0;
+          for (std::size_t seed = 0; seed < 4; ++seed) {  // shell sizes 1..d in several patterns
+            std::size_t nf = 0;
+            for (std::size_t i = 0; i < 64; ++i) {
+              const std::size_t dim = 1 + (i * (seed + 1) + seed) % d;
+              if (nf > 0 && nf + dim > cap) nf = 0;
+              nf += dim;
+              worst = std::max(worst, nf);
+            }
+          }
+          CHECK(d * d * worst * nd <= drv::mo_eri_slab_bound(d, nbf, nmo4));
+          CHECK(drv::mo_eri_slab_bound(d, nbf, nmo4) <= std::max(d * d * d * d, d * d * nbf * nmo4 / 8));
+        }
+}
+
 TEST_CASE("mo_eri: nmo2 = 1 with many first-index columns (fallback path) agrees with the symmetric path") {
   // Cartesian g shell (15 functions) plus an s shell; nmo1 = 1200, nmo2 = 1, nmo3 = nmo4 = 16 takes the
   // shell-ordered path (checked above for these extents); the first 8 columns alone take the symmetric pass.
