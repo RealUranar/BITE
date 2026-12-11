@@ -467,6 +467,30 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   l = 8) and against libcint `int3c2e_ipip1` / `ipvip1` / `ip1ip2` / `ipip2` (`docs/verification.md`).
   The other Hessian classes are planned (conventions.md section 6).
 
+* Second derivatives (`hessians.hpp`): `overlap_hessian(b, W)` and `kinetic_hessian(b, D)` return
+  `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}` (and the same with `T`) as a `[3 natom][3 natom]` row-major matrix,
+  `out[(3A + x)*3*natom + 3B + y]`, at fixed weights, with the conventions of the gradient helpers (`Shell::atom`,
+  both triangles of the matrix used as given, `l <= 8`). The result is exactly symmetric, its row sums over the atoms
+  vanish to rounding, and it is bit-identical for every thread count. Every shell pair on two different atoms is
+  computed (no screening). Checked against finite differences of `overlap_gradient` / `kinetic_gradient` and
+  libcint's `int1e_ipipovlp`, `ipovlpip`, `ipipkin`, `ipkinip` (`docs/verification.md`). Other second-derivative
+  entry points (Coulomb classes, ECP, RI-J/K) are planned with the same layout.
+* `nuclear_hessian(b, q, D, qatom)` returns `sum D_{mu nu} d2V_{mu nu}/dR_{A x} dR_{B y}` for
+  `V = -sum_k q_k/|r - C_k|`, same layout and rules, with the charge conventions of `nuclear_gradient`: charge `k`
+  moves with atom `qatom[k]` (empty `qatom`: atom `k`; `-1`: fixed, its rows and columns dropped). It contains the
+  function-function, function-charge and charge-charge blocks; with every charge on an atom the row sums vanish to
+  rounding. Point charges only (no omega, no finite nucleus, as `nuclear_gradient`). The charge-charge block of a
+  charge alone on its atom is `-q_k` times `contract_point_potential_hessian(b, C_k, D)`, contact term included.
+  About 2.5 x `nuclear_gradient` (`docs/benchmarks.md`).
+
+```cpp
+    std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]
+    const std::vector<double> HS = bite::overlap_hessian(basis, W);   // sum W d2S
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] -= HS[e];         // d2/dR2 of Tr(D T) - Tr(W S)
+    const std::vector<double> HV = bite::nuclear_hessian(basis, q, D); // nuclei q[k] on atom k
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] += HV[e];         // ... + Tr(D V)
+```
+
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
 
