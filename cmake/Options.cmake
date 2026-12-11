@@ -217,7 +217,9 @@ function(bite_apply_options tgt)
       target_compile_options(${tgt} PRIVATE $<$<CONFIG:Release,RelWithDebInfo>:-O3>)
     endif()
     if(BITE_ARCH STREQUAL "x86-64-v3")
-      target_compile_options(${tgt} PRIVATE -march=x86-64-v3)
+      if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x64|i[3-6]86)$")
+        target_compile_options(${tgt} PRIVATE -march=x86-64-v3)
+      endif()   # other CPUs (ARM64 with an explicit -DBITE_ARCH=x86-64-v3): no -march, as for BITE_ARCH=portable
     elseif(BITE_ARCH STREQUAL "native")
       if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         target_compile_options(${tgt} PRIVATE -mcpu=native)   # AppleClang rejects -march=native on arm64

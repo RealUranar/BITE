@@ -226,3 +226,7 @@ As a benchmark reference: these are grid and SCF-driver techniques, so they are 
   state that slows the caller (MKL threads are set per call and restored; BITE and MKL share the one Intel OpenMP
   runtime). The 2.06 s against 2.31 s (section means, n = 6) is not reproduced in isolation. If it returns: same DUSK
   binary, only `b_tensor_pairs` swapped, interleaved rounds.
+
+## ARM64 / NEON (i49, 2026-12-11; open, needs ARM hardware)
+
+The library compiles for aarch64 (see "Portability status" in `implementation.md`) but has no tuned ARM path. `math/simd.hpp` uses 2-lane GNU vectors (128 bit) there; the AVX2-only helpers (`floor`, gather, `any`/`all` mask tests, 2x4 transposes) fall back to lane loops, and the Boys / Hermite batches are written for 4 lanes. Ideas, none measured: try `BITE_SIMD_WIDTH=4` (two NEON registers per vector, clang splits it) against 2; NEON/SVE specialisations of the lane-loop helpers (`vrndmq_f64` for floor, `vmaxvq`-style mask reduction); check that `-ffp-contract=off` plus explicit `fmadd` still yields `fmla`; Apple M-series prefers `-mcpu=apple-m1` over `native` in cross builds. Measure first on a real ARM node with `ab.sh`; the x86 numbers do not transfer.

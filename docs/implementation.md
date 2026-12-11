@@ -1911,3 +1911,16 @@ function(bite_apply_options tgt)
 **Error.** Bit-identical results are claimed for different thread counts of one build, not between builds with different compiler, `BITE_ARCH` or OpenMP setting (`docs/guide.md` §7).
 
 **Effect.** All numbers in `docs/benchmarks.md` were measured with clang-cl 22.1.8, RelWithDebInfo, `x86-64-v3`, `-ffp-contract=off`, Intel OpenMP. No comparison against other settings is recorded.
+
+## Portability status
+
+Checked 2026-12-11 (BITE issue #4, i49) by cross-compiling only; nothing was run on ARM64 or macOS.
+
+**Command.** clang++ 22 on x86-64 Linux, `--target=aarch64-linux-gnu -fsyntax-only -std=c++20 -Wall -Wextra -ffp-contract=off -O2`, include paths `include`, the generated directory and `src`, with the host libstdc++ 11 headers and glibc headers. The glibc headers of the host are x86-64 ones, so two shim headers were put first on the include path: an empty `gnu/stubs-32.h` and a `bits/wordsize.h` defining `__WORDSIZE 64`. Without the second one `uintptr_t` becomes 32 bit and every pointer cast fails, which is an artefact of the host headers, not of the sources. Configuration as verify config C (`BITE_OPENMP=OFF`, `BITE_BLAS=NONE`).
+
+**Result.** All 55 translation units of `src/` and the 66 test translation units compile with 0 errors and 0 warnings, for the default width (2 lanes, GNU vectors lowered to NEON) and for `-DBITE_SIMD_WIDTH=1` (scalar) and `-DBITE_SIMD_WIDTH=4` (src only). Nothing x86-specific is reachable: the AVX2 intrinsics in `math/simd.hpp` sit behind `BITE_SIMD_WIDTH == 4 && __AVX2__`, `malloc.h` is included for MSVC only, `release_memory` and `/proc/self/cgroup` code is under `__linux__`, aligned allocation uses `posix_memalign`, `BITE_HOT_ALIGN` is `__attribute__((aligned(64)))`, FMA is detected with `__aarch64__`, and there is no `long double` in the library (only in a test reference). `-march=x86-64-v3` is now only passed on x86 CPUs (an explicit `-DBITE_ARCH=x86-64-v3` on ARM64 used to give a compiler error); the default on ARM is already `portable`, and `native` on Apple silicon uses `-mcpu=native`.
+
+**Not covered (needs real hardware or an SDK).**
+- macOS: no Apple SDK or libc++ on the cluster, so `--target=arm64-apple-macos` cannot be checked (against glibc headers it fails in system headers only). Untested: AppleClang with `BITE_BLAS=ACCELERATE`, `BITE_OPENMP=SYSTEM` (libomp from Homebrew), the Accelerate LAPACKE availability, `bench/main.cpp` (needs the libcint adapter; its affinity code is `__linux__` only, CPU brand falls back to "unknown" off Linux and Windows).
+- Linking and running: no `qemu-aarch64` on the cluster (checked), so no statically linked test was run. Numerical behaviour on ARM (FMA fused in `fmadd` through `__builtin_fma`, denormals, `libm` `exp`/`erf` differences) is unverified; tests with tight bitwise comparisons between the scalar and vector routes should be run first.
+- Performance: there is no hand-written NEON path; the 2-lane GNU vector code relies on the compiler. See `optimization-backlog.md`.
