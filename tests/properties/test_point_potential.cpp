@@ -374,3 +374,28 @@ TEST_CASE("PointPotentialPlan: argument checks, empty basis, move") {
   CHECK_NOTHROW((PointPotentialPlan{high}));
   CHECK_THROWS_AS((PointPotentialPlan{high, true}), std::invalid_argument);
 }
+
+TEST_CASE("PointPotentialPlan: a moved-from plan is empty and refuses every call") {
+  const Basis b = load_basis(h2(), "sto-3g");
+  const Vec points{0.1, 0.2, 0.3};
+  const Vec f(b.nbf(), 0.5);
+  PointPotentialPlan plan(b, true);
+  CHECK(plan.valid());
+  CHECK(static_cast<bool>(plan));
+  PointPotentialPlan other(std::move(plan));
+  CHECK(other.valid());
+  CHECK_FALSE(plan.valid());  // NOLINT(bugprone-use-after-move): tested on purpose
+  CHECK_FALSE(static_cast<bool>(plan));
+  CHECK_FALSE(plan.has_gradient());
+  CHECK(plan.memory_bytes() == 0);
+  CHECK_THROWS_AS((void)plan.basis(), std::invalid_argument);
+  Vec out(b.nbf() * b.nbf()), G(b.nbf()), ga(6), gp(3);
+  CHECK_THROWS_AS(point_potential(plan, 1, points.data(), out.data()), std::invalid_argument);
+  CHECK_THROWS_AS(point_potential(plan, points), std::invalid_argument);
+  CHECK_THROWS_AS(contract_point_potential(plan, 1, points.data(), f.data(), G.data()), std::invalid_argument);
+  CHECK_THROWS_AS(contract_point_potential(plan, points, f), std::invalid_argument);
+  CHECK_THROWS_AS(contract_point_potential_gradient(plan, points, f, f, ga, gp), std::invalid_argument);
+  plan = std::move(other);  // a moved-from plan can be assigned again
+  CHECK(plan.valid());
+  CHECK(bit_equal(point_potential(plan, points), point_potential(b, points)));
+}

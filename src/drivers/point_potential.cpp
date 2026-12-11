@@ -50,7 +50,10 @@ struct PointPotentialPlan::Impl {
   Impl(const Basis& b, bool with_gradient, const ExecOptions& opt);
 };
 
-const PointPotentialPlan::Impl& plan_impl(const PointPotentialPlan& p) noexcept { return *p.impl_; }
+const PointPotentialPlan::Impl& plan_impl(const PointPotentialPlan& p) {
+  if (!p.impl_) throw std::invalid_argument("bite::PointPotentialPlan: empty (moved-from) plan");
+  return *p.impl_;
+}
 
 namespace {
 
@@ -558,9 +561,10 @@ PointPotentialPlan::~PointPotentialPlan() = default;
 PointPotentialPlan::PointPotentialPlan(PointPotentialPlan&&) noexcept = default;
 PointPotentialPlan& PointPotentialPlan::operator=(PointPotentialPlan&&) noexcept = default;
 
-const Basis& PointPotentialPlan::basis() const noexcept { return impl_->basis; }
-bool PointPotentialPlan::has_gradient() const noexcept { return impl_->gradient; }
+const Basis& PointPotentialPlan::basis() const { return plan_impl(*this).basis; }
+bool PointPotentialPlan::has_gradient() const noexcept { return impl_ && impl_->gradient; }
 std::size_t PointPotentialPlan::memory_bytes() const noexcept {
+  if (!impl_) return 0;
   size_t d = 0;
   for (const auto& a : impl_->arena) d += a->capacity();
   return sizeof(double) * d + sizeof(drv::PairEnvelope) * impl_->env.size() +

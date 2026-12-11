@@ -109,7 +109,8 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
 /// (a COSX build per SCF iteration in small batches, electrostatic potentials point by point).
 /// The plan keeps its own copy of the basis. The data do not depend on omega or the screening threshold, which
 /// stay per call (ExecOptions of each call). Immutable after construction: one plan may be used by several threads
-/// at once. Move-only.
+/// at once. Move-only; a moved-from plan is empty (valid() false): its accessors basis() and the overloads below
+/// throw std::invalid_argument, has_gradient() is false and memory_bytes() 0. Assign a new plan to reuse it.
 class PointPotentialPlan {
  public:
   /// with_gradient: also build the derivative pair data for contract_point_potential_gradient (then every shell
@@ -119,17 +120,22 @@ class PointPotentialPlan {
   PointPotentialPlan(PointPotentialPlan&&) noexcept;
   PointPotentialPlan& operator=(PointPotentialPlan&&) noexcept;
 
-  const Basis& basis() const noexcept;
+  /// False only for a moved-from plan.
+  bool valid() const noexcept { return impl_ != nullptr; }
+  explicit operator bool() const noexcept { return valid(); }
+
+  /// std::invalid_argument for a moved-from plan.
+  const Basis& basis() const;
   bool has_gradient() const noexcept;
   /// Bytes held by the pair data (about the sum of the per-call chunks of the overloads without a plan; the
   /// gradient data add several times more).
-  std::size_t memory_bytes() const noexcept;
+  std::size_t memory_bytes() const noexcept;  ///< 0 for a moved-from plan
 
   struct Impl;  ///< implementation detail (opaque)
 
  private:
   std::unique_ptr<const Impl> impl_;
-  friend const Impl& plan_impl(const PointPotentialPlan&) noexcept;
+  friend const Impl& plan_impl(const PointPotentialPlan&);
 };
 
 /// point_potential with the plan's basis and pair data. Same layout and results as the overload with a Basis.

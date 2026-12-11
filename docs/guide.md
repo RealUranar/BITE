@@ -645,7 +645,9 @@ for (const auto& batch : batches)                                   // any numbe
 The results are bit-identical to the calls with the basis, for every `omega`, screening threshold and thread
 count, because the calls form the same pair list and chunks and only skip the rebuild. The plan copies the basis.
 `omega` and screening stay per call. One plan can be used by several threads at once; it is never changed after
-construction. `with_gradient = true` also keeps the derivative pair data for
+construction. It is move-only; a moved-from plan is empty (`valid()` and `operator bool` are false,
+`has_gradient()` is false, `memory_bytes()` is 0) and every call with it, and `basis()`, throws
+`std::invalid_argument`. `with_gradient = true` also keeps the derivative pair data for
 `contract_point_potential_gradient` (all shells `l <= 9`). The plan holds the pair data of every shell pair,
 reported by `memory_bytes()` (benzene / def2-SVP: 4 MB, 33 MB with the gradient data); a call without a plan
 builds at most 256 MiB of them at a time. Building a plan costs about as much as three to four calls' rebuilds
