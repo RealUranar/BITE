@@ -16,6 +16,7 @@
 #include "bite/point_potential.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -61,6 +62,7 @@ using Plan = PointPotentialPlan::Impl;
 
 constexpr size_t kBlock = 128;                       // points per task
 constexpr size_t kChunkDoubles = size_t{1} << 25;    // estimated pair-data doubles built at a time (256 MiB)
+std::atomic<size_t> g_chunk_doubles{kChunkDoubles};  // test hook drv::set_point_potential_chunk_doubles
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kHessianShifts[][3] = {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}};
 
@@ -115,6 +117,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
   std::vector<drv::Envelope> env(tau > 0.0 && !plan ? ns : 0);
   for (size_t s = 0; s < env.size(); ++s) env[s] = drv::shell_envelope(S.v[s], S.ang);
   std::vector<PairInfo> pairs;
+  const size_t chunk_cap = g_chunk_doubles.load(std::memory_order_relaxed);
   std::vector<size_t> chunk{0};
   size_t acc = 0;
   for (size_t i = 0; i < ns; ++i)
@@ -125,7 +128,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
       if (tau > 0.0 && pe.S * 2.0 * std::sqrt(pe.p / kPi) * fglob < tau) continue;
       pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), pe});
       acc += sz(S.v[i].nprim * S.v[j].nprim * md::nherm(S.v[i].l + S.v[j].l)) * (S.dim[i] * S.dim[j] + 4);
-      if (acc >= kChunkDoubles) {
+      if (acc >= chunk_cap) {
         chunk.push_back(pairs.size());
         acc = 0;
       }
@@ -415,6 +418,7 @@ void gradient_run(const Basis& basis, std::span<const double> points, std::span<
   if (np == 0 || n == 0) return;
 
   std::vector<ShellPair> pairs;
+  const size_t chunk_cap = g_chunk_doubles.load(std::memory_order_relaxed);
   std::vector<size_t> chunks{0};
   size_t used = 0;
   for (size_t i = 0; i < S.size(); ++i)
@@ -423,11 +427,11 @@ void gradient_run(const Basis& basis, std::span<const double> points, std::span<
       // Approximate storage for the base pair and combined derivative view.
       const size_t cost = detail::result_size(
           {sz(a.nprim), sz(b.nprim), sz(md::nherm(a.l + b.l + 1)), 7, S.dim[i] * S.dim[j] + 8});
-      if (used && cost > kChunkDoubles - used) {
+      if (used && cost > chunk_cap - used) {
         chunks.push_back(pairs.size());
         used = 0;
       }
-      used += std::min(cost, kChunkDoubles);
+      used += std::min(cost, chunk_cap);
       pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
     }
   chunks.push_back(pairs.size());
@@ -603,6 +607,10 @@ void contract_point_potential_gradient(const PointPotentialPlan& plan, std::span
   if (!p.gradient)
     throw std::invalid_argument("bite::contract_point_potential_gradient: plan built without with_gradient");
   gradient_run(p.basis, points, left, right, basis_gradient, point_gradient, opt, &p);
+}
+
+void drv::set_point_potential_chunk_doubles(std::size_t doubles) {
+  g_chunk_doubles.store(doubles ? doubles : kChunkDoubles, std::memory_order_relaxed);
 }
 
 }  // namespace bite
