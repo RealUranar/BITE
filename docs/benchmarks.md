@@ -214,6 +214,111 @@ data per call), and drivers at 8 threads (ms).
 | benzene/def2-SVP coulomb_4c_gradient J+K @1t | 18 | 3239 | 14649 | 0.221 | 0.219 – 0.223 | faster |
 | benzene/def2-SVP coulomb_4c_gradient J+K @8t | 18 | 482 | 2080 | 0.23 | 0.226 – 0.235 | faster |
 
+## Second derivatives (`hessians.hpp`, indicative)
+
+Each Hessian helper against the gradient helper of the same class on the same weights (full 3N x 3N output), and the
+per-atom derivative matrices of `nuclear_deriv_atoms` / `ecp_deriv_atoms` against `nuclear_gradient` / `ecp_gradient`
+(`ecp_hessian` and `ecp_deriv_atoms` live in `ecp.hpp`). None of these is an `ab.sh` run
+(there is no old side); they place the cost in units of the gradient. A 5-point finite difference of a gradient needs
+12 N gradients.
+
+### One-electron Hessians against the gradients (AKL007, 2026-12-11)
+
+`overlap_hessian` / `kinetic_hessian` (full 3N x 3N, random non-symmetric weights, spherical) against
+`overlap_gradient` / `kinetic_gradient` on the same weights, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160,
+16 cpus reserved, `OMP_PROC_BIND=close`), commit c55b3f1:
+
+| Molecule | threads | overlap gradient / Hessian (ms) | ratio | kinetic gradient / Hessian (ms) | ratio |
+|---|---|---|---|---|---|
+| benzene/def2-TZVP (222) | 1 | 2.55 / 3.61 | 1.41 | 4.79 / 4.55 | 0.95 |
+| benzene/def2-TZVP (222) | 8 | 0.35 / 0.55 | 1.56 | 0.75 / 0.69 | 0.93 |
+| decane/def2-SVP (250) | 1 | 3.55 / 5.82 | 1.64 | 7.54 / 7.47 | 0.99 |
+| decane/def2-SVP (250) | 8 | 0.47 / 0.85 | 1.82 | 0.98 / 1.04 | 1.06 |
+| decane/def2-TZVP (442) | 1 | 10.6 / 17.3 | 1.63 | 19.6 / 19.9 | 1.01 |
+| decane/def2-TZVP (442) | 8 | 1.32 / 2.34 | 1.76 | 2.72 / 2.90 | 1.07 |
+
+One Gauss-Hermite pass per shell pair gives all six second-derivative components (pairs on one atom skipped); the
+kinetic gradient builds its derivative from the l+-1 auxiliary shells and is not cheaper. The Hessian pass has no
+compile-time specialisation for l <= 3 (the gradient's overlap pass has); at these ratios that is not worth a backlog row.
+
+### Nuclear-attraction Hessian against the gradient (AKL007, 2026-12-11)
+
+`nuclear_hessian` (full 3N x 3N, nuclei as charges, random non-symmetric density, spherical) against `nuclear_gradient`
+on the same density, minimum of 7 calls, Slurm node AKL050 (Xeon Platinum 8160, 16 cpus reserved,
+`OMP_PROC_BIND=close`), commit 6943b21:
+
+| Molecule | threads | gradient (ms) | Hessian (ms) | ratio |
+|---|---|---|---|---|
+| benzene/def2-TZVP (222) | 1 | 31.9 | 58.7 | 1.84 |
+| benzene/def2-TZVP (222) | 8 | 4.50 | 8.64 | 1.92 |
+| decane/def2-SVP (250) | 1 | 65.1 | 155.4 | 2.39 |
+| decane/def2-SVP (250) | 8 | 9.05 | 22.4 | 2.48 |
+| decane/def2-TZVP (442) | 1 | 176.4 | 428.1 | 2.43 |
+| decane/def2-TZVP (442) | 8 | 24.4 | 61.7 | 2.53 |
+
+Per (primitive pair, charge) the Hessian evaluates R to order L + 2 (the gradient: L + 1) and contracts it into 15
+numbers (d2/dA dC: 9, d2/dC2: 6) instead of 3, plus one d2/dA2 contraction per primitive pair over the summed R. The
+contracted second-derivative bra is built per primitive pair from the cartesian 1-D tables (no compile-time
+specialisation). At 2.5 x the gradient for 3N x 3N output this is inside the design estimate and has no backlog row.
+
+### `coulomb_2c_hessian` against the gradient (AKL007, 2026-12-11)
+
+decane (32 atoms) / def2-universal-jkfit (382 shells, 1146 functions), random c, c2, best of 5, one Slurm job on a
+shared Xeon Platinum 8160 node (16 cpus = 8 cores with their hyperthreads), commit of S6-1: `coulomb_2c_hessian`
+58.5 ms at 1 thread and 8.4 ms at 8 threads, against `coulomb_2c_gradient` 42.9 ms and 6.1 ms: the Hessian costs
+1.36 and 1.39 gradients. A 5-point finite difference of the gradient needs 12 x 32 = 384 gradients (16 s at 1 thread).
+Not an `ab.sh` run (no old side); `properties.test_hessian_coulomb_2c` "timing" case (`--no-skip`).
+
+### `coulomb_3c_hessian` against the gradient (AKL007, 2026-12-11)
+
+decane (32 atoms) def2-SVP (250 functions) / def2-universal-jkfit (1146 functions), random D and c, best of 2 (1
+thread) / 3 (8 threads), one Slurm job on an exclusive Xeon Platinum 8160 node (AKL008, OMP_PROC_BIND=close), S6-4:
+`coulomb_3c_hessian` 2132 ms at 1 thread and 304 ms at 8 threads, against `coulomb_3c_gradient` 1114 ms and 154 ms
+(default screening) or 1273 ms and 176 ms (screening off): the Hessian costs 1.91 / 1.98 screened and 1.68 / 1.73
+unscreened gradients (it screens nothing). A 5-point finite difference needs 12 x 32 = 384 gradients (428 s at 1
+thread). Same job, `coulomb_2c_hessian` 1.34 / 1.36 gradients. `properties.test_hessian_coulomb_3c` "timing" case
+(`--no-skip`).
+
+### Per-atom nuclear-attraction derivative matrices against the gradient (AKL007, 2026-12-11)
+
+`nuclear_deriv_atoms` (nuclei as charges, spherical) against `nuclear_gradient` (random non-symmetric density),
+decane/def2-SVP (32 atoms, 250 functions), minimum of 7 calls (3 for the per-atom loop), exclusive Slurm node AKL008
+(Xeon Platinum 8160, `OMP_PROC_BIND=close`), skipped test case `timing: nuclear_deriv_atoms` at 19c012e:
+
+| threads | gradient (ms) | all 32 atoms in one call (ms) | ratio | one atom per call, 32 calls (ms) |
+|---|---|---|---|---|
+| 1 | 51.6 | 102.7 | 1.99 | 642 |
+| 8 | 7.13 | 16.9 | 2.37 | 123 |
+
+The output is `3 natom nbf^2` doubles: 48 MB for all atoms of decane/def2-SVP, 1.5 MB per atom. Per (primitive pair,
+charge) the work is that of the gradient (R of order L + 1); instead of contracting with the density, the summed R
+of each listed atom goes through one product with the Hermite-to-AO table of the pair (`3 nherm(L) nrows` per atom
+and primitive pair). At 8 threads part of the time is writing the 48 MB (an earlier run at 03adf34, which also
+evaluated every charge for every pair, took 14.4 ms). A call for one atom visits every shell pair but evaluates only
+the charges on that atom for pairs without a shell there, about 0.4 gradients per atom; batches of several atoms
+amortise the pair setup. No backlog row.
+
+### ECP Hessian and per-atom ECP derivative matrices against the gradient (AKL007, 2026-12-11)
+
+`ecp_hessian` (full 3N x 3N) and `ecp_deriv_atoms` (all atoms in one call) against `ecp_gradient` (random
+non-symmetric density, spherical), iodobenzene/def2-TZVP + ECP28MWB on I (12 atoms, 266 functions; the DUSK case of
+`bench/scf_cases_ecp.hpp`), minimum of 5 calls (3 for `ecp_deriv_atoms`), exclusive Slurm node AKL008 (Xeon Platinum
+8160, `OMP_PROC_BIND=close`), skipped test case `timing: ecp_hessian ...` of `test_ecp_hessian.cpp` at 960982d.
+Neither new function screens; the ratios are against the gradient with default screening / screening off:
+
+| threads | gradient (ms), default / off | `ecp_hessian` (ms) | ratio | `ecp_deriv_atoms` (ms) | ratio (off) |
+|---|---|---|---|---|---|
+| 1 | 3130 / 3273 | 6884 | 2.20 / 2.10 | 3168 | 0.97 |
+| 8 | 446 / 471 | 1056 | 2.37 / 2.24 | 466 | 0.99 |
+
+Per (shell pair, centre) with both functions off the ECP centre the Hessian kernel integrates nine primitive blocks
+(degrees la + lb + 2 down to la + lb - 2) per radial integral against four in the gradient, on angular rules of one
+degree more, with five projection degrees per shell instead of three; pairs with a function on the I centre need only
+the other function's block (two calls). Memory: the accumulator's chunk buffers are 128 x 666 doubles (0.7 MB); the
+peak RSS of the process rose by 24 MB (1 thread) and 164 MB (8 threads) over the gradient runs, mainly the per-thread
+angular-table caches of the higher projection degrees (at most 64 MiB per thread, as for `ecp`); the `ecp_deriv_atoms`
+output is 20 MB (`3 natom nbf^2` doubles) and its work that of one unscreened gradient. No backlog row.
+
 ## Density-contracted drivers (suite `contracted`)
 Sizes: decane/def2-SVP nbf 250, naux 1146; benzene/def2-TZVP nbf 222, naux 558; benzene/def2-SVP nbf 114.
 Times in ms.

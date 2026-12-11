@@ -447,6 +447,72 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   drivers `coulomb_3c_deriv_*`, `overlap_3c_deriv_*` and `coulomb_4c_deriv` write a block as zeros if a rigorous bound of
   every derivative element is below the threshold. The one-electron and `coulomb_2c` derivative drivers, the engine and
   the other gradient helpers compute every block. Results are bit-identical for every thread count.
+* Second derivatives (`hessians.hpp`): contracted nuclear Hessians, result `[3 natom][3 natom]` row-major,
+  `out[(3A+x)*3natom + 3B+y]` = `d^2 E / dR_{A,x} dR_{B,y}` at fixed weights, with the conventions of the gradient
+  helpers (total derivatives with respect to atom positions through `Shell::atom`, both triangles of a weight matrix
+  used as given), shells `l <= 8`. Every result is exactly symmetric, its row sums over the atoms vanish to rounding
+  when every centre is on an atom, and it is bit-identical for every thread count. No screening (`opt.screening` is
+  ignored). Each has a C entry point `bite_<name>_hessian` with the arguments of the matching `bite_<name>_gradient`
+  and `nout >= 9 natom^2`. Costs are in units of the matching gradient (`docs/benchmarks.md`, a 5-point finite
+  difference needs 12 natom gradients); each is checked against 5-point finite differences of the gradient and
+  against libcint's second-derivative integrals (`docs/verification.md`).
+  * `overlap_hessian(b, W)` = `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}`, `kinetic_hessian(b, D)` the same with
+    `T`. One Gauss-Hermite pass per shell pair on two atoms gives all six components; about 1.4 to 1.8 (overlap) and
+    1.0 (kinetic) gradients.
+  * `nuclear_hessian(b, q, D, qatom)` = `sum D_{mu nu} d2V_{mu nu}/dR_{A x} dR_{B y}` for
+    `V = -sum_k q_k/|r - C_k|`, with the charge conventions of `nuclear_gradient`: charge `k` moves with atom
+    `qatom[k]` (empty `qatom`: atom `k`; `-1`: fixed, its rows and columns dropped). It contains the
+    function-function, function-charge and charge-charge blocks. Point charges only (no omega, no finite nucleus,
+    as `nuclear_gradient`). The charge-charge block of a charge alone on its atom is `-q_k` times
+    `contract_point_potential_hessian(b, C_k, D)`, contact term included. About 1.8 to 2.5 gradients.
+  * `coulomb_2c_hessian(aux, c, c2)` = `sum_PQ c_P c2_Q d^2(P|Q)` (any `opt.omega`; with `c2 = c` it is
+    `c^T M^xy c`, which enters the RI-J Hessian as `-1/2 c^T M^xy c`). About 1.4 gradients.
+  * `coulomb_3c_hessian(orb, aux, D, c)` = `sum_mnP D_mn c_P d^2(mn|P)` (the RI-J three-index term at fixed D and
+    c; D as in `coulomb_3c_gradient`: not required symmetric, every ordered pair counts; orb and aux of one Angular
+    type; any `opt.omega`). The density is contracted into the second-derivative bra once per orbital shell pair and
+    the coefficients into the ket per auxiliary shell; only the AA, AC and CC centre pairs are computed, the rest by
+    translational invariance. No memory beyond the per-thread workspaces and the accumulator's chunk buffers. About
+    2 screened `coulomb_3c_gradient` calls (it screens nothing).
+  * `ecp_hessian(b, centers, D)` (`ecp.hpp`) = `sum D_{mu nu} d2U_{mu nu}/dR_{A x} dR_{B y}` for the semi-local
+    ECP `U`, with the atom mapping of `ecp_gradient`: centre `C` moves with `EcpCenter::atom` (`-1`: fixed, its rows
+    and columns dropped; `make_ecp` sets the atom), and a function on the ECP centre (same atom and position) moves
+    with it. Function-function, function-centre and centre-centre blocks; the radial quadrature and its convergence
+    criterion are those of `ecp`. About 2.2 `ecp_gradient` calls (iodobenzene/def2-TZVP, 1 and 8 threads). C:
+    `bite_ecp_hessian` (arguments of `bite_ecp_gradient`).
+
+* Per-atom first-derivative matrices for CPHF right-hand sides (`hessians.hpp`):
+  `nuclear_deriv_atoms(b, q, qatom, atoms)` returns `out[k][x][mu][nu] = dV_{mu nu}/dR_{atoms[k], x}`
+  (`[atoms.size()][3][nbf][nbf]`, `out` overwritten), with the charge conventions of `nuclear_gradient`: the
+  functions of the atom and the charges on it move, so the operator-centre term is included (`nuclear_deriv` is the
+  function part only). Each matrix is exactly symmetric; `sum D_{mu nu} out[k][x]` is
+  `nuclear_gradient(b, q, D, qatom)[3 atoms[k] + x]` to rounding (at most 1.7e-14 relative in the tests), and the
+  sum over every atom vanishes unless charges are fixed (then it is minus their charge derivative). `atoms` is any
+  list of atom indices (order and repeats kept; an atom without shells and charges gives zeros); results are
+  bit-identical for every thread count and do not depend on which other atoms are listed, so batches of atoms can
+  bound the memory: `3 natom nbf^2` doubles for all atoms (decane/def2-SVP: 32 atoms, 250 functions, 48 MB). Point
+  charges only, differentiated shells `l <= 9`. All atoms in one call cost about 2 x `nuclear_gradient`; one atom
+  per call about 0.4 x each (`docs/benchmarks.md`). C: `bite_nuclear_deriv_atoms` (arguments of
+  `bite_nuclear_gradient` plus `atoms[natoms_list]`, `nout >= 3 natoms_list nbf^2`).
+
+  `ecp_deriv_atoms(b, centers, atoms)` (`ecp.hpp`) is the same for the ECP matrix: `out[k][x][mu][nu] =
+  dU_{mu nu}/dR_{atoms[k], x}` with the functions and ECP centres of the atom moving (mapping of `ecp_gradient`),
+  `sum D out[k][x]` = `ecp_gradient` (screening off) to rounding (at most 3.4e-15 relative in the tests), the same
+  list, batching and reproducibility rules; shells `l <= 10`; no screening. All atoms in one call cost about one
+  unscreened `ecp_gradient`. C: `bite_ecp_deriv_atoms` (arguments of `bite_ecp_gradient` without `D`, plus
+  `atoms[natoms_list]`).
+
+  The RI-J/K Hessians and `ri_jk_deriv` are planned (conventions.md section 6). A one-electron energy Hessian at
+  frozen `D` and `W`, and a batch of CPHF right-hand-side matrices:
+
+```cpp
+    std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]
+    const std::vector<double> HS = bite::overlap_hessian(basis, W);   // sum W d2S
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] -= HS[e];         // d2/dR2 of Tr(D T) - Tr(W S)
+    const std::vector<double> HV = bite::nuclear_hessian(basis, q, D); // nuclei q[k] on atom k
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] += HV[e];         // ... + Tr(D V)
+    const std::vector<int> batch = {0, 1, 2};                         // CPHF rhs: dV/dR of atoms 0-2
+    const std::vector<double> dV = bite::nuclear_deriv_atoms(basis, q, {}, batch);  // [3][3][nbf][nbf]
+```
 
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:

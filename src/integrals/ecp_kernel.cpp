@@ -406,17 +406,18 @@ BITE_SIMD_INLINE void monomial_rows_t(const simd::vd* px, const simd::vd* py, co
   }
 }
 
-// Weighted monomials of one block of points (project_points): degree L into rows 0.., and, if O1 / O2 > 0, degrees
-// L - O1 into rows off1.. and L - O2 into rows off2.. (row stride kMonoBlk).
+// Weighted monomials of one block of points (project_points): degree L into rows 0.., and, if O1 / O2 / O3 / O4 > 0,
+// degrees L - O1 into rows off1.., L - O2 into rows off2.., ... (row stride kMonoBlk). O3, O4: the l+2 .. l-2 groups
+// of a second derivative (cart_block_hess).
 constexpr std::size_t kMonoBlk = 64;
 struct MonoArgs {
   const double *tX, *tY, *tW, *wt;
   double r, rho;
   const Frame* F;
   double* Fb;
-  std::size_t off1, off2, g0, nb;
+  std::size_t off1, off2, g0, nb, off3 = 0, off4 = 0;
 };
-template <int L, int O1, int O2>
+template <int L, int O1, int O2, int O3 = 0, int O4 = 0>
 void monomial_block(const MonoArgs& q) {
   using simd::vd;
   constexpr std::size_t W = static_cast<std::size_t>(simd::width);
@@ -443,16 +444,18 @@ void monomial_block(const MonoArgs& q) {
     monomial_rows_t<L>(px, py, pz, w, q.Fb + gg, kMonoBlk);
     if constexpr (O1 > 0) monomial_rows_t<L - O1>(px, py, pz, w, q.Fb + q.off1 * kMonoBlk + gg, kMonoBlk);
     if constexpr (O2 > 0) monomial_rows_t<L - O2>(px, py, pz, w, q.Fb + q.off2 * kMonoBlk + gg, kMonoBlk);
+    if constexpr (O3 > 0) monomial_rows_t<L - O3>(px, py, pz, w, q.Fb + q.off3 * kMonoBlk + gg, kMonoBlk);
+    if constexpr (O4 > 0) monomial_rows_t<L - O4>(px, py, pz, w, q.Fb + q.off4 * kMonoBlk + gg, kMonoBlk);
   }
 }
 using MonoFn = void (*)(const MonoArgs&);
-template <int O1, int O2, std::size_t... Ls>
+template <int O1, int O2, int O3, int O4, std::size_t... Ls>
 constexpr std::array<MonoFn, sizeof...(Ls)> mono_table(std::index_sequence<Ls...>) {
-  return {&monomial_block<static_cast<int>(Ls), O1, O2>...};
+  return {&monomial_block<static_cast<int>(Ls), O1, O2, O3, O4>...};
 }
-template <int O1, int O2>
+template <int O1, int O2, int O3 = 0, int O4 = 0>
 inline constexpr std::array<MonoFn, kMaxShellL + 1> kMonoTable =
-    mono_table<O1, O2>(std::make_index_sequence<static_cast<std::size_t>(kMaxShellL) + 1>{});
+    mono_table<O1, O2, O3, O4>(std::make_index_sequence<static_cast<std::size_t>(kMaxShellL) + 1>{});
 
 // Rows of the monomial groups of one projection pass: group k (degree deg[k], deg[0] the largest) has ncart(deg[k])
 // rows from off[k]; the total is padded to an even count (2 x 2 register blocks). The sums of one row do not depend on
@@ -494,17 +497,25 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
   if (rows > grp.used()) std::fill(Fb + grp.used() * kBlk, Fb + rows * kBlk, 0.0);  // padding row stays 0
   const double *ty = t + 3 * Gp, *tya = t + (3 + nmp) * Gp;
   static_assert(kBlk == kMonoBlk);
-  // monomials with the degrees fixed at compile time: deg = {lsh}, {lsh, lsh - 2}, {lsh, lsh - 1}, {lsh, lsh - 1, lsh - 2}
-  const int o1 = NG > 1 ? lsh - deg[NG > 1 ? 1 : 0] : 0, o2 = NG > 2 ? lsh - deg[NG > 2 ? 2 : 0] : 0;
+  // monomials with the degrees fixed at compile time: deg = {lsh}, {lsh, lsh - 2}, {lsh, lsh - 1}, {lsh, lsh - 1, lsh - 2},
+  // and for second derivatives {lsh, .., lsh - 3}, {lsh, .., lsh - 4}
+  int o[4] = {0, 0, 0, 0};
+  std::size_t goff[4] = {0, 0, 0, 0};
+  for (int k = 1; k < NG && k <= 4; ++k) {
+    o[k - 1] = lsh - deg[k];
+    goff[k - 1] = grp.off[k];
+  }
   MonoFn mono = nullptr;
   if (lsh < 0 || lsh > kMaxShellL) throw std::logic_error("bite::ecp: projection degree out of range");
   if (NG == 1) mono = kMonoTable<0, 0>[static_cast<std::size_t>(lsh)];
-  else if (NG == 2 && o1 == 2) mono = kMonoTable<2, 0>[static_cast<std::size_t>(lsh)];
-  else if (NG == 2 && o1 == 1) mono = kMonoTable<1, 0>[static_cast<std::size_t>(lsh)];
-  else if (NG == 3 && o1 == 1 && o2 == 2) mono = kMonoTable<1, 2>[static_cast<std::size_t>(lsh)];
+  else if (NG == 2 && o[0] == 2) mono = kMonoTable<2, 0>[static_cast<std::size_t>(lsh)];
+  else if (NG == 2 && o[0] == 1) mono = kMonoTable<1, 0>[static_cast<std::size_t>(lsh)];
+  else if (NG == 3 && o[0] == 1 && o[1] == 2) mono = kMonoTable<1, 2>[static_cast<std::size_t>(lsh)];
+  else if (NG == 4 && o[0] == 1 && o[1] == 2 && o[2] == 3) mono = kMonoTable<1, 2, 3>[static_cast<std::size_t>(lsh)];
+  else if (NG == 5 && o[0] == 1 && o[1] == 2 && o[2] == 3 && o[3] == 4)
+    mono = kMonoTable<1, 2, 3, 4>[static_cast<std::size_t>(lsh)];
   else throw std::logic_error("bite::ecp: unsupported projection degree groups");
-  MonoArgs q{t, t + Gp, t + 2 * Gp, wt, r, rho, &Fr, Fb, NG > 1 ? grp.off[NG > 1 ? 1 : 0] : 0,
-             NG > 2 ? grp.off[NG > 2 ? 2 : 0] : 0, 0, 0};
+  MonoArgs q{t, t + Gp, t + 2 * Gp, wt, r, rho, &Fr, Fb, goff[0], goff[1], 0, 0, goff[2], goff[3]};
   for (std::size_t g0 = 0; g0 < Gp; g0 += kBlk) {
     const std::size_t nb = std::min(kBlk, Gp - g0);
     q.g0 = g0;
@@ -717,17 +728,19 @@ struct RTerm {
 // changes are within the rounding floor, see kRadRound). Negligible integrals are skipped (zeros)
 // before any evaluation: |v(r)| <= 4 pi (r + dext)^M (see the callers), so
 //     |res| <= B = sum_t |c_t| hi^npow_t exp(E0_t) sqrt(pi/p_t) 4 pi (hi + dext)^M,
-// and B <= atol / 100 gives zeros (atol: the smallest of the segments). The values are split into nseg segments
-// (values [end of the previous segment, end)), each tested with its own absolute tolerance; lower: v also has parts of
-// degree M - 2 (lowered shells). res (nval) is overwritten. Returns false if not converged (*last: the last relative
+// and B <= atol / 100 gives zeros (atol: the smallest of the segments). The values are split into nseg <= kMaxSeg
+// segments (values [end of the previous segment, end)), each tested with its own absolute tolerance; lower = k > 0: v
+// also has parts of degrees M - 2, .., M - 2 k (lowered shells: k = 1 for a gradient, 2 for a second derivative; every
+// M - 2 k + npow >= 0). res (nval) is overwritten. Returns false if not converged (*last: the last relative
 // change, *rfloor: the rounding floor of the last level if plateau). plateau is a template parameter so that the
 // common instantiation (one grid for all terms, plateau false) compiles to the plain convergence test.
 struct Seg {
   std::size_t end;
   double atol;
 };
+constexpr int kMaxSeg = 9;  // the nine value blocks of cart_block_hess
 template <bool plateau, class Eval>
-bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, std::size_t nval, double* res,
+bool radial(const RTerm* terms, std::size_t nt, int M, int lower, double dext, std::size_t nval, double* res,
             int levels, const Seg* seg, int nseg, std::vector<double>& prev, std::vector<double>& cur,
             std::vector<double>& absv, double* last, double* rfloor, Eval&& eval) {
   std::fill(res, res + nval, 0.0);
@@ -755,7 +768,7 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
       any = true;
     };
     include_degree(M);
-    if (lower) include_degree(M - 2);
+    for (int k = 1; k <= lower; ++k) include_degree(M - 2 * k);
   }
   if (!any) return true;
   {
@@ -766,7 +779,7 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
       B += std::abs(t.coef) * std::pow(hi, t.npow) * std::exp(t.E0) * std::sqrt(kPi / t.p);
     }
     const double rbound = hi + dext;
-    const int degree = lower && rbound < 1.0 ? M - 2 : M;
+    const int degree = lower > 0 && rbound < 1.0 ? M - 2 * lower : M;
     B *= 4.0 * kPi * std::pow(rbound, degree);
     double atol = seg[0].atol;
     for (int k = 1; k < nseg; ++k) atol = std::min(atol, seg[k].atol);
@@ -775,7 +788,7 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
   const double mid = 0.5 * (hi + lo), half = 0.5 * (hi - lo);
   const Tables& T = tables();
   prev.assign(nval, 0.0);
-  double dprev[4] = {0.0, 0.0, 0.0, 0.0};  // change of the previous level per segment (nseg <= 4)
+  double dprev[kMaxSeg] = {};  // change of the previous level per segment (nseg <= kMaxSeg)
   for (int lev = 0; lev < levels; ++lev) {
     const bool floor_level = plateau && lev == levels - 1;
     cur.assign(nval, 0.0);
@@ -840,13 +853,13 @@ bool radial(const RTerm* terms, std::size_t nt, int M, bool lower, double dext, 
 // fall back to one grid per term (up to 1024 points, where a change at the rounding floor is accepted: radial(),
 // kRadRound). res is overwritten; std::runtime_error if that fails too.
 template <class Eval>
-void radial_sum(const std::vector<RTerm>& terms, int M, bool lower, double dext, std::size_t nval, const Seg* seg,
+void radial_sum(const std::vector<RTerm>& terms, int M, int lower, double dext, std::size_t nval, const Seg* seg,
                 int nseg, double* res, std::vector<double>& tmp, std::vector<double>* buf, Eval&& eval) {
   double last = 0.0, rfloor = 0.0;
   if (radial<false>(terms.data(), terms.size(), M, lower, dext, nval, res, 4, seg, nseg, buf[0], buf[1], buf[2], &last,
                     &rfloor, eval))
     return;
-  Seg at[4];  // the per-term errors add up
+  Seg at[kMaxSeg];  // the per-term errors add up
   for (int k = 0; k < nseg; ++k) at[k] = {seg[k].end, seg[k].atol / static_cast<double>(terms.size())};
   std::fill(res, res + nval, 0.0);
   tmp.resize(nval);
@@ -1310,6 +1323,136 @@ void cart_block_deriv_impl(const ShellView& a, const ShellView& b, const ShellVi
       if (lb > 0) accumulate_pair(a, bm, pa, pb, G.data() + e2, out[3]);
     }
 }
+
+// Second derivatives in one pass (cart_block_hess): per primitive pair and channel one radial integral whose values
+// are the nine primitive blocks of degrees (shell group k of a has degree la + 2 - k, of b lb + 2 - k)
+//     V0 (la+2, lb)  V1 (la, lb)  V2 (la-2, lb)  V3 (la+1, lb+1)  V4 (la+1, lb-1)  V5 (la-1, lb+1)  V6 (la-1, lb-1)
+//     V7 (la, lb+2)  V8 (la, lb-2)                                     (blocks with a negative degree are empty)
+// each a segment of its own in the convergence test, and per radial node one projection pass per shell for its degrees
+// l+2 .. l-2 (one set of points, weights and monomial powers, on the rule of degree l+2 + channel). V1 is accumulated
+// twice, with the views of the a0 and b0 outputs. Requires both functions off the ECP centre and the local part empty
+// or Gaussian (checked by the caller).
+constexpr int kHessGa[9] = {0, 2, 4, 1, 1, 3, 3, 2, 2};  // group of a of value block V
+constexpr int kHessGb[9] = {2, 2, 2, 1, 3, 1, 3, 0, 4};  // group of b
+constexpr int kHessOut[9] = {0, 1, 2, 3, 4, 5, 6, 7, 9};  // output of V (V1 also goes to output 8)
+void cart_block_hess_impl(const ShellView& a, const ShellView& b, const ShellView* va, const ShellView* vb,
+                          const EcpPotential& pot, const double* C, double* const* out, Scratch& s) {
+  const int la = a.l, lb = b.l;
+  const auto nc = [](int l) { return l >= 0 ? ncart(l) : 0; };
+  // views of output o: A side (a group) and B side (b group); group 2 of the other side is the original shell
+  const ShellView* oa[10] = {&va[0], &va[2], &va[4], &va[1], &va[1], &va[3], &va[3], &a, &a, &a};
+  const ShellView* ob[10] = {&b, &b, &b, &vb[1], &vb[3], &vb[1], &vb[3], &vb[0], &vb[2], &vb[4]};
+  bool present[10];
+  for (int o = 0; o < 10; ++o) present[o] = oa[o]->l >= 0 && ob[o]->l >= 0;
+  std::size_t off[10];
+  off[0] = 0;
+  for (int v = 0; v < 9; ++v)
+    off[v + 1] = off[v] + static_cast<std::size_t>(nc(la + 2 - kHessGa[v])) * static_cast<std::size_t>(nc(lb + 2 - kHessGb[v]));
+  const std::size_t nval = off[9];
+  if (!pot.local.empty()) {
+    kernel::Workspace::Scope scope(s.local);
+    const std::size_t n = pot.local.size();
+    double* exponents = s.local.alloc(n);
+    double* coefficients = s.local.alloc(n);
+    for (std::size_t k = 0; k < n; ++k) {
+      exponents[k] = pot.local[k].exponent;
+      coefficients[k] = pot.local[k].coefficient;
+    }
+    const ShellView potential{0, static_cast<int>(n), 1, -1, C, exponents, coefficients, 0, 1, 1};
+    for (int o = 0; o < 10; ++o)
+      if (present[o]) local_gaussian(*oa[o], *ob[o], potential, out[o], s.local);
+    if (std::all_of(pot.semilocal.begin(), pot.semilocal.end(), [](const auto& terms) { return terms.empty(); }))
+      return;
+  }
+  double Ap[3], Bp[3];
+  for (int d = 0; d < 3; ++d) {
+    Ap[d] = a.center[d] - C[d];
+    Bp[d] = b.center[d] - C[d];
+  }
+  const double dA = norm3(Ap), dB = norm3(Bp);
+  Frame FA, FB;
+  FA.set(Ap, dA);
+  FB.set(Bp, dB);
+  const int L = pot.lmax;
+  const int nga = std::min(5, la + 3), ngb = std::min(5, lb + 3);
+  // the lowest degree present: la + lb - 2 (V2, V6 or V8) if la + lb >= 2, else la + lb (V1)
+  const int lower = la + lb >= 2 ? 2 : 1;
+  std::vector<double>& G = s.v[0];
+  std::vector<double>& R = s.v[1];
+  G.assign(nval, 0.0);
+  R.assign(nval, 0.0);
+  std::vector<RTerm> rt;
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  for (int pa = 0; pa < a.nprim; ++pa)
+    for (int pb = 0; pb < b.nprim; ++pb) {
+      const double al = a.exps[pa], be = b.exps[pb];
+      // largest coefficient products of the AA, AB and BB outputs: the absolute tolerances of their blocks
+      double cm[3] = {0.0, 0.0, 0.0};
+      for (int o = 0; o < 10; ++o) {
+        if (!present[o]) continue;
+        const ShellView &sa = *oa[o], &sb = *ob[o];
+        double& c = cm[o < 3 ? 0 : o < 7 ? 1 : 2];
+        for (int ka = 0; ka < sa.ncontr; ++ka)
+          for (int kb = 0; kb < sb.ncontr; ++kb)
+            c = std::max(c, std::abs(sa.coefs[ka * sa.nprim + pa] * sb.coefs[kb * sb.nprim + pb]));
+      }
+      if (cm[0] == 0.0 && cm[1] == 0.0 && cm[2] == 0.0) continue;
+      const double atA = cm[0] > 0.0 ? kAbsTol / cm[0] : kInf, atAB = cm[1] > 0.0 ? kAbsTol / cm[1] : kInf,
+                   atB = cm[2] > 0.0 ? kAbsTol / cm[2] : kInf;
+      const double vtol[9] = {atA, std::min(atA, atB), atA, atAB, atAB, atAB, atAB, atB, atB};
+      Seg seg[9];
+      for (int v = 0; v < 9; ++v) seg[v] = {off[v + 1], vtol[v]};
+      std::fill(G.begin(), G.end(), 0.0);
+      for (int l = 0; l < L; ++l) {
+        const std::vector<EcpTerm>& terms = pot.semilocal[static_cast<std::size_t>(l)];
+        if (terms.empty()) continue;
+        const std::size_t nm = static_cast<std::size_t>(2 * l + 1);
+        double* Pa[5] = {};
+        double* Pb[5] = {};
+        for (int k = 0; k < 5; ++k) {
+          s.hv[k].resize(2 * nm * static_cast<std::size_t>(std::max(nc(la + 2 - k), 1)));
+          s.hv[5 + k].resize(2 * nm * static_cast<std::size_t>(std::max(nc(lb + 2 - k), 1)));
+          Pa[k] = s.hv[k].data();
+          Pb[k] = s.hv[5 + k].data();
+        }
+        auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
+          const auto project = [&](int lsh, int ng, double d, const Frame& F, double alpha, double* const* P) {
+            const int deg[5] = {lsh + 2, lsh + 1, lsh, lsh - 1, lsh - 2};
+            if (ng == 5) project_groups<5>(deg, d, F, r, alpha, l, s, P);
+            else if (ng == 4) project_groups<4>(deg, d, F, r, alpha, l, s, P);
+            else project_groups<3>(deg, d, F, r, alpha, l, s, P);
+          };
+          project(la, nga, dA, FA, al, Pa);
+          project(lb, ngb, dB, FB, be, Pb);
+          std::vector<double>& pt = s.v[6];  // free here: the projections of this node are done
+          for (int gb = 0; gb < ngb; ++gb) {  // per group of b: every value block that uses it
+            const std::size_t nbs = static_cast<std::size_t>(nc(lb + 2 - gb));
+            transpose_projection(Pb[gb], nbs, nm, pt);
+            for (int v = 0; v < 9; ++v) {
+              if (kHessGb[v] != gb || kHessGa[v] >= nga) continue;
+              const std::size_t nas = static_cast<std::size_t>(nc(la + 2 - kHessGa[v]));
+              add_projection_product(Pa[kHessGa[v]], pt.data(), nas, nbs, nm, f, fa, acc + off[v], absacc + off[v]);
+            }
+          }
+        };
+        rt.clear();
+        for (const EcpTerm& t : terms) {
+          const double p = t.exponent + al + be;
+          rt.push_back({p, (al * dA + be * dB) / p,
+                        -(t.exponent * (al * dA * dA + be * dB * dB) + al * be * (dA - dB) * (dA - dB)) / p,
+                        t.coefficient, t.power});
+        }
+        radial_sum(rt, la + lb + 2, lower, std::max(dA, dB), nval, seg, 9, R.data(), s.v[7], &s.v[8], eval);
+        for (std::size_t e = 0; e < nval; ++e) G[e] += R[e];
+      }
+      for (int v = 0; v < 9; ++v) {
+        const int o = kHessOut[v];
+        if (!present[o]) continue;
+        accumulate_pair(*oa[o], *ob[o], pa, pb, G.data() + off[v], out[o]);
+        if (v == 1) accumulate_pair(*oa[8], *ob[8], pa, pb, G.data() + off[v], out[8]);
+      }
+    }
+}
 }  // namespace
 
 void cart_block(const ShellView& a, const ShellView& b, const EcpPotential& pot, const double* C, double* out,
@@ -1345,6 +1488,41 @@ void cart_block_deriv(const ShellView& a, const ShellView& b, const ShellView& a
   else cart_block(a_plus, b, pot, C, out[0], s);
   if (b.l > 0) cart_block_shifted(a, b_plus, b_minus, 1, pot, C, out[2], out[3], s);
   else cart_block(a, b_plus, pot, C, out[2], s);
+}
+
+void cart_block_hess(const ShellView& a, const ShellView& b, const ShellView* va, const ShellView* vb, int mask,
+                     const EcpPotential& pot, const double* C, double* const* out, Scratch& s) {
+  const int la = a.l, lb = b.l;
+  if (la + 2 > kMaxShellL || lb + 2 > kMaxShellL) throw std::invalid_argument("bite::ecp: shell l too large");
+  double Ap[3], Bp[3];
+  for (int d = 0; d < 3; ++d) {
+    Ap[d] = a.center[d] - C[d];
+    Bp[d] = b.center[d] - C[d];
+  }
+  if (mask == 7 && norm3(Ap) > 0.0 && norm3(Bp) > 0.0 &&
+      (pot.local.empty() ||
+       (gaussian_local_part(va[0], b, la + 2, lb, pot) && gaussian_local_part(a, vb[0], la, lb + 2, pot)))) {
+    cart_block_hess_impl(a, b, va, vb, pot, C, out, s);
+    return;
+  }
+  // one call per pair of degrees two apart (the on-centre projections and the numerical local part live there)
+  const auto pair = [&](const ShellView& x, const ShellView& y, const ShellView& lower, int side, double* o,
+                        double* o_lower) {
+    if (lower.l >= 0) cart_block_shifted(x, y, lower, side, pot, C, o, o_lower, s);
+    else cart_block(x, y, pot, C, o, s);
+  };
+  if (mask & 1) {
+    pair(va[0], b, va[2], 0, out[0], out[1]);
+    if (la >= 2) cart_block(va[4], b, pot, C, out[2], s);
+  }
+  if (mask & 2) {
+    pair(va[1], vb[1], vb[3], 1, out[3], out[4]);
+    if (la >= 1) pair(va[3], vb[1], vb[3], 1, out[5], out[6]);
+  }
+  if (mask & 4) {
+    pair(a, vb[0], vb[2], 1, out[7], out[8]);
+    if (lb >= 2) cart_block(a, vb[4], pot, C, out[9], s);
+  }
 }
 
 }  // namespace bite::ecpk

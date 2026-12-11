@@ -243,6 +243,19 @@ BITE_API int bite_ecp(const bite_basis* basis, const bite_ecp_centers* centers, 
 BITE_API int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
                               const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
                               double* out, int64_t nout, const bite_exec_options* opts);
+/* Nuclear Hessian of sum D_mn <m|U|n> (bite::ecp_hessian): out[(3A+x)*3natom + 3B+y], 3natom x 3natom row-major
+ * (nout >= 9*natom^2), exactly symmetric; function and ECP centres move with their atoms. shell_atom, natom and D as
+ * bite_ecp_gradient (every ECP centre atom < natom). No screening. Shells must have l <= 8. */
+BITE_API int bite_ecp_hessian(const bite_basis* basis, const bite_ecp_centers* centers,
+                             const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
+                             double* out, int64_t nout, const bite_exec_options* opts);
+/* Per-atom ECP derivative matrices for CPHF right-hand sides (bite::ecp_deriv_atoms): out[k][x][mu][nu] =
+ * dU_mn/dR_{atoms[k],x} (functions and ECP centres of the atom move), row-major, nout >= 3*natoms_list*nbf^2,
+ * exactly symmetric in mu, nu. shell_atom and natom as bite_ecp_gradient; atoms[natoms_list] in [0, natom), any
+ * order, repeats allowed. No screening. Shells must have l <= 10. */
+BITE_API int bite_ecp_deriv_atoms(const bite_basis* basis, const bite_ecp_centers* centers,
+                                 const int64_t* shell_atom, int64_t natom, const int64_t* atoms,
+                                 int64_t natoms_list, double* out, int64_t nout, const bite_exec_options* opts);
 
 /* ---- packed and pair-list three-centre tensors ---------------------------------------------------- */
 /* Packed tensors over mu >= nu:  out[pair][P], pair = mu*(mu+1)/2 + nu,
@@ -362,6 +375,43 @@ BITE_API int bite_coulomb_3c_gradient(const bite_basis* orb, const int64_t* orb_
 BITE_API int bite_coulomb_2c_gradient(const bite_basis* aux, const int64_t* shell_atom, int64_t natom,
                                           const double* c, int64_t nc, const double* c2, int64_t nc2, double* out,
                                           int64_t nout, const bite_exec_options* opts);
+/* Nuclear Hessian (bite/hessians.hpp) of sum c_P c2_Q (P|Q): out[(3A+x)*3natom + 3B+y], 3natom x 3natom
+ * row-major (nout >= 9*natom^2), exactly symmetric, total second derivative w.r.t. atom positions; shell_atom,
+ * natom, c, c2 and omega (opts) as bite_coulomb_2c_gradient. Shells must have l <= 8. */
+BITE_API int bite_coulomb_2c_hessian(const bite_basis* aux, const int64_t* shell_atom, int64_t natom,
+                                         const double* c, int64_t nc, const double* c2, int64_t nc2, double* out,
+                                         int64_t nout, const bite_exec_options* opts);
+/* Nuclear Hessian of sum D_mn c_P (mn|P) (RI-J term, D and c fixed), layout and symmetry as
+ * bite_coulomb_2c_hessian; orb / aux shell atoms, natom, D, c and omega as bite_coulomb_3c_gradient (no screening).
+ * Shells must have l <= 8. */
+BITE_API int bite_coulomb_3c_hessian(const bite_basis* orb, const int64_t* orb_shell_atom, const bite_basis* aux,
+                                         const int64_t* aux_shell_atom, int64_t natom, const double* D, int64_t nD,
+                                         const double* c, int64_t nc, double* out, int64_t nout,
+                                         const bite_exec_options* opts);
+/* Nuclear Hessians of sum W_mn S_mn, sum D_mn T_mn and sum D_mn V_mn (bite/hessians.hpp): layout and symmetry
+ * as bite_coulomb_2c_hessian (out[(3A+x)*3natom + 3B+y], nout >= 9*natom^2); shell_atom, natom, W / D and, for
+ * the nuclear attraction, ncharge, charge, xyz and charge_atom (NULL: charge k on atom k; -1: fixed charge) as
+ * bite_overlap_gradient / bite_kinetic_gradient / bite_nuclear_gradient. omega is not used. Shells must have
+ * l <= 8. */
+BITE_API int bite_overlap_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                      const double* W, int64_t nW, double* out, int64_t nout,
+                                      const bite_exec_options* opts);
+BITE_API int bite_kinetic_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                      const double* D, int64_t nD, double* out, int64_t nout,
+                                      const bite_exec_options* opts);
+BITE_API int bite_nuclear_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                      int64_t ncharge, const double* charge, const double* xyz,
+                                      const int64_t* charge_atom, const double* D, int64_t nD, double* out,
+                                      int64_t nout, const bite_exec_options* opts);
+/* Per-atom nuclear-attraction derivative matrices for CPHF right-hand sides (bite::nuclear_deriv_atoms):
+ * out[k][x][mu][nu] = dV_mn/dR_{atoms[k],x} (functions and charges of the atom move), row-major,
+ * nout >= 3*natoms_list*nbf^2, exactly symmetric in mu, nu. shell_atom, natom, ncharge, charge, xyz and
+ * charge_atom as bite_nuclear_gradient; atoms[natoms_list] in [0, natom), any order, repeats allowed.
+ * omega is not used. Shells must have l <= 9. */
+BITE_API int bite_nuclear_deriv_atoms(const bite_basis* basis, const int64_t* shell_atom, int64_t natom,
+                                          int64_t ncharge, const double* charge, const double* xyz,
+                                          const int64_t* charge_atom, const int64_t* atoms, int64_t natoms_list,
+                                          double* out, int64_t nout, const bite_exec_options* opts);
 /* Density-contracted gradient. Da and Db each hold nterm row-major nbf x nbf matrices.
  * cj and ck each hold nterm weights (or NULL with length zero for no contribution).
  * out[atom][xyz]; shell_atom[nshell] or NULL to use the basis's existing owners. */

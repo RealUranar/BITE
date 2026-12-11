@@ -58,6 +58,14 @@ namespace bite::kernel {
 
 /// Highest angular momentum of a differentiated shell.
 inline constexpr int deriv_max_l = max_angular_momentum - 1;
+/// Highest angular momentum of a twice-differentiated shell (second-derivative entry points; the limit of the
+/// Hessian API in bite/hessians.hpp).
+inline constexpr int hess_max_l = max_angular_momentum - 2;
+/// Component pairs (u, v) of a symmetric 3 x 3 block in the order of every second-derivative kernel's output:
+/// xx, xy, xz, yy, yz, zz.
+inline constexpr int kHessComp[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
+/// Inverse of kHessComp: component index of (u, v), symmetric.
+inline constexpr int kHessSym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
 
 /// Centre selection bits (argument order of the kernel).
 enum : unsigned { kDerivA = 1u, kDerivB = 2u, kDerivC = 4u, kDerivD = 8u };
@@ -89,6 +97,13 @@ DerivShell make_deriv_shell(const ShellView& s, Workspace& ws);
 void overlap_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
 /// d<a|-1/2 nabla^2|b>                      out[2][3][a][b]
 void kinetic_deriv(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
+/// Second derivatives with respect to the FIRST centre, d2<a|b>/dA_u dA_v, out[6][a][b] with (u, v) = xx, xy,
+/// xz, yy, yz, zz (Gauss-Hermite quadrature of the twice-differentiated 1-D factors, one_body_gh.cpp). The
+/// integral depends on A - B only: d2/dB_u dB_v = AA, d2/dA_u dB_v = -AA. l <= hess_max_l, else
+/// std::invalid_argument.
+void overlap_hess(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
+/// d2<a|-1/2 nabla^2|b>/dA_u dA_v, out[6][a][b] (as overlap_hess)
+void kinetic_hess(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws, double* out);
 /// d<a|-sum_C q_C/|r-C||b> w.r.t. the two FUNCTION centres     out[2][3][a][b]
 void nuclear_deriv(const ShellView& a, const ShellView& b, std::span<const PointCharge> q, Angular ang,
                    Workspace& ws, double* out);
@@ -179,6 +194,28 @@ void coulomb_3c_deriv_contracted(const ContractedBra& ab, const ShellPairData& c
 /// with the contracted bra of the pair (A derivative). Translational invariance: A + B + sum_c C = 0.
 void nuclear_deriv_contracted(const ContractedBra& ab, std::span<const PointCharge> q, Workspace& ws, double gAB[2][3],
                               double* gq);
+/// Density-contracted SECOND derivatives of the nuclear attraction of one pair (operator -sum_c q_c/|r-C_c|),
+/// Hermite method (nuclear_hess.cpp), w: [nrows] weights in the row order of the pair data, components
+/// (u, v) = xx, xy, xz, yy, yz, zz (6) or u row, v column (9):
+///   cc[6 c + uv]     = sum_r w[r] d2V[r] / dC_u dC_v          (charge c with itself; always)
+///   ac[9 c + 3 u + v]= sum_r w[r] d2V[r] / dA_u dC_v          (only if full)
+///   aa[uv]           = sum_r w[r] d2V[r] / dA_u dA_v, summed over all charges   (only if full)
+/// OVERWRITTEN (ac, aa only if full). The B blocks follow from translational invariance per charge:
+/// A + B + C_c = 0. full = false is enough when A and B move together (both shells on one atom).
+/// l <= hess_max_l, else std::invalid_argument.
+void nuclear_hess_contracted(const ShellView& a, const ShellView& b, Angular ang, const double* w,
+                             std::span<const PointCharge> q, bool full, Workspace& ws, double aa[6], double* ac,
+                             double* cc);
+/// Nuclear attraction first-derivative BLOCKS of one pair with the charges in groups (nuclear_deriv_atoms),
+/// Hermite method, rows in the row order of the pair data (= the [a][b] block):
+///   dA[x][r]          = dV[r] / dA_x, V summed over ALL charges                            [3][nrows]
+///   dC[(3 g + x)][r]  = sum_{c: group[c] == g} dV[r] / dC_{c,x}                     [ngroup (+ 1)][3][nrows]
+///   with_all: one more block g = ngroup, the sum over EVERY charge (independent of the grouping)
+/// group[c] in [0, ngroup), or -1: the charge is in no group. OVERWRITTEN. The pair needs da (kPairNeedA).
+/// Without with_all, dA is not computed (zeros) and only the charges in groups are evaluated.
+/// Translational invariance: dV/dB = -(dA + dC[all]). A block depends only on the charges in its group.
+void nuclear_deriv_groups(const DerivPair& ab, std::span<const PointCharge> q, const int* group, int ngroup,
+                          bool with_all, Workspace& ws, double* dA, double* dC);
 
 // ---- three-centre overlap (auxiliary-shell method) ----------------------------------------------------
 template <class PairT>

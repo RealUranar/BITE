@@ -42,6 +42,27 @@ std::size_t natom_checked(int64_t natom, int64_t nout, const double* out) {
   return na;
 }
 
+// Hessian helpers: out holds 3 natom x 3 natom doubles.
+std::size_t natom_checked_hessian(int64_t natom, int64_t nout, const double* out) {
+  const std::size_t na = count(natom, "natom");
+  require(natom <= std::numeric_limits<int>::max() / 3, "natom too large");
+  check_out(out, nout, mul(mul(3, na), mul(3, na)));
+  return na;
+}
+
+// charge_atom[ncharge] (or NULL: empty, i.e. charge k on atom k) as the int vector of the C++ API
+std::vector<int> charge_atoms_of(const int64_t* charge_atom, std::size_t ncharge, int64_t natom) {
+  std::vector<int> qa;
+  if (charge_atom) {
+    qa.resize(ncharge);
+    for (std::size_t k = 0; k < ncharge; ++k) {
+      require(charge_atom[k] >= -1 && charge_atom[k] < natom, "charge_atom entry outside [-1, natom)");
+      qa[k] = static_cast<int>(charge_atom[k]);
+    }
+  }
+  return qa;
+}
+
 template <class F>
 int three_index(const bite_basis* orb, const bite_basis* aux, double* out, int64_t nout,
                 const bite_exec_options* opts, F&& f) {
@@ -300,14 +321,7 @@ int bite_nuclear_gradient(const bite_basis* basis, const int64_t* shell_atom, in
     const bite::ExecOptions o = exec_of(opts);
     check_in(D, nD, mul(nbf_of(*ab.b), nbf_of(*ab.b)), "D");
     natom_checked(natom, nout, out);
-    std::vector<int> qa;
-    if (charge_atom) {
-      qa.resize(q.size());
-      for (std::size_t k = 0; k < q.size(); ++k) {
-        require(charge_atom[k] >= -1 && charge_atom[k] < natom, "charge_atom entry outside [-1, natom)");
-        qa[k] = static_cast<int>(charge_atom[k]);
-      }
-    }
+    const std::vector<int> qa = charge_atoms_of(charge_atom, q.size(), natom);
     bite::nuclear_gradient(*ab.b, q, D, qa, static_cast<int>(natom), out, o);
   });
 }
@@ -337,6 +351,87 @@ int bite_coulomb_2c_gradient(const bite_basis* aux, const int64_t* shell_atom, i
     bite::coulomb_2c_gradient(*x.b, c, c2, static_cast<int>(natom), out, op);
   });
 }
+int bite_coulomb_2c_hessian(const bite_basis* aux, const int64_t* shell_atom, int64_t natom, const double* c,
+                            int64_t nc, const double* c2, int64_t nc2, double* out, int64_t nout,
+                            const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis x(B(aux), shell_atom, natom);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(c, nc, nbf_of(*x.b), "c");
+    check_in(c2, nc2, nbf_of(*x.b), "c2");
+    natom_checked_hessian(natom, nout, out);
+    bite::coulomb_2c_hessian(*x.b, c, c2, static_cast<int>(natom), out, op);
+  });
+}
+int bite_coulomb_3c_hessian(const bite_basis* orb, const int64_t* orb_shell_atom, const bite_basis* aux,
+                            const int64_t* aux_shell_atom, int64_t natom, const double* D, int64_t nD, const double* c,
+                            int64_t nc, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis o(B(orb, "orb"), orb_shell_atom, natom);
+    const AtomBasis x(B(aux, "aux"), aux_shell_atom, natom);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(D, nD, mul(nbf_of(*o.b), nbf_of(*o.b)), "D");
+    check_in(c, nc, nbf_of(*x.b), "c");
+    natom_checked_hessian(natom, nout, out);
+    bite::coulomb_3c_hessian(*o.b, *x.b, D, c, static_cast<int>(natom), out, op);
+  });
+}
+int bite_overlap_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom, const double* W,
+                         int64_t nW, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis ab(B(basis), shell_atom, natom);
+    const bite::ExecOptions o = exec_of(opts);
+    check_in(W, nW, mul(nbf_of(*ab.b), nbf_of(*ab.b)), "W");
+    natom_checked_hessian(natom, nout, out);
+    bite::overlap_hessian(*ab.b, W, static_cast<int>(natom), out, o);
+  });
+}
+int bite_kinetic_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom, const double* D,
+                         int64_t nD, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis ab(B(basis), shell_atom, natom);
+    const bite::ExecOptions o = exec_of(opts);
+    check_in(D, nD, mul(nbf_of(*ab.b), nbf_of(*ab.b)), "D");
+    natom_checked_hessian(natom, nout, out);
+    bite::kinetic_hessian(*ab.b, D, static_cast<int>(natom), out, o);
+  });
+}
+int bite_nuclear_hessian(const bite_basis* basis, const int64_t* shell_atom, int64_t natom, int64_t ncharge,
+                         const double* charge, const double* xyz, const int64_t* charge_atom, const double* D,
+                         int64_t nD, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis ab(B(basis), shell_atom, natom);
+    const std::vector<bite::PointCharge> q = charges_of(ncharge, charge, xyz);
+    const bite::ExecOptions o = exec_of(opts);
+    check_in(D, nD, mul(nbf_of(*ab.b), nbf_of(*ab.b)), "D");
+    natom_checked_hessian(natom, nout, out);
+    const std::vector<int> qa = charge_atoms_of(charge_atom, q.size(), natom);
+    bite::nuclear_hessian(*ab.b, q, D, qa, static_cast<int>(natom), out, o);
+  });
+}
+int bite_nuclear_deriv_atoms(const bite_basis* basis, const int64_t* shell_atom, int64_t natom, int64_t ncharge,
+                             const double* charge, const double* xyz, const int64_t* charge_atom,
+                             const int64_t* atoms, int64_t natoms_list, double* out, int64_t nout,
+                             const bite_exec_options* opts) {
+  return guard([&] {
+    const AtomBasis ab(B(basis), shell_atom, natom);
+    const std::vector<bite::PointCharge> q = charges_of(ncharge, charge, xyz);
+    const bite::ExecOptions o = exec_of(opts);
+    (void)count(natom, "natom");
+    require(natom <= std::numeric_limits<int>::max(), "natom too large");
+    const std::size_t nl = count(natoms_list, "natoms_list");
+    require(nl == 0 || atoms != nullptr, "atoms is NULL");
+    std::vector<int> at(nl);
+    for (std::size_t k = 0; k < nl; ++k) {
+      require(atoms[k] >= 0 && atoms[k] < natom, "atoms entry outside [0, natom)");
+      at[k] = static_cast<int>(atoms[k]);
+    }
+    const std::size_t n = nbf_of(*ab.b);
+    check_out(out, nout, mul(mul(3, nl), mul(n, n)));
+    const std::vector<int> qa = charge_atoms_of(charge_atom, q.size(), natom);
+    bite::nuclear_deriv_atoms(*ab.b, q, qa, at, out, o);
+  });
+}
 
 int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
                       const int64_t* shell_atom, int64_t natom, const double* D, int64_t nD,
@@ -349,6 +444,40 @@ int bite_ecp_gradient(const bite_basis* basis, const bite_ecp_centers* centers,
     natom_checked(natom, nout, out);
     const AtomBasis ab(b, shell_atom, natom);
     bite::ecp_gradient(*ab.b, c, D, static_cast<int>(natom), out, op);
+  });
+}
+int bite_ecp_hessian(const bite_basis* basis, const bite_ecp_centers* centers, const int64_t* shell_atom, int64_t natom,
+                     const double* D, int64_t nD, double* out, int64_t nout, const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(basis);
+    const auto& c = ecp_centers_of(centers);
+    const bite::ExecOptions op = exec_of(opts);
+    check_in(D, nD, mul(b.nbf(), b.nbf()), "D");
+    natom_checked_hessian(natom, nout, out);
+    const AtomBasis ab(b, shell_atom, natom);
+    bite::ecp_hessian(*ab.b, c, D, static_cast<int>(natom), out, op);
+  });
+}
+int bite_ecp_deriv_atoms(const bite_basis* basis, const bite_ecp_centers* centers, const int64_t* shell_atom,
+                         int64_t natom, const int64_t* atoms, int64_t natoms_list, double* out, int64_t nout,
+                         const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(basis);
+    const auto& c = ecp_centers_of(centers);
+    const bite::ExecOptions op = exec_of(opts);
+    (void)count(natom, "natom");
+    require(natom <= std::numeric_limits<int>::max(), "natom too large");
+    const AtomBasis ab(b, shell_atom, natom);
+    const std::size_t nl = count(natoms_list, "natoms_list");
+    require(nl == 0 || atoms != nullptr, "atoms is NULL");
+    std::vector<int> at(nl);
+    for (std::size_t k = 0; k < nl; ++k) {
+      require(atoms[k] >= 0 && atoms[k] < natom, "atoms entry outside [0, natom)");
+      at[k] = static_cast<int>(atoms[k]);
+    }
+    const std::size_t n = nbf_of(*ab.b);
+    check_out(out, nout, mul(mul(3, nl), mul(n, n)));
+    bite::ecp_deriv_atoms(*ab.b, c, at, out, op);
   });
 }
 

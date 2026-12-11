@@ -40,6 +40,7 @@ struct AngKeyHash {
 /// shared between the shell pairs of a row, the shells of one atom and the l+1 / l-1 calls of the gradient.
 struct Scratch {
   std::vector<double> v[16];
+  std::vector<double> hv[10];  ///< projections of the l+2 .. l-2 groups of both shells (cart_block_hess)
   kernel::Workspace local;
   std::unordered_map<AngKey, std::vector<double>, AngKeyHash> ang;
   std::size_t ang_doubles = 0;
@@ -65,5 +66,19 @@ void cart_block_shifted(const ShellView& a, const ShellView& b, const ShellView&
 void cart_block_deriv(const ShellView& a, const ShellView& b, const ShellView& a_plus, const ShellView& a_minus,
                       const ShellView& b_plus, const ShellView& b_minus, const EcpPotential& pot, const double* C,
                       double* const* out, Scratch& s);
+
+/// Second derivatives (ecp_hessian): the blocks of one shell pair whose combinations give d2/dA dA, d2/dA dB and
+/// d2/dB dB of <a|U|b> (centre derivatives; combined by the caller). va[k] / vb[k] (k = 0..4) are the shells of degree
+/// l + 2 - k of a / b with the same exponents and centre and the coefficients 4 alpha^2 c, 2 alpha c, 2 alpha c, c, c
+/// (a view with l < 0 is absent). Accumulates (out[o] +=) for the bits of mask:
+///   1 (AA): out[0] <va0|U|b>, out[1] <va2|U|b>, out[2] <va4|U|b>
+///   2 (AB): out[3] <va1|U|vb1>, out[4] <va1|U|vb3>, out[5] <va3|U|vb1>, out[6] <va3|U|vb3>
+///   4 (BB): out[7] <a|U|vb0>, out[8] <a|U|vb2>, out[9] <a|U|vb4>
+/// (layout of cart_block for the shells named; absent shells are skipped). mask = 7 with both functions off the ECP
+/// centre and a local part that is empty or Gaussian: one pass per primitive pair and channel (shared radial nodes,
+/// one projection pass per shell for its five degrees, nine value blocks each converged on its own); otherwise
+/// cart_block_shifted / cart_block per pair of degrees two apart. Shells l + 2 <= kMaxShellL.
+void cart_block_hess(const ShellView& a, const ShellView& b, const ShellView* va, const ShellView* vb, int mask,
+                     const EcpPotential& pot, const double* C, double* const* out, Scratch& s);
 
 }  // namespace bite::ecpk

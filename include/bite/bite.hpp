@@ -7,6 +7,7 @@
 #include "bite/engine.hpp"
 #include "bite/drivers.hpp"
 #include "bite/derivatives.hpp"
+#include "bite/hessians.hpp"
 #include "bite/density_fitting.hpp"
 #include "bite/fock.hpp"
 #include "bite/fourier.hpp"

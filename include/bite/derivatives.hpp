@@ -1,4 +1,5 @@
 // bite - first derivatives with respect to nuclear (function-centre) coordinates.
+// Second derivatives (contracted nuclear Hessians): bite/hessians.hpp.
 //
 // ================================================================================================
 // SIGN CONVENTION (read this first)
