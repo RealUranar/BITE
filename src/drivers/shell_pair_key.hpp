@@ -17,7 +17,20 @@ class ShellPairKey {
     return !values_.empty() && consume(key, a) && consume(key, b);
   }
 
+  /// One-shell form (the one-centre data of Engine::coulomb(a, b)); a key holds either one shell or a pair,
+  /// never both kinds (each Engine cache uses one form only).
+  bool matches(const ShellView& a) const noexcept {
+    const double* key = values_.data();
+    return !values_.empty() && consume(key, a);
+  }
+
   void clear() noexcept { values_.clear(); }
+
+  void save(const ShellView& a) {
+    values_.clear();
+    values_.reserve(6 + exponent_count(a) + coefficient_count(a));
+    append(a);
+  }
 
   void save(const ShellView& a, const ShellView& b) {
     values_.clear();

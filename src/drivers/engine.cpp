@@ -48,6 +48,21 @@ struct Engine::Impl {
     return ov_pair;
   }
 
+  // ---- (a|b): one-centre data of the last bra a, reused while consecutive calls share a (the usual
+  // loop over b for a fixed a, e.g. a metric triangle); same caching rule as pair_data. The ket side
+  // is built per call in ws. Bounded by one shell's data; freed with the Engine like the pair caches.
+  kernel::Workspace oc_ws;
+  kernel::ShellPairData oc{};
+  drv::ShellPairKey oc_key;
+  const kernel::ShellPairData& one_centre_data(const ShellView& a) {
+    if (oc_key.matches(a)) return oc;
+    oc_key.clear();
+    oc_ws.release(kernel::Workspace::Mark{});
+    oc = kernel::make_one_centre_data(a, ang, oc_ws);
+    oc_key.save(a);
+    return oc;
+  }
+
   static void check(const ShellView& s, const char* name) {
     if (s.l < 0 || s.l > max_angular_momentum)
       throw std::invalid_argument(std::string("bite::Engine: shell ") + name + ": l = " + std::to_string(s.l) +
@@ -115,8 +130,9 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   Impl::check(a, "a");
   Impl::check(b, "b");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
+  // bra one-centre data cached across calls, ket built per call; same builder as before, so bit-identical
+  const kernel::ShellPairData& da = impl_->one_centre_data(a);
   kernel::Workspace::Scope scope(impl_->ws);
-  const kernel::ShellPairData da = kernel::make_one_centre_data(a, impl_->ang, impl_->ws);
   const kernel::ShellPairData db = kernel::make_one_centre_data(b, impl_->ang, impl_->ws);
   kernel::coulomb_2c(da, db, omega, impl_->ws, out.data());
   return out;

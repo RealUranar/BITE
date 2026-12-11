@@ -1901,3 +1901,21 @@ integrals and 11 to 91 for the others; every bin (factor sqrt 2) from 16 to 64 h
 (iodobenzene gradient), and starting such a bin at 64 points costs 192 instead of 96 node evaluations for the rest. The need for the third rule comes from the
 angular projections v(r), not from the envelope. Not pursued (gain below the 2 % threshold even with an oracle at
 the level of a whole SCF or gradient run).
+
+## AKL007, 2026-12-12: Engine 2c bra one-centre data cached (I56)
+
+`Engine::coulomb(a, b)` keeps the one-centre data of the last bra shell (value-keyed); the ket side is built per call.
+New case `scf/engine2c loop malbacNi/def2-universal-jkfit` (3061 auxiliary functions, the NoSpherA2 `compute2C` loop:
+one Engine per thread, j >= i for a fixed bra, both triangles scattered). `ab.sh`, suite `scf`, filter `scf/engine2c`,
+n = 10, AKL008 exclusive, old = 432bbe4 (integration-w11 3b5a79f + the bench case), `bench/20261212-003418-i56-engine2c`:
+
+| case | new/old | 95 % interval |
+|---|---:|---:|
+| engine2c loop, 1 thread | 0.895 | [0.893, 0.897] |
+| engine2c loop, 8 threads | 0.931 | [0.923, 0.939] |
+
+(P|Q) fingerprint `3275553f641d1fa5` for old and new at 1 and 8 threads (bit-identical).
+End to end, NoSpherA2 run B of `audit/E2E_W10.md` (malbac RI fit + ECP gbw, `-acc 1`, 8 threads; consumer unmodified,
+built against 432bbe4 (old) and this change (new), `build/e2e-i56-runs`), 10 rounds alternating order,
+AKL008 exclusive: median 0.797 s old, 0.793 s new, paired ratio 0.995 [0.984, 1.006] (no difference resolvable; the 2c
+loop is about 5 % of that run).
