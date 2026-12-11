@@ -165,6 +165,7 @@ element unless said otherwise.
 | Fourier shell blocks, density contraction and real adjoint | Closed form for 100,000 Gaussian reflections, real-space quadrature at nonzero wave vectors, libcint overlap at zero frequency | `properties.test_fourier`, `ref.test_ref_mo_fourier` | up to 2e-15 absolute per reflection in the large-batch test |
 | `ecp`, `ecp_gradient` | PySCF 2.15.1 (stored values, `data/pyscf/pyscf_ecp.txt`, written on the cluster by `tools/pyscf_ecp_ref.py`): HI, RbSr, AuHCl, channels s to f plus the local part, orbital functions up to g on and off the ECP centre, spherical and Cartesian. Also a brute-force quadrature written for the test and finite differences (`properties.test_ecp`). libcint has no ECP integrals; a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches the quadrature to 2e-13 (`docs/STATUS.md`) | `golden.test_golden_pyscf_ecp`, `properties.test_ecp` | matrix 1.4e-14 to 2.3e-14, gradient up to 1.5e-13; AuHCl 5.9e-13 and up to 7.4e-10 because PySCF returns exactly 0 for three small blocks (see below), without them 1.0e-14 and 1.55e-11 |
 | `ecp`, `ecp_gradient` kernel blocks for functions near and on the ECP centre (distance 0 and 1e-16 to 1e-3 bohr, exponents 1e3 to 1e5, l up to 4, def2 iodine ECP and a synthetic potential with powers 0 and 1, partners on the same point, on the centre and on another atom) | power series about the centre in quad precision with exact angular and closed-form radial integrals (`tools/ecp_nearcentre_ref.cpp`, stored in `tests/unit/data/ecp_nearcentre_ref.txt`) | `unit.test_ecp_nearcentre` | 3.4e-16 (test set), 2.6e-15 (3700 blocks, see below), relative to sqrt(max\|U_ii\| max\|U_jj\|) of the block's two shells |
+| `ecp`, `ecp_gradient` with tight s / p primitives (exponents 1e7 and 3e7) 2 to 20 bohr from the ECP centre (formerly "radial quadrature did not converge", see below) | the same quadrature with fixed 2048- and 4096-point radial rules and no convergence test (scratch build, AKL007) | `properties.test_ecp` (no exception in 192 cases, one stored diagonal) | 3e-14 of max\|U\|, 1.4e-12 of the primitive's own diagonal element (formerly converged cases of the same exponents: 1.8e-14, 1.1e-11) |
 | `multipole_deriv` order 3-4, `overlap_3c_deriv_aux` | no direct libcint integral: finite differences, and translational invariance from the libcint-checked orbital derivatives | `ref.test_deriv_fast_misc`, `ref.test_deriv_blocks` | - |
 | Local power-2 ECP matrix and gradient | libcint three-centre overlap and centre derivatives on Cartesian water/def2-SVP | `ref.test_deriv_drivers` | checked elementwise |
 | basis and ECP file readers, C ABI | not integrals: unit tests; the C ABI is bit-identical to the C++ calls | `unit.test_basis_io`, `unit.test_ecp_io`, `unit.test_capi` | - |
@@ -202,6 +203,36 @@ noise of the same absolute size instead of exact zeros), and a gradient contract
 absolute error. Removing it would need the small parts computed separately (the on-centre part analytically, the
 rest with expm1 and a binomial expansion of the polynomial), a second projection path for no change at the 1e-15 level
 of the matrix or gradient; it was not done (`bite/ecp.hpp`, ACCURACY).
+
+### ECP radial quadrature at its rounding floor (I52, AKL007, 2026-12-11)
+
+`ecp` and `ecp_gradient` threw "radial quadrature did not converge with 1024 points" for tight s / p primitives a few
+bohr from an ECP centre: 41 of the 480 cases of the scan probe (ECP exponents 0.1 to 100, s / p shells of exponent 1e4
+to 3e7 at 2 to 20 bohr), 68 of 336 in a wider one (exponents 1e6 to 1e9, s to f, skewed geometry). The rules had
+converged: a radial node r carries the rounding error eps r, and the integrand amplifies it by r times its logarithmic
+derivative, about r sqrt(2 p) for an envelope exp(-p (r - r0)^2), so successive rules differ by 1e-13 to 1.3e-12 of the
+absolute contributions at any number of points, against the tolerance 1e-13. The kernel now estimates that floor per
+rule (`ecp_kernel.cpp`, `kRadRound`) and, at the last level (1024 points, one term) only, accepts a result whose last
+two changes are both below it; everything that converged before is unchanged bit for bit (both probes), and a rule
+whose changes stay above the floor still throws. Measured over 2460 changes between rules of 256 to 1024 points: every
+change is <= 0.125 of eps times the condition number, the floor is 0.5 of it.
+
+Errors against the fixed 4096-point rules (largest per group; reference noise = 2048 against 4096 points):
+
+| probe, exponent | formerly throwing: of max\|U\| / of own diagonal | formerly converged: of max\|U\| / of own diagonal | reference noise (max\|U\|) |
+|---|---|---|---|
+| scan, 1e7 | 9.3e-15 / 1.3e-12 (16 cases) | 1.0e-14 / 4.3e-12 (80) | 4.5e-15 |
+| scan, 3e7 | 2.8e-14 / 1.4e-12 (25) | 1.8e-14 / 1.1e-11 (71) | 7.2e-15 |
+| wide, 1e7 | 2.7e-14 (9) | 1.4e-13 (75) | 5.4e-14 |
+| wide, 1e8 | 1.7e-13 (24) | 3.2e-13 (60) | 1.0e-13 |
+| wide, 1e9 | 3.5e-12 (35) | 1.0e-14 (49) | 6.6e-13 |
+
+Gradients (D = 0.01 everywhere) agree with the reference to 1.1e-9 / 2.8e-9 (scan, 1e7 / 3e7) of max\|g\| against
+4.8e-10 / 1.3e-9 for converged cases and a reference noise of 6e-10 / 1.5e-9: max\|g\| is small against the
+terms it sums. The 1e9 cases of the wide probe sit at 1e-12 of the largest element, the size of their own floor;
+removing that floor would need the nodes as offsets from the envelope centre (r - r0 and r - d formed without
+cancellation) in the projections, not done. `properties.test_ecp` ("tight s and p functions far from the ECP centre")
+runs the 192 cases of exponent 1e7 and 3e7 and checks one formerly failing diagonal against the reference to 2e-12.
 
 ### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
 
