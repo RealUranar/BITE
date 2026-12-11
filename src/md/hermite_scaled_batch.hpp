@@ -48,4 +48,12 @@ void hermite_r_batch_scaled_sorted(int L, std::size_t n, const double* alpha, co
                                    const double* PCz, const double* scale, double* R, std::size_t ldr,
                                    double* scratch) noexcept;
 
+/// Stage m0 of the recursion: R[h*ldr + i] = scale[i] R^{(m0)}_h(alpha[i], PC[i]), h < nherm(L), i.e. the table of
+/// hermite_r_batch_scaled_sorted for L built from the seeds s_n = scale (-2 alpha)^(m0+n) F_(m0+n) (the derivatives of
+/// (-2 alpha)^m0 F_m0(alpha |PC|^2)); only the Boys orders m0..m0+L are evaluated (math::boys_batch_simd_range: the
+/// values of boys_batch_simd(m0 + L)). m0 = 0 is hermite_r_batch_scaled_sorted. Scratch: as for L + m0.
+void hermite_r_batch_scaled_sorted_m0(int L, int m0, std::size_t n, const double* alpha, const double* PCx,
+                                      const double* PCy, const double* PCz, const double* scale, double* R,
+                                      std::size_t ldr, double* scratch) noexcept;
+
 }  // namespace bite::md

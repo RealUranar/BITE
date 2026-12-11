@@ -129,6 +129,7 @@ struct Args {
   double* R;
   std::size_t ldr;
   double *buf0, *buf1;
+  int m0;  // Boys order of seed 0 (F holds the orders m0..m0+L)
 };
 
 // One block of NV vectors starting at lane i0. LF = compile-time L (or -1: runtime L).
@@ -145,6 +146,7 @@ void block(int L, std::size_t i0, const Args& a) noexcept {
     Z[j] = simd::load(a.PCz + i);
     vd f = simd::load(a.scale + i);
     const vd m2a = set1(-2.0) * simd::load(a.alpha + i);
+    for (int m = 0; m < a.m0; ++m) f = f * m2a;  // scale (-2 alpha)^m0, the same product sequence as seed m0
     if (a.inv) {
       simd::vi iv;
       std::memcpy(&iv, a.inv + i, sizeof iv);
@@ -185,9 +187,16 @@ void run_blocks(int L, std::size_t nw, const Args& a) noexcept {  // nw: lanes r
 // the value of lane i is then Fp[m*np + inv[i]] (returned: inv; Fp = extra + np). Every lane's value is the same
 // as in natural order.
 constexpr std::size_t kBoysGroup = 16;
-const std::int64_t* boys_partitioned(int L, const double* T, std::size_t nw, double* F, std::size_t np,
+// orders m0..m0+L into rows 0..L
+inline void boys_rows(int m0, int L, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
+  if (m0 == 0)
+    math::boys_batch_simd(L, T, n, F, ldf);
+  else
+    math::boys_batch_simd_range(m0, m0 + L, T, n, F, ldf);
+}
+const std::int64_t* boys_partitioned(int m0, int L, const double* T, std::size_t nw, double* F, std::size_t np,
                                      double* extra) noexcept {
-  const double tsw = math::boys_switch_T(L);
+  const double tsw = math::boys_switch_T(m0 + L);
   double* Tp = extra;
   double* Fp = Tp + np;
   auto* inv = reinterpret_cast<std::int64_t*>(Fp + sz(L + 1) * np);
@@ -206,31 +215,32 @@ const std::int64_t* boys_partitioned(int L, const double* T, std::size_t nw, dou
     mixed += (a != a0 && a - a0 != i1 - i0) ? 1 : 0;
   }
   if (mixed < 2) {
-    math::boys_batch_simd(L, T, nw, F, np);
+    boys_rows(m0, L, T, nw, F, np);
     return nullptr;
   }
-  math::boys_batch_simd(L, Tp, nw, Fp, np);
+  boys_rows(m0, L, Tp, nw, Fp, np);
   return inv;
 }
 
-void r_batch_scaled(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy, const double* PCz,
-                    const double* scale, double* R, std::size_t ldr, double* scratch, bool sorted) noexcept {
+void r_batch_scaled(int L, int m0, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
+                    const double* PCz, const double* scale, double* R, std::size_t ldr, double* scratch,
+                    bool sorted) noexcept {
   if (n == 0) return;
   const std::size_t np = hermite_lanes_padded(n);
   const std::size_t nw = (n + sz(W) - 1) / sz(W) * sz(W);
   double* T = scratch;
   double* F = T + np;
-  Args a{np, alpha, PCx, PCy, PCz, scale, F, nullptr, R, ldr, F + sz(L + 1) * np, F + sz(L + 1) * np + sz(nherm(L)) * kLanes};
+  Args a{np, alpha, PCx, PCy, PCz, scale, F, nullptr, R, ldr, F + sz(L + 1) * np, F + sz(L + 1) * np + sz(nherm(L)) * kLanes, m0};
   for (std::size_t i = 0; i < nw; i += sz(W)) {
     const vd x = simd::load(PCx + i), y = simd::load(PCy + i), z = simd::load(PCz + i);
     simd::store(T + i, simd::load(alpha + i) * (x * x + y * y + z * z));
   }
   if (sorted) {
     double* extra = F + sz(L + 1) * np + 2 * kLanes * sz(nherm(L));
-    a.inv = boys_partitioned(L, T, nw, F, np, extra);
+    a.inv = boys_partitioned(m0, L, T, nw, F, np, extra);
     if (a.inv) a.F = extra + np;
   } else
-    math::boys_batch_simd(L, T, nw, F, np);
+    boys_rows(m0, L, T, nw, F, np);
   if (L <= kMaxFixedL) {
     [&]<int... K>(std::integer_sequence<int, K...>) {
       ((K == L ? run_blocks<K>(L, nw, a) : void()), ...);
@@ -245,13 +255,19 @@ void r_batch_scaled(int L, std::size_t n, const double* alpha, const double* PCx
 void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
                             const double* PCz, const double* scale, double* R, std::size_t ldr,
                             double* scratch) noexcept {
-  r_batch_scaled(L, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, false);
+  r_batch_scaled(L, 0, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, false);
 }
 
 void hermite_r_batch_scaled_sorted(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
                                    const double* PCz, const double* scale, double* R, std::size_t ldr,
                                    double* scratch) noexcept {
-  r_batch_scaled(L, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, true);
+  r_batch_scaled(L, 0, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, true);
+}
+
+void hermite_r_batch_scaled_sorted_m0(int L, int m0, std::size_t n, const double* alpha, const double* PCx,
+                                      const double* PCy, const double* PCz, const double* scale, double* R,
+                                      std::size_t ldr, double* scratch) noexcept {
+  r_batch_scaled(L, m0, n, alpha, PCx, PCy, PCz, scale, R, ldr, scratch, true);
 }
 
 }  // namespace bite::md
