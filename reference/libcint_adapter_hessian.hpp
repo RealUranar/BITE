@@ -29,6 +29,12 @@ std::vector<double> coulomb_2c_hessian(const Basis& aux, const std::vector<doubl
 /// int3c2e_ipip1 (AA; BB from (b a|c)), int3c2e_ipvip1 (AB), int3c2e_ip1ip2 (AC; BC from (b a|c)), int3c2e_ipip2 (CC).
 std::vector<double> coulomb_3c_hess_block(CintEnv& env, ShellRef a, ShellRef b, ShellRef c, double omega);
 
+/// d^2 (ab|cd) in the layout of the internal kernel::coulomb_4c_hess: [78][a][b][c][d], centre pairs AA (6: xx xy xz
+/// yy yz zz), AB, AC, AD (9 each: 3 x + y, x on the first centre), BB (6), BC, BD (9), CC (6), CD (9), DD (6). Every
+/// block is a direct libcint call with permuted shells: int2e_ipip1 (AA; BB from (ba|cd), CC from (cd|ab), DD from
+/// (dc|ab)), int2e_ipvip1 (AB; CD from (cd|ab)), int2e_ip1ip2 (AC; AD from (ab|dc), BC from (ba|cd), BD from (ba|dc)).
+std::vector<double> coulomb_4c_hess_block(CintEnv& env, ShellRef a, ShellRef b, ShellRef c, ShellRef d, double omega);
+
 /// out[(3A+x) 3natom + 3B+y] = sum_{mn P} D_mn c_P d^2 (mn|P) / dR_{A,x} dR_{B,y}, assembled from
 /// coulomb_3c_hess_block for EVERY ordered orbital shell pair and every auxiliary shell (no symmetry, no
 /// translational invariance). Shell::atom must be set on both bases (natom = 1 + max atom).

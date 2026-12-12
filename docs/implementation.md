@@ -46,7 +46,7 @@ evaluation.
 | Primitive-triple threshold | three-centre overlap ⟨abc⟩ | relative threshold | 1e-20 | internal constant |
 | Rigorous Schwarz screening | `coulomb_2c`, `coulomb_3c*`, `overlap_3c*`, `coulomb_4c` and the 3c/4c derivative drivers | absolute threshold per output element, with a proven bound | default 1e-14; every element differs from the unscreened one by less than the threshold | `Screening::threshold`, `Screening::off()` |
 | Estimate mode | `coulomb_3c*` only, and only if requested | distance-dependent estimate, not a bound | measured at most 1 × threshold; the test allows 10 × threshold | off by default (`Screening::Mode::Estimate`) |
-| Density-weighted screening | `contract_3c_*`, `DensityFitter`, `coulomb_matrix_ri`, `build_jk`, `coulomb_3c_gradient`, `ri_jk_gradient`, `coulomb_3c_hessian` (section 5.5); opt-in for a caller's `DerivEngine::coulomb` loop: `coulomb_3c_deriv_bounds` (section 5.4) | absolute threshold on integral bound × density weight | each skipped block changes a result element by at most (functions in the block) × threshold × max(1, density weight); for `build_jk` the factor is (functions)² (part 2, section 5) | same `Screening` options |
+| Density-weighted screening | `contract_3c_*`, `DensityFitter`, `coulomb_matrix_ri`, `build_jk`, `coulomb_3c_gradient`, `ri_jk_gradient`, `coulomb_3c_hessian` (section 5.5), `coulomb_4c_hessian` (section 5.6); opt-in for a caller's `DerivEngine::coulomb` loop: `coulomb_3c_deriv_bounds` (section 5.4) | absolute threshold on integral bound × density weight | each skipped block changes a result element by at most (functions in the block) × threshold × max(1, density weight); for `build_jk` the factor is (functions)² (part 2, section 5) | same `Screening` options |
 | Fast Boys variant in batched kernels | batched 1/r Coulomb kernels with total angular momentum of 6 or more | rounding level | within the Boys accuracy above; not bit-identical to the scalar route | none needed |
 | Pseudo-inverse fallback | `DensityFitter`, when the Cholesky factorisation of the metric fails or its condition estimate exceeds `max_condition` (default 1e12) | discards small eigenvalues of the metric | method, condition and dropped vectors are reported in `FitInfo` | `Solver` option (part 2, section 9) |
 
@@ -555,7 +555,7 @@ $$W_k[h][r_Y] = (-1)^{|h|}\sum_{l}\sum_{h'}\tilde R_{kl}[h + h']\,E_Y[l][h'][r_Y
 
 with $\tilde R_{kl}$ the $R$ table of quartet $(k,l)$ scaled by $2\pi^{5/2}/(p_kq_l\sqrt{p_k+q_l})$. $R$ is evaluated at $\mathbf P_Y - \mathbf P_X$; then $R_{h+h'}(\mathbf P_Y - \mathbf P_X) = (-1)^{|h|+|h'|}R_{h+h'}(\mathbf P_X - \mathbf P_Y)$, so the ket sign reduces to $(-1)^{|h|}$ on the outer index for either orientation. The inner pair is contracted over $l$ inside $W_k$ before the outer $E$ product. That product therefore runs once per outer primitive pair, not once per quartet. Both $E$ matrices are already contracted and spherical.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 595–600
+Source: `src/integrals/coulomb_4c.cpp` lines 620–625
 ```cpp
   auto cost = [](const ShellPairData& X, const ShellPairData& Y) {
     const double nX = X.nprim, nY = Y.nprim, hX = X.nherm, hY = Y.nherm;
@@ -567,7 +567,7 @@ Source: `src/integrals/coulomb_4c.cpp` lines 595–600
 
 The orientation is the one with the smaller flop model: inner product $n_Xn_Yh_Xh_Y(n_{rY}+2)$ plus outer product $n_Xh_Xn_{rX}n_{rY}$.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 757–878
+Source: `src/integrals/coulomb_4c.cpp` lines 782–903
 ```cpp
         if (ys1) {
           for (int h = 0; h < nhX; ++h) {
@@ -1409,7 +1409,7 @@ and the triple is skipped if $B_{abP} < \tau$ ($w$: symmetrised density of the p
 
 **Code.** Per auxiliary shell the three factors $Q_P|c|_1$, $2Q^d_P|c|_1$, $Q^{dd}_P|c|_1$ and their maxima over all shells are formed once; per orbital shell the envelopes of the shell and of its $P_{\pm}$, $P_{++}$, $P_{+-}$, $P_{--}$ shells. A pair is dropped before its bra is built when the bound with the three maxima is below $\tau$ (every per-triple test would skip, so the decisions are those of the per-triple test):
 
-Source: `src/drivers/hessians_3c.cpp` lines 262–278
+Source: `src/drivers/hessians_3c.cpp` lines 187–203
 ```cpp
           // symmetrised density weights of the pair block; an all-zero block contributes nothing
           const double wsum = pair_weights(i, j, st.w);
@@ -1434,6 +1434,28 @@ The accumulator's fixed chunks (section 6) are cut by the row costs; with screen
 **Error.** Rigorous up to rounding and underflow (section 5.4): below $\tau$ per skipped triple and Hessian element; the Hessian changes by at most (skipped triples) $\times\,\tau$. Measured (`tests/properties/test_hessian_3c_screening.cpp`): butane def2-SVP + jkfit, core density, random $c$, spherical / cartesian, $\omega$ = 0 / $-0.3$: 0.5 % / 1.1 % / 3.1 % / 8.5 % of the triples skipped at $\tau$ = 1e-14 / 1e-10 / 1e-7 / 1e-4, max $|H - H_{\text{off}}|$ = 0.002 to 1.9 $\tau$ (max $|H|$ 21 to 57); single random triples (shells $l \le 4$ / auxiliary $l \le 6$, three atoms or the pair on one atom, $\omega$ = 0, $\pm 0.3$): max $|H|/B_{abP}$ between 5e-21 and 1.9e-5 (far, tight shells make the envelope and Schwarz bounds loose). Decane / eicosane def2-SVP + def2-universal-jkfit at the default $10^{-14}$ (core density, fitted $c$): 19.8 % / 49.5 % of the triples skipped, max $|H - H_{\text{off}}|$ = 1.4e-14 / 4.1e-13 against max $|H|$ = 73 / 97; for eicosane the summation order alone (chunks cut by the screened cost model, $\tau = 10^{-300}$) gives 4.2e-13. Random $D$ and $c$ on decane: 14.2 %, 1.4e-14.
 
 **Cost.** Per auxiliary shell up to six one-centre $(P|P)$-type evaluations, per orbital shell six envelopes, per pair seven envelope Schwarz bounds (twice: cost pass and main loop), all negligible against the triples.
+
+#### 5.6 `coulomb_4c_hessian`
+
+**Problem.** The exact four-centre J/K term $\sum_t\sum_{\mu\nu\kappa\lambda} W^t_{\mu\nu\kappa\lambda}\,\partial^2(\mu\nu|\kappa\lambda)/\partial R_{Ax}\partial R_{By}$ (weights $W$ of `coulomb_4c_gradient`) has $12 \times 12$ centre-direction pairs per quartet, 78 unique components; all of them directly would cost three times what translational invariance needs, and the quartet count grows as $N^4$ unless density-weighted screening removes the negligible ones.
+
+**Mathematics.** Every second derivative is an energy-kernel call on pair views (section 4: rows $[x][\text{row}]$, the ket sign inside the kernel). `kernel::make_hess_pair` (`hess_bra.cpp`) builds besides the plain pair, $\partial_A$ and $\partial^2_{AA}$ (piece 3) the 6-component view $d_1 = [\partial_A \mid \partial_B]$ and the 21-component view $d_2 = [\partial^2_{AA}\ (6) \mid \partial^2_{AB}\ (9) \mid \partial^2_{BB}\ (6)]$ of a pair, so that $(d_2|cd)$ gives AA, AB, BB, $(ab|d_2)$ gives CC, CD, DD and $(d_1|d_1)$ the mixed blocks; `kernel::coulomb_4c_hess` (`hess_4c.cpp`) returns all 78 that way and is the block reference of the tests. The driver forms per unique quartet (8-fold permutational symmetry, degeneracy $f$, $W$ image-averaged and contracted in the kernel output stage as in the gradient) only what invariance does not give, with the centres on one atom treated together:
+
+* $A$, $B$ on one atom: $(ab|d_2\,cd)$ (21 contracted components: CC, CD, DD); the bra group by invariance.
+* else $C$, $D$ on one atom: $(d_2\,ab|cd)$ (AA, AB, BB); the ket group by invariance.
+* else $(d_2\,ab|cd)$ (21), $(d_1\,ab|\partial_C\,cd)$ (18: AC, BC; `contract_coulomb_4c_deriv2` contracts both derivative indices) and $(ab|\partial^2_{CC}\,cd)$ (6): 45 components; centre $D$ by invariance.
+
+With the computed blocks $G_{ij}$ and the derived group $k$: $G_{ik} = -\sum_j G_{ij}$, $G_{kk} = -\sum_i G_{ik}^T$. All four centres on one atom contribute nothing (skipped). The blocks go to the `HessianAccumulator` (section 6); items are bra pairs with all their ket pairs $\le$ (tiles of 32 ket pairs), cost = shell costs of the pairs (screened quartets 1 %).
+
+**Screening** (`opt.screening` as `coulomb_4c_gradient`; Estimate is treated as Rigorous). Pair factors: $Q_{ab}$ exact ($\sqrt{\max (ab|ab)}$, `coulomb_4c_diag`), $Q^d_{ab} \ge$ the Coulomb norm of every first derivative ($\partial_A$ and $\partial_B$) and $Q^{dd}_{ab} \ge$ that of every second derivative (AA, AB, BB) of every function pair, from the envelopes of the derivative shells of section 5.5 (`drivers/hessian_bounds.hpp`, shared with `coulomb_3c_hessian`; $\partial_A\partial_B$ as the product of the two first-derivative bounds). By Cauchy-Schwarz every element of every block of a quartet is at most $M = \max(Q^{dd}_P Q_R,\ Q^d_P Q^d_R,\ Q_P Q^{dd}_R)$. A quartet adds to one Hessian element a sum of centre blocks over two atoms; with $\sum_Y G_{XY} = 0$ every such sum equals a sum of at most four blocks, so it changes each element by at most
+
+$$ B_{PR} = 4 f M \sum_t \Big(|h^J_t|\,(\bar A_P \bar B_R + \bar A_R \bar B_P) + |h^K_t| \textstyle\sum_{4\ \text{exchange pairings}} \bar A \bar B\Big), $$
+
+$\bar A$, $\bar B$: $L_1$ norms of the shell blocks of the symmetrised densities, $h^J = c_J/2$, $h^K = c_K/4$ (the same form as $W$). The quartet is skipped when $B_{PR} < \tau$. A pair whose bound with the largest partner factors ($f \le 8$, largest $Q$, $Q^d$, $Q^{dd}$ and density block norms) is below $\tau$ is dropped before its views are built. Exact Schwarz factors of the $d_1$ / $d_2$ views would be tighter but cost a $(d_2|d_2)$ diagonal per pair (21 components at $l+2$), which for small and generally contracted systems exceeded the quartets themselves; the envelopes cost microseconds.
+
+**Error.** Rigorous up to rounding (section 5.4): each skipped quartet changes each element by less than $\tau$, the Hessian by at most (skipped quartets) $\times\,\tau$. Measured: see `verification.md` (`coulomb_4c_hessian` screening). With screening off (`Screening::off()`, `enabled = false`, threshold $\le 0$ or not finite) every pair is kept, the cost model is the unscreened one and the result is one set of bits.
+
+**Cost.** Per kept pair the five views (plain, $\partial_A$, $\partial^2_{AA}$, $d_1$, $d_2$) stay in memory for the call (4 times the gradient's pair views: 451 MiB against 116 MiB for decane def2-SVP); per quartet 45 contracted components at most against the gradient's 9: 4.8 screened gradients on decane def2-SVP at 1 and 8 threads, 2.8 to 4.2 on water def2-TZVP (`benchmarks.md`).
 
 ### 6. Task scheduling and bit-identical results
 

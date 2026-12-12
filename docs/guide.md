@@ -482,6 +482,15 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
     density bound; each skipped triple changes each element by less than the threshold): at the default 1e-14
     about 20 % of the triples of decane and 50 % of eicosane def2-SVP / def2-universal-jkfit. About 1.7 screened
     `coulomb_3c_gradient` calls at 1 thread, 1.9 to 2.0 at 8 threads.
+  * `coulomb_4c_hessian(orb, nterm, Da, Db, cj, ck)` = the exact four-centre J/K term
+    `sum_t sum_{mn kl} W^t_{mnkl} d^2(mn|kl)` with the densities, weights, symmetry and omega of
+    `coulomb_4c_gradient` (J only: `ck = nullptr` or zeros; K only: `cj`; RHF: one term, `Da = Db = D`,
+    `cj = 1/2`, `ck = -1/4`). Per unique quartet at most 45 density-contracted components (the rest by translational
+    invariance). The second-derivative views of every kept shell pair stay in memory for the call (about 4 times the
+    gradient's: 451 MiB for decane def2-SVP). Screens quartets by `opt.screening` as the gradient does (rigorous: each
+    skipped quartet changes each element by less than the threshold): 42 % of the quartets of decane def2-SVP at the
+    default 1e-14. About 4.8 screened `coulomb_4c_gradient` calls (decane def2-SVP, 1 and 8 threads), 2.8 to 4.2 for
+    water def2-TZVP.
   * `ecp_hessian(b, centers, D)` (`ecp.hpp`) = `sum D_{mu nu} d2U_{mu nu}/dR_{A x} dR_{B y}` for the semi-local
     ECP `U`, with the atom mapping of `ecp_gradient`: centre `C` moves with `EcpCenter::atom` (`-1`: fixed, its rows
     and columns dropped; `make_ecp` sets the atom), and a function on the ECP centre (same atom and position) moves
