@@ -109,7 +109,10 @@ std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::
 /// energy kernel on second-derivative pair views (AA, AB, BB; AC, BC; CC: 45 of the 78 components), the fourth
 /// centre by translational invariance, one kernel call when the bra or the ket pair sits on one atom, none when all
 /// four shells do. Memory: the derivative views of every shell pair (about 27 nherm(L + 2) + 9 nherm(L + 1) doubles
-/// per primitive pair and function pair, against 12 nherm(L + 1) of the gradient's views).
+/// per primitive pair and function pair, against 12 nherm(L + 1) of the gradient's views), held for the call if they
+/// fit in opt.buffer_bytes (default 4 GiB); otherwise built within that cap in phases over blocks of ket pairs, the
+/// bra views once per phase (slower; at least one tile of 32 ket pairs and one bra pair are always held). The result
+/// is bit-identical for every buffer_bytes and thread count.
 /// Screening (opt.screening, as coulomb_4c_gradient; Estimate is treated as Rigorous): a quartet is skipped when a
 /// rigorous bound of its contribution to any element, 4 f max(Qdd_ab Q_cd, Qd_ab Qd_cd, Q_ab Qdd_cd) sum |Wavg| (Q:
 /// exact Schwarz factor of the pair; Qd, Qdd: Gaussian-envelope bounds of its first / second derivatives), is below

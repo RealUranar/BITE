@@ -308,6 +308,54 @@ TEST_CASE("coulomb_4c_hessian: bit-identical for 1, 3 and 8 threads; overloads; 
   }
 }
 
+TEST_CASE("coulomb_4c_hessian buffer_bytes: streamed views bit-identical to resident for every cap and thread count") {
+  // water dimer def2-SVP: 300 shell pairs > 128 chunks, so chunks hold several rows and small caps split them;
+  // synthetic Cartesian l <= 3 with coincident atoms: pairs on one atom (other view sets) as bra and as ket
+  struct Case {
+    std::string label;
+    Basis b;
+    double omega;
+    Screening s;
+    std::vector<double> caps;  // fractions of the resident views
+    std::vector<int> threads;
+  };
+  std::vector<Case> cases;
+  cases.push_back({"water dimer SVP default screening", load_basis(water_dimer_far(), "def2-svp"), 0.0, Screening{},
+                   {0.999, 0.5, 0.25, 0.05, 0.0}, {1, 3, 8}});
+  cases.push_back({"water dimer SVP screening off", load_basis(water_dimer_far(), "def2-svp"), 0.0, Screening::off(),
+                   {0.25, 0.0}, {1, 8}});
+  cases.push_back({"synthetic cart l<=3 erfc", synthetic(Angular::Cartesian, 3), -0.3, thr(1e-10), {0.0}, {3}});
+  for (const Case& c : cases) {
+    const Terms t = make_terms(c.b, Kind::JK, 61);
+    const Run r0 = run(c.b, t, sopts(3, c.omega, c.s));  // default buffer_bytes: resident
+    REQUIRE(!r0.n.streamed);
+    CHECK(r0.n.held_doubles == r0.n.pair_doubles);
+    const std::size_t all = r0.n.pair_doubles * sizeof(double);
+    bool split = false;
+    for (const double f : c.caps)
+      for (const int nt : c.threads) {
+        ExecOptions o = sopts(nt, c.omega, c.s);
+        o.buffer_bytes = static_cast<std::size_t>(f * static_cast<double>(all));
+        const Run r = run(c.b, t, o);
+        CAPTURE(c.label);
+        CAPTURE(f);
+        CAPTURE(nt);
+        CHECK(r.n.streamed);
+        CHECK(bit_equal(r.H, r0.H));
+        CHECK(r.n.computed == r0.n.computed);
+        CHECK(r.n.pair_doubles == r0.n.pair_doubles);  // the planned sizes are those of the built views
+        CHECK(r.n.held_doubles <= std::max(o.buffer_bytes / sizeof(double), r.n.floor_doubles));
+        if (o.buffer_bytes / sizeof(double) >= r.n.floor_doubles) CHECK(r.n.held_doubles <= o.buffer_bytes / sizeof(double));
+        split = split || r.n.split_chunks > 0;
+        if (nt == c.threads.back())
+          MESSAGE(c.label << " cap " << f << " of " << all / 1024 << " KiB: held " << r.n.held_doubles * 8 / 1024
+                          << " KiB (floor " << r.n.floor_doubles * 8 / 1024 << " KiB), " << r.n.split_chunks
+                          << " split chunks");
+      }
+    CHECK(split);
+  }
+}
+
 TEST_CASE("coulomb_4c_hessian screening off: one computation for every way of switching it off") {
   const auto atoms = water_dimer_far();
   const Basis b = load_basis(atoms, "def2-svp");
@@ -602,6 +650,16 @@ TEST_CASE("measure: coulomb_4c_hessian vs coulomb_4c_gradient, water def2-TZVP a
                       << " (max|H| " << max_abs(off.H) << "); pair data " << on.n.pair_doubles * 8.0 / 1048576.0
                       << " MiB (gradient views " << gd * 8.0 / 1048576.0 << " MiB); 5-point FD needs " << 12 * na
                       << " gradients");
+      // the same with the views capped at 32 MiB (streamed unless they fit)
+      ExecOptions oc = opts(nt);
+      oc.buffer_bytes = std::size_t{32} << 20;
+      Run capped;
+      const double tc = best(1, [&] { capped = run(b, t, oc); });
+      CHECK(bit_equal(capped.H, on.H));
+      MESSAGE("  buffer_bytes 32 MiB: " << tc * 1e3 << " ms = " << tc / th << " x default, "
+                                        << (capped.n.streamed ? "streamed" : "resident") << ", views held at most "
+                                        << capped.n.held_doubles * 8.0 / 1048576.0 << " MiB, "
+                                        << capped.n.split_chunks << " split chunks");
     }
   }
 }
