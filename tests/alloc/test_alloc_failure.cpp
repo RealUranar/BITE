@@ -3,7 +3,9 @@
 // allocations. For every k up to the allocations of one call, a driver at 4 threads either succeeds or throws
 // std::bad_alloc (C API: BITE_ERR_OUT_OF_MEMORY) -- never std::terminate (which a throw from a destructor, a
 // noexcept function or out of an OpenMP region would cause; ~PooledArena -> ArenaPool::release -> free_.push_back
-// did, the first arena returned after release_memory() always allocates) -- and the next call is bit-identical.
+// did, the first arena returned after release_memory() always allocates) -- nothing leaks (operator new blocks
+// alive before and after the sweep, both after release_memory(); Workspace::add_block leaked its block when growing
+// its block list failed, i59) -- and the next call is bit-identical.
 // The hook is compiled out under ASan / TSan (they own operator new) and on Windows (a DLL build has its own
 // operator new); where the library's allocations do not reach it, the test says so and checks nothing.
 #include <doctest.h>
@@ -38,6 +40,7 @@
 namespace {
 std::atomic<long> g_countdown{-1};  // < 0: never fail; k >= 0: the (k + 1)-th allocation from now fails, once
 std::atomic<long> g_allocs{0};
+std::atomic<long> g_live{0};  // blocks from operator new not yet deleted (leak check)
 
 #if BITE_ALLOC_HOOK
 bool fail_now() noexcept {
@@ -48,9 +51,18 @@ bool fail_now() noexcept {
 void* do_alloc(std::size_t n, std::size_t al) noexcept {
   if (fail_now()) return nullptr;
   if (n == 0) n = 1;
-  if (al <= alignof(std::max_align_t)) return std::malloc(n);
   void* p = nullptr;
-  return posix_memalign(&p, al, n) == 0 ? p : nullptr;
+  if (al <= alignof(std::max_align_t))
+    p = std::malloc(n);
+  else if (posix_memalign(&p, al, n) != 0)
+    p = nullptr;
+  if (p) g_live.fetch_add(1, std::memory_order_relaxed);
+  return p;
+}
+void hook_free(void* p) noexcept {
+  if (!p) return;
+  g_live.fetch_sub(1, std::memory_order_relaxed);
+  std::free(p);
 }
 void* must(void* p) {
   if (!p) throw std::bad_alloc();
@@ -72,18 +84,18 @@ void* operator new(std::size_t n, std::align_val_t a, const std::nothrow_t&) noe
 void* operator new[](std::size_t n, std::align_val_t a, const std::nothrow_t&) noexcept {
   return do_alloc(n, static_cast<std::size_t>(a));
 }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { hook_free(p); }
+void operator delete[](void* p) noexcept { hook_free(p); }
+void operator delete(void* p, std::size_t) noexcept { hook_free(p); }
+void operator delete[](void* p, std::size_t) noexcept { hook_free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { hook_free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { hook_free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { hook_free(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { hook_free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { hook_free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { hook_free(p); }
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { hook_free(p); }
+void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { hook_free(p); }
 #endif
 
 using namespace bite;
@@ -154,7 +166,11 @@ TEST_CASE("allocation failure: drivers throw std::bad_alloc (never terminate) an
   for (const Case& c : cases) {
     CAPTURE(c.name);
     const long ncall = allocs_per_call(c.call);
+    release_memory();
+    const long live0 = g_live.load();
     const long failed = sweep(c.call, ncall);
+    release_memory();
+    CHECK(g_live.load() == live0);  // no block leaked by an injected failure (i59: Workspace::add_block)
     MESSAGE(c.name << ": " << ncall << " allocations per call, " << failed << " injected failures gave std::bad_alloc");
     CHECK(failed > 0);
     c.call();  // after all the failures: the same bits
@@ -194,6 +210,8 @@ TEST_CASE("allocation failure: the C API returns BITE_ERR_OUT_OF_MEMORY") {
     bite_basis_destroy(b);
     return;
   }
+  release_memory();
+  const long live0 = g_live.load();
   long oom = 0, other = 0;
   for (long k = 0; k <= ncall; ++k) {
     release_memory();
@@ -208,6 +226,8 @@ TEST_CASE("allocation failure: the C API returns BITE_ERR_OUT_OF_MEMORY") {
   MESSAGE("bite_coulomb_2c: " << ncall << " allocations per call, " << oom << " BITE_ERR_OUT_OF_MEMORY");
   CHECK(oom > 0);
   CHECK(other == 0);
+  release_memory();
+  CHECK(g_live.load() == live0);
   REQUIRE(bite_coulomb_2c(b, out.data(), nout, &opts) == BITE_OK);
   CHECK(out == ref);
   bite_basis_destroy(b);
