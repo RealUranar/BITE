@@ -25,6 +25,11 @@ namespace bite::la {
 /// true if the MKL path is compiled in.
 bool have_mkl() noexcept;
 
+/// Frees the work buffers the BLAS keeps between calls. MKL: mkl_free_buffers(), which releases the idle
+/// buffers of its memory manager on every thread (the packing buffers of the level-3 routines, a few MiB
+/// per thread that ran one); a buffer in use by a running call is kept. No-op for the other back ends.
+void release_buffers() noexcept;
+
 /// Cholesky factorisation A = L L^T of a symmetric positive definite n x n matrix (row-major).
 /// Reads the LOWER triangle; on success the lower triangle holds L, the strict upper triangle is set
 /// to zero. Returns 0 on success, k > 0 if the leading minor of order k is not positive definite

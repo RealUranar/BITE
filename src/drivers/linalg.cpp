@@ -419,6 +419,12 @@ void trmm_right_upper(int m, int n, const double* U, double* B) {
 
 bool have_mkl() noexcept { return BITE_HAVE_MKL != 0; }
 
+void release_buffers() noexcept {
+#if BITE_HAVE_MKL
+  mkl_free_buffers();
+#endif
+}
+
 void trsv_lower(int n, const double* L, bool trans, double* b) {
   require_size(n);
   if (!trans) {

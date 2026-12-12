@@ -241,7 +241,9 @@ std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt = {});
 // ---- memory kept between calls ------------------------------------------------------------------------
 /// Frees every buffer the library keeps alive between driver calls (see "Memory kept between calls" above
 /// and docs/guide.md): the scratch workspace of every thread that ran a driver (up to 64 MiB each), the
-/// pair-data arena pool (up to 256 MiB) and the coulomb_4c scratch buffer (up to 512 MiB). The next driver
+/// pair-data arena pool (up to 256 MiB) and the coulomb_4c scratch buffer (up to 512 MiB); in MKL builds
+/// also the idle work buffers MKL keeps per thread after the dense linear algebra of the density-fitting
+/// drivers (mkl_free_buffers(), which also frees idle buffers of the caller's own MKL calls). The next driver
 /// call allocates afresh (slightly slower: new pages). Thread-safe; meant to be called while no driver is
 /// running (a buffer in use by a concurrent call is skipped and kept).
 void release_memory();
