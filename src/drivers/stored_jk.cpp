@@ -44,10 +44,12 @@
 #else
 #define BITE_SJK_ALWAYS_INLINE
 #endif
-// AVX-512 clones of the row kernels, chosen at run time by CPUID: x86-64 with clang or GCC, unless the whole build
-// targets AVX-512 already or the CMake option BITE_AVX512_DISPATCH is OFF (defines BITE_NO_AVX512_DISPATCH).
+// AVX-512 clones of the row kernels, chosen at run time by CPUID: x86-64 with GCC-compatible clang or GCC
+// (<cpuid.h>, target attributes, GNU inline asm), unless the whole build targets AVX-512 already or the CMake option
+// BITE_AVX512_DISPATCH is OFF (defines BITE_NO_AVX512_DISPATCH). MSVC and clang-cl (whose <intrin.h> clashes with
+// <cpuid.h>) and other targets take the portable path.
 #if !defined(BITE_SJK_AVX512)
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__)) && \
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__)) && !defined(_MSC_VER) && \
     !defined(__AVX512F__) && !defined(BITE_NO_AVX512_DISPATCH)
 #define BITE_SJK_AVX512 1
 #else
@@ -596,9 +598,9 @@ BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshap
       constexpr size_t NF = SKL / 4, NT = (SKL + 3) / 4, TL = SKL - 4 * NF;
       v4d dk[NF > 0 ? NF : 1], dkt[TL > 0 ? TL : 1];
       for (size_t t = 0; t < NF; ++t) dk[t] = v4_load(Dk + 4 * t);
-      for (size_t i = 0; i < TL; ++i) dkt[i] = v4_set1(Dk[4 * NF + i]);
-      // dot4_madd<SKL> (SKL >= 4) in the lanes of S: s0 .. s3 with the tail in s0 (x lanes 1-3 zero: adds +-0 to
-      // partial sums that are never -0, so they are unchanged)
+      for (size_t i = 0; i < TL; ++i) dkt[i] = v4_make(Dk[4 * NF + i], 0.0, 0.0, 0.0);
+      // dot4_madd<SKL> (SKL >= 4) in the lanes of S: s0 .. s3 with the tail in s0 (x and D lanes 1-3 zero: adds
+      // 0 * 0 = +0 to partial sums that are never -0, so they are unchanged, also for a non-finite density)
       auto dotv = [&](const double* row) BITE_SJK_ALWAYS_INLINE {
         v4d S = v4_set1(0.0);
         for (size_t t = 0; t < NF; ++t) S = v4_madd(v4_load(row + 4 * t), dk[t], S);

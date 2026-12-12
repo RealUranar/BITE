@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -422,5 +424,49 @@ TEST_CASE("StoredJK streaming: bit-identical to the in-memory form, values in me
   };
   CHECK(slurp(cpath) == slurp(path));
   std::filesystem::remove(cpath);
+  std::filesystem::remove(path);
+}
+
+// The row kernels (one symmetric density, values in memory) against the per-run kernels of the streaming form
+// (the scalar order of the same arithmetic) with a non-finite density: +inf, -inf or NaN at one symmetric pair of
+// positions, all positions in turn, so also at the tail of the 5 / 9 / 15 / 25-value ket blocks of the J dot product
+// (an unused vector lane must not turn 0 * inf into NaN). NaNs compare as NaN (payloads may differ), the rest bit
+// for bit.
+TEST_CASE("StoredJK: row kernels bit-identical to the scalar order with inf / NaN in the density") {
+  std::mt19937_64 rng(7);
+  const Basis orb = random_basis(rng, {{2, 1, 1}, {1, 2, 1}, {0, 2, 1}, {2, 2, 1}}, Angular::Spherical, 1.0);
+  const std::size_t n = orb.nbf();
+  ExecOptions o;
+  o.nthreads = 1;
+  const StoredJK mem = make(orb, o);
+  const auto path = temp_file("bite_stored_jk_nonfinite");
+  mem.save(path);
+  std::string why;
+  auto st = StoredJK::open_streaming(path, orb, o, 2 * std::filesystem::file_size(path), &why);
+  REQUIRE_MESSAGE(st.has_value(), why);
+  auto same = [](const Vec& a, const Vec& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+      if (!(std::isnan(a[i]) && std::isnan(b[i])) && std::memcmp(&a[i], &b[i], sizeof(double)) != 0) return false;
+    return true;
+  };
+  const Vec D0 = random_density(orb, 5);
+  int bad = 0, nonfinite = 0;
+  for (const double z : {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()})
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = i; j < n; ++j) {
+        Vec D = D0;
+        D[i * n + j] = D[j * n + i] = z;
+        for (const int nt : {1, 4}) {
+          ExecOptions c = o;
+          c.nthreads = nt;
+          const JKResult a = run(mem, D, true, true, c), b = run(*st, D, true, true, c);
+          if (!same(a.J, b.J) || !same(a.K, b.K)) ++bad;
+          for (double x : a.J) nonfinite += std::isfinite(x) ? 0 : 1;
+        }
+      }
+  CHECK(nonfinite > 0);
+  CHECK(bad == 0);
   std::filesystem::remove(path);
 }
