@@ -164,8 +164,9 @@ void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, std::s
 inline constexpr double kQuartetThreshold = 1e-18;
 /// (ab|cd) for two prebuilt two-centre pairs (make_shell_pair_data)   out[a][b][c][d]
 /// threshold: relative primitive-quartet screening threshold (0 = no quartet screening).
+/// scale: out = scale * (ab|cd) (one multiplication per element after the integral; exact for powers of two).
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
-                double threshold = kQuartetThreshold);
+                double threshold = kQuartetThreshold, double scale = 1.0);
 /// Reduce a derivative quartet against the undifferentiated Cartesian or spherical pair weights [ab][cd].
 /// Exactly one pair has component-expanded rows: [component][ab] for the bra or [component][cd] for the ket.
 /// Writes one scalar per component, without copying the full quartet out of the kernel.

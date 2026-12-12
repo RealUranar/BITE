@@ -120,6 +120,13 @@ struct ShellPairData {
   const int* prim_a = nullptr;     ///< primitive index in shell a
   const int* prim_b = nullptr;     ///< primitive index in shell b (one-centre: 0)
   double bound_max = 0.0;          ///< max over ALL non-zero pairs before screening (0: empty pair)
+  /// min / max of bound and p over the nprim kept pairs (coulomb_4c's quartet pre-test), set by the two-centre
+  /// builder; valid only while ext_p == p, ext_bound == bound and ext_n == nprim (a copy with other arrays or
+  /// another count has them recomputed by the user)
+  double ext_bmin = 0.0, ext_bmax = 0.0, ext_pmin = 0.0, ext_pmax = 0.0;
+  const double* ext_p = nullptr;
+  const double* ext_bound = nullptr;
+  int ext_n = -1;
 
   // ---- Hermite expansion --------------------------------------------------------------------
   int L = 0;              ///< la + lb
