@@ -2187,3 +2187,35 @@ with 95 % interval:
 NoSpherA2 XCW P1_test (def2-SVP, 8 threads, `-cpus 8`), prof recipe of `audit/PROF_W15.md` without the profiler
 (Release `-g`, BITE copied into the consumer source), base = integration-w14, one Slurm job on AKL008 (shared, 16
 cpus), n = 5 interleaved: wall 12.97 s (12.85-13.16) -> 12.11 s (12.05-12.21), paired ratio 0.934 [0.919, 0.949].
+
+## AKL007, 2026-12-12: J-engine J(c), coefficients folded once per call (I68, backlog row 25)
+
+Profile first (`prof.sh` on 7f706d1 = integration-w15, `scf` J(c) cases malbacNi def2-SVP / TZVP + jkfit and decane
+def2-SVP, 1 thread, shared node, `bench/20261212-165733-prof-i68-jc-fold-J_c_`; line attribution with
+`scratch-i68/prof_lines.py`): the per-(bra pair, auxiliary shell) coefficient fold of the potential side takes
+12.5 % of all samples (`jpot_hobson` 10.8 %: the ket-table sum 5.5 %, the slot copy 4.0 %, loop 1.1 %;
+`jpot_chunk` 1.7 %), against about 14 % bench set-up (`core_density`), i.e. roughly 15 % of J(c). The J-mode
+screening scan (`aux_sel`, every shell tested per pair) is 0.9 %, so the prefix screening with a per-shell weight
+bound suggested in the backlog was not done (at most 1 % to gain; the screening is unchanged).
+Change: `kernel::fold_jcoef` folds the coefficients into the ket-table degree groups of every batched shell of the
+`JAuxSet` once per call (sum over the group's entries in table order, through the helper `ket_fold` shared with the
+per-chunk fold); a new `coulomb_3c_jpot` overload takes the `JCoefFold`, and `jpot_chunk` / `jpot_hobson` read the
+folded values (then times q^j resp. a! and copied to the slots as before). The `contracted_3c` J driver builds the
+fold before the pair loop. Same operations in the same order: bit-identical. Fingerprints of old and new equal for
+all six cases in every round (1 and 8 threads); unit tests: the fold route equals the list route bit for bit in
+the existing J-engine kernel test (sorted, reversed, sparse selections; spherical / cartesian; omega 0 / +-0.4;
+l_aux 0-8, contracted and AO-block shells) and in a new test with NaN / +-inf / +-0 / 1e300 / subnormal
+coefficients, all-zero coefficients (J == 0) and a fold for two vectors used by a one-vector call.
+
+`ab.sh` n = 12, old = 7f706d1, new = I68 (74b5e7a), shared node (`bench/20261212-170419-i68-jc-fold`, AKL024,
+Xeon 8160), new / old with 95 % interval (median of the per-round minimum times):
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| `J(c)` malbacNi/def2-SVP+jkfit | 0.936 [0.928, 0.944] (1.388 -> 1.311 s) | 0.936 [0.923, 0.949] (0.197 -> 0.185 s) |
+| `J(c)` malbacNi/def2-TZVP+jkfit | 0.946 [0.936, 0.957] (3.918 -> 3.696 s) | 0.938 [0.930, 0.947] (0.553 -> 0.517 s) |
+| `J(c)` decane/def2-SVP+jkfit | 0.927 [0.901, 0.954] (0.150 -> 0.139 s) | 0.940 [0.936, 0.945] (0.0223 -> 0.0209 s) |
+
+6 faster, 0 slower. With J(c) at about 55 % of the RI-J build, the build gains about 3 %. Left: the slot copy and
+the `Ca` clear per chunk (about 5 % of J(c)); reading a per-call slot-space array in place would need zero padding
+per chunk, so that a neighbouring shell's inf / NaN coefficient cannot reach a pair through the padding lanes.

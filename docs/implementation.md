@@ -679,7 +679,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 517–525
 
 The ket step's inner loop runs over the $n_I$ shells of the chunk (contiguous in the reduced $R$ rows).
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1601–1611
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1618–1628
 ```cpp
     while (i < e) {
       int nI = 0, S = 0;
@@ -1668,7 +1668,7 @@ Source: `src/drivers/contracted_3c.cpp` lines 372–386
 
 The Hermite density itself:
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1621–1640
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1638–1657
 ```cpp
 void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh) {
   const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
@@ -1696,15 +1696,14 @@ $E$ is stored as `E[k*nherm + h][row]` with padded rows, so each $(k,h)$ is a do
 
 The potential side, coefficient folding into the ket (inside `jpot_chunk`):
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1372–1383
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1385–1395
 ```cpp
+    const double* fv = cx.fold ? cx.fold + d * cx.ldf : nullptr;
     for (int gi = 0; gi < ng; ++gi) {
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
       double* __restrict cl = Cl + sz(gi) * S8;
       for (int i = 0; i < nI; ++i) {
-        const double* ci = cv + ch.col[i];
-        double v = 0.0;
-        for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
+        double v = fv ? fv[cx.foff[shells[i]] + sz(gi)] : ket_fold(kt, gb, ge, cv + ch.col[i]);
         if (j > 0) v *= lt.qp[j * nI + i];
         for (int s = lt.so[i]; s < lt.so[i + 1]; ++s) cl[s] = v;
       }
@@ -1712,7 +1711,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 1372–1383
     }
 ```
 
-`kt` is the sparse ket table (entries $(f, \mathrm{Int}[f][g])$ of group $g$). The value is copied to every primitive slot of the shell and the slots are padded with zeros to a multiple of 8, so the following tile loop (`jp_tile`, 4-wide SIMD over 8 slots, horizontal sums in a fixed order) has no remainder. The driver (`run_j_jengine`, `contracted_3c.cpp` lines 394–422) zeroes $V^h$, calls `coulomb_3c_jpot` with all surviving auxiliary shells of the pair and then `hermite_apply` once. Its accumulator `acc` is the pair's $J$ block; `store_j_block` symmetrises a diagonal block (lower triangle master) and writes it and its mirror. Auxiliary shells that do not fit the batched scheme (general contractions, contracted cartesian shells with several degree groups) take the AO-block route inside the same kernel calls: the block is formed and contracted with $D^p$ or added to `acc` directly.
+`kt` is the sparse ket table (entries $(f, \mathrm{Int}[f][g])$ of group $g$); `ket_fold` sums $\sum_e \mathrm{Int}_e\, c_{f_e}$ over the entries of a group in table order. The driver route (`JAuxSet` overload with a `JCoefFold`) reads these sums from `fv`, built once per call by `kernel::fold_jcoef` with the same `ket_fold` (I68: bit-identical, the fold no longer runs for every bra pair); the list overloads fold per chunk. `jpot_hobson` takes its $C_a$ rows from the same values. The value is copied to every primitive slot of the shell and the slots are padded with zeros to a multiple of 8, so the following tile loop (`jp_tile`, 4-wide SIMD over 8 slots, horizontal sums in a fixed order) has no remainder. The driver (`run_j_jengine`, `contracted_3c.cpp` lines 394–426, after `fold_jcoef` once per call) zeroes $V^h$, calls `coulomb_3c_jpot` with all surviving auxiliary shells of the pair and then `hermite_apply` once. Its accumulator `acc` is the pair's $J$ block; `store_j_block` symmetrises a diagonal block (lower triangle master) and writes it and its mirror. Auxiliary shells that do not fit the batched scheme (general contractions, contracted cartesian shells with several degree groups) take the AO-block route inside the same kernel calls: the block is formed and contracted with $D^p$ or added to `acc` directly.
 
 **Spherical kets on the density side (`jdens_hobson`, I45).** A spherical auxiliary shell expands into Hermite functions of degree $l_c$ only, and its ket-table row $S_f(\mathbf y) = \sum_{|\mathbf a| = l_c} \mathrm{Int}[f][\mathbf a]\,\mathbf y^{\mathbf a}$ is a solid harmonic. Hobson's theorem, $S_f(\nabla) F(r^2) = 2^{l_c} S_f(\mathbf x) F^{(l_c)}(r^2)$, and Leibniz's rule then give $\gamma$ from the stage-$l_c$ table $R^{(l_c)}_{\mathbf h}$, $|\mathbf h| \le L_b$ (Boys orders $l_c \ldots L_b + l_c$ only, `math::boys_batch_simd_range`; `md::hermite_r_batch_scaled_sorted_m0`), instead of the full table up to $L_b + l_c$:
 $$\sum_{\mathbf a} \mathrm{Int}[f][\mathbf a]\,U[\mathbf a] = \sum_{\mathbf a} \mathrm{Int}[f][\mathbf a]\,\mathbf a!\,\tilde Q[\mathbf a],\qquad \tilde Q[\mathbf a] = \sum_{\mathbf h_1 \le \mathbf a,\ |\mathbf h_1| \le L_b} W[\mathbf h_1]\,\frac{\mathbf x^{\mathbf a - \mathbf h_1}}{(\mathbf a - \mathbf h_1)!},\qquad W[\mathbf h_1] = \sum_{\mathbf h_2} \binom{\mathbf h_1 + \mathbf h_2}{\mathbf h_1} D[\mathbf h_1 + \mathbf h_2]\,R^{(l_c)}_{\mathbf h_2},$$
