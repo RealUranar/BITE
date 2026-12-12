@@ -126,7 +126,7 @@ typedef enum bite_screening_mode {
 } bite_screening_mode;
 
 typedef struct bite_exec_options {
-  int nthreads;     /* <= 0: OpenMP default */
+  int nthreads;     /* <= 0: OpenMP default; at most 4096 (bite::max_nthreads), else BITE_ERR_INVALID_ARGUMENT */
   double omega;     /* range separation of the Coulomb classes (0, > 0 erf, < 0 erfc); finite, |omega| <= 1e100 */
   int screening;    /* bite_screening_mode */
   double threshold; /* finite absolute threshold (<= 0: off), ignored in BITE_SCREEN_OFF */
@@ -536,7 +536,8 @@ BITE_API int bite_function_integrals(const bite_basis* basis, double* out, int64
 
 BITE_API int bite_fitter_create(bite_fitter** out, const bite_basis* aux, const bite_fit_options* opts);
 /* Set metric factorisation, inverse-root and diagnostics threads independently where the backend permits.
- * Zero follows opts->exec.nthreads. One fixes the MKL metric operations to one thread. */
+ * Zero follows opts->exec.nthreads. One fixes the MKL metric operations to one thread. Negative or above 4096
+ * (bite::max_nthreads): BITE_ERR_INVALID_ARGUMENT. */
 BITE_API int bite_fitter_create_with_metric_threads(bite_fitter** out, const bite_basis* aux,
                                                    const bite_fit_options* opts, int metric_threads);
 BITE_API int bite_fitter_destroy(bite_fitter* fitter);

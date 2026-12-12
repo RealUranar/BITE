@@ -143,8 +143,8 @@ class DensityFitter {
  public:
   explicit DensityFitter(const Basis& aux, const FitOptions& opt = {});
   /// Thread count for metric factorisation, inverse-root construction, and fit diagnostics.
-  /// Zero follows opt.exec.nthreads. Negative values are invalid. BLAS backends without per-call
-  /// thread control use their configured thread count.
+  /// Zero follows opt.exec.nthreads. Negative values and values above max_nthreads (4096) are invalid
+  /// (std::invalid_argument). BLAS backends without per-call thread control use their configured thread count.
   DensityFitter(const Basis& aux, const FitOptions& opt, int metric_threads);
   ~DensityFitter();
   DensityFitter(DensityFitter&&) noexcept;

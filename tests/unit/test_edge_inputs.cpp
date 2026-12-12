@@ -8,7 +8,8 @@
 //   * the Coulomb Hessians (coulomb_2c_hessian, coulomb_3c_hessian; pointer, vector and C forms) check omega as
 //     every Coulomb-class driver; the S / T / V / ECP Hessians and the deriv_atoms helpers ignore it;
 //   * edge inputs that must keep working: empty bases, naux = 0, l = 10 through the consumer entry points,
-//     NaN propagation (no crash, not hidden), mo_eri with nmo = 0.
+//     NaN propagation (no crash, not hidden), mo_eri with nmo = 0;
+//   * nthreads (and DensityFitter metric_threads) above max_nthreads throw; the limit itself works (i58).
 #include <doctest.h>
 
 #include <array>
@@ -23,6 +24,8 @@
 
 #include "bite/bite.h"
 #include "bite/bite.hpp"
+#include "bite/density_fitting.hpp"
+#include "bite/fock.hpp"
 
 using namespace bite;
 
@@ -523,4 +526,70 @@ TEST_CASE("edge inputs: NaN inputs propagate (no crash, not hidden), mo_eri with
   std::vector<double> out;
   CHECK_NOTHROW(mo_eri(o, c0, c2, c2, c2, out));
   CHECK_NOTHROW(mo_eri(o, c2, c2, c2, c0, out));
+}
+
+TEST_CASE("nthreads: above max_nthreads throws (C API: BITE_ERR_INVALID_ARGUMENT); the limit itself works") {
+  // i58: 1e5 threads made libomp abort the process ("OMP: Error #34"); every build rejects them up front
+  const Basis o = orb_basis(), x = aux_basis();
+  const std::size_t n = o.nbf();
+  const std::vector<double> D = dens(n);
+  ExecOptions one;
+  one.nthreads = 1;
+  const std::vector<double> S1 = overlap(o, one), V1 = coulomb_2c(x, one), T1 = coulomb_3c(o, x, one);
+  const JKResult jk1 = build_jk(o, D, true, true, one);
+  for (int bad : {max_nthreads + 1, 100000, std::numeric_limits<int>::max()}) {
+    CAPTURE(bad);
+    ExecOptions e;
+    e.nthreads = bad;
+    CHECK_THROWS_AS((void)overlap(o, e), std::invalid_argument);  // one-electron: checked in resolve_threads
+    CHECK_THROWS_AS((void)coulomb_2c(x, e), std::invalid_argument);
+    CHECK_THROWS_AS((void)coulomb_3c(o, x, e), std::invalid_argument);
+    CHECK_THROWS_AS((void)coulomb_4c(o, e), std::invalid_argument);
+    CHECK_THROWS_AS((void)build_jk(o, D, true, true, e), std::invalid_argument);
+    FitOptions f;
+    f.exec = e;
+    CHECK_THROWS_AS((void)DensityFitter(x, f), std::invalid_argument);
+    CHECK_THROWS_AS((void)DensityFitter(x, FitOptions{}, bad), std::invalid_argument);
+  }
+  // the limit and the "default" values are accepted and give the same bits (small bases: few tasks, few threads)
+  for (int ok : {max_nthreads, 0, -5}) {
+    CAPTURE(ok);
+    ExecOptions e;
+    e.nthreads = ok;
+    CHECK(overlap(o, e) == S1);
+    CHECK(coulomb_2c(x, e) == V1);
+    CHECK(coulomb_3c(o, x, e) == T1);
+    const JKResult jk = build_jk(o, D, true, true, e);
+    CHECK(jk.J == jk1.J);
+    CHECK(jk.K == jk1.K);
+  }
+  CHECK_NOTHROW((void)DensityFitter(x, FitOptions{}, max_nthreads));
+
+  bite_basis* b = nullptr;
+  {
+    std::vector<int> l, np, nc;
+    std::vector<double> ctr, ex, co;
+    for (const Shell& s : x.input_shells()) {
+      l.push_back(s.l);
+      np.push_back(1);
+      nc.push_back(1);
+      ctr.insert(ctr.end(), s.center.begin(), s.center.end());
+      ex.push_back(s.exponents[0]);
+      co.push_back(s.coefficients[0]);
+    }
+    REQUIRE(bite_basis_create(&b, static_cast<int64_t>(l.size()), l.data(), ctr.data(), np.data(), nc.data(),
+                              ex.data(), static_cast<int64_t>(ex.size()), co.data(), static_cast<int64_t>(co.size()), 1,
+                              BITE_NORM_UNIT) == BITE_OK);
+  }
+  bite_exec_options opts;
+  REQUIRE(bite_exec_options_init(&opts) == BITE_OK);
+  std::vector<double> out(x.nbf() * x.nbf());
+  const int64_t nout = static_cast<int64_t>(out.size());
+  opts.nthreads = 100000;
+  CHECK(bite_coulomb_2c(b, out.data(), nout, &opts) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_overlap(b, out.data(), nout, &opts) == BITE_ERR_INVALID_ARGUMENT);
+  opts.nthreads = max_nthreads;
+  CHECK(bite_coulomb_2c(b, out.data(), nout, &opts) == BITE_OK);
+  CHECK(out == V1);
+  bite_basis_destroy(b);
 }

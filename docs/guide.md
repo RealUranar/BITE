@@ -325,7 +325,11 @@ All signs and definitions: [conventions.md](conventions.md#4-operators-and-sign-
 * **Range separation** `omega`: `0` -> `1/r`, `> 0` -> `erf(omega r)/r`, `< 0` -> `erfc(|omega| r)/r`;
   `erf + erfc = 1/r`: for `(P|Q)` of water/def2-universal-jkfit with `omega = +-0.4` the largest deviation of the sum
   from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `bite_exec_options::omega`; the
-  shell-block engine functions take a plain `omega` argument).
+  shell-block engine functions take a plain `omega` argument). Accepted range: finite, `|omega| <= 1e100`
+  (`bite::max_abs_omega`). Tiny `0 < omega < ~1e-155`: `omega^2` underflows, so the erf integrals lose relative
+  accuracy (relative error 1e-12 at 1e-156, 1e-5 at 1e-160) and are exact zeros from about 1e-162 on. Their true
+  value is about `2 omega / sqrt(pi)` times the charge products, below 1e-150, so the absolute error is below
+  1e-150 as well (erfc with the same tiny `|omega|` is unaffected: it equals 1/r to double precision).
 
 ## 6. Screening
 
@@ -378,7 +382,9 @@ system class, and keep `Rigorous` for reference results.
 Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
 
 * `ExecOptions::nthreads` (C: `bite_exec_options::nthreads`): number of threads of the team;
-  `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. The library never
+  `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. At most
+  `bite::max_nthreads = 4096`; a larger value throws `std::invalid_argument` (C: `BITE_ERR_INVALID_ARGUMENT`) in
+  every build, instead of starting thousands of OS threads or letting libomp abort the process. The library never
   calls `omp_set_num_threads` and does not change the caller's OpenMP ICVs.
 * Work is cut into tasks of about equal estimated cost (shell pair x range of kets or auxiliary shells),
   handed out dynamically, largest first; one scratch workspace per thread; pair data and Schwarz factors
@@ -558,7 +564,7 @@ block above the screening threshold (all pairs with screening off); `pair_blocks
 
 | exception | when |
 |---|---|
-| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0, non-finite or above `max_exponent(l)` = 10^(15 - l), wrong coefficient count, non-positive contraction norm: the message names the shell index); `omega` NaN, infinite or `|omega| > max_abs_omega` (1e100) in a Coulomb-class call; NaN screening threshold with screening enabled; bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
+| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0, non-finite or above `max_exponent(l)` = 10^(15 - l), wrong coefficient count, non-positive contraction norm: the message names the shell index); `omega` NaN, infinite or `|omega| > max_abs_omega` (1e100) in a Coulomb-class call; NaN screening threshold with screening enabled; `nthreads` (or `metric_threads`) above `max_nthreads` (4096); bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
 | `std::runtime_error` | unreadable or malformed basis-set file (with the line number); `Solver::Cholesky` on a metric that is not numerically positive definite |
 | `std::out_of_range` | element not in the `BasisSet` (`make_basis`), unknown `Z` in `element_symbol` |
 | `std::bad_alloc` | tensors or workspaces too large |

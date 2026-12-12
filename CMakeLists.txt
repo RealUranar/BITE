@@ -110,6 +110,8 @@ if(BITE_BUILD_TESTS)
   bite_add_test_exe(unit)
   bite_add_test_exe(properties)
   bite_add_test_exe(golden)
+  # allocation-failure tests: replace the global operator new, hence their own executable
+  bite_add_test_exe(alloc)
   if(BITE_WITH_LIBCINT_REF AND TARGET cint_ref)
     bite_add_test_exe(ref cint_ref)
     # arbiter for disagreements with libcint: the frozen prototype kernels of the stress tool (tests/ref/oracle_arbiter.hpp)
