@@ -152,6 +152,7 @@ element unless said otherwise.
 | `nuclear_hessian` | 5-point central differences (h = 1e-3 bohr) of `nuclear_gradient`, shells and charges moved with their atom; libcint `int1e_ipipnuc`, `ipnucip` (function blocks) and `int1e_ipiprinv`, `iprinvip` per charge (charge blocks by invariance of each term); charge-charge blocks against `-q contract_point_potential_hessian`; see the section below | `properties.test_hessian_nuclear`, `ref.test_ref_hessian_nuclear` | FD: 3.2e-11; libcint molecules 1.4e-13, l <= 8: 1.8e-9; point potential 1.2e-15 |
 | `coulomb_2c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, l = 0..8) | libcint `int2c2e_ipip1` (both centres) and `int2c2e_ip1ip2`, every ordered shell pair, contracted in the test; 5-point central differences (h = 1e-3 bohr) of `coulomb_2c_gradient` | `ref.test_ref_hessian_2c`, `properties.test_hessian_coulomb_2c` | libcint 1.6e-12, FD 1.1e-11 (below) |
 | `coulomb_3c_hessian` (omega 0 / erf / erfc, spherical and Cartesian, contracted, orbital s-g, aux to l = 8, coincident atoms) and its (ab\|c) second-derivative blocks (internal) | libcint `int3c2e_ipip1` / `ipvip1` / `ip1ip2` / `ipip2`, every ordered pair and aux shell, contracted in the test; 5-point central differences of `coulomb_3c_gradient`; blocks: libcint per block (l <= 4/4/5) and 5-point FD of `DerivEngine::coulomb` (l = 5..8) | `ref.test_ref_hessian_3c`, `ref.test_ref_hess_3c_blocks`, `properties.test_hessian_coulomb_3c`, `properties.test_hess_3c_blocks_fd` | libcint 1.7e-13, FD 1.4e-11; blocks 1.1e-12 / 2.2e-10 (below) |
+| `coulomb_3c_hessian` screening (default 1e-14, 1e-10, 1e-7, 1e-4; off) | the unscreened result of the same driver; screening off also against the code before screening (3b5a79f), bit for bit | `properties.test_hessian_3c_screening` | <= skipped triples x threshold per element (measured 0.002 to 1.9 threshold); off: identical bits |
 | `nuclear_deriv_atoms` | 5-point central differences (h = 1e-3 bohr) of `nuclear()`, shells and charges moved with their atom; `sum D out` against `nuclear_gradient`; sum over atoms against 0 or `-DerivEngine::nuclear_all` of the fixed charges; all charges fixed against `nuclear_deriv` (ip1) + transpose; see the section below | `properties.test_deriv_atoms_nuclear` | FD: 2.4e-11; gradient 1.7e-14; invariance 2.5e-15; `nuclear_deriv` 1.6e-15 |
 | `build_jk` (both overloads, several densities, non-symmetric density, J only / K only, erf, erfc, screening off / 1e-14 / 1e-9), `StoredJK` | libcint `int2e`, contracted in the test | `ref.test_ref_jk` | about 1e-13 |
 | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter::fit` / `solve`, `fit_density`, `coulomb_matrix`, `coulomb_matrix_ri` (Coulomb and overlap metric; solver Auto, Cholesky, Eigen) | libcint `int3c2e`, `int2c2e`, overlaps; long-double Gauss-Jordan in the test | `ref.test_ref_fitting` | contractions 2e-14; c 1.3e-9 (metric condition 5.5e7); J 1.8e-11 |
@@ -347,6 +348,30 @@ libcint's own blocks violate translational invariance by up to 2.5e-6 of the blo
 follows that residual, while bite's blocks satisfy it to 1e-13 absolute + 1e-11 relative (the test allows the
 libcint residual). For l = 5..8 (on every centre, exponents 0.25..4) against 5-point FD of `DerivEngine::coulomb`:
 2.2e-10 of the block scale, invariance 1.1e-13. Acceptance bounds: 1e-9 (FD), 1e-10 (libcint, driver).
+
+### `coulomb_3c_hessian` screening (S6-8, AKL007, 2026-12-12)
+
+Rigorous Schwarz x density screening of the (orbital shell pair, auxiliary shell) triples (implementation.md part 2,
+section 5.5): each skipped triple changes each element by less than the threshold, so the Hessian deviates from the
+unscreened one by at most (skipped triples) x threshold. `properties.test_hessian_3c_screening`:
+
+* Screening off: `Screening::off()`, `enabled = false` with threshold 1e-3, threshold 0, -1, NaN and infinity give
+  identical bits and compute every visited triple (butane def2-SVP + def2-universal-jkfit, core-Hamiltonian
+  density, omega 0 / -0.3). Against the code before screening (3b5a79f): the `hess3c ... screening off` bench case
+  prints a hash of the result bits on both sides of the `ab.sh` run (decane, 1 and 8 threads, 10 rounds): one
+  value in all 40 runs (`bench/20261212-004909-s68-hess3c`).
+* Butane, spherical and Cartesian, omega 0 / -0.3, thresholds 1e-14 / 1e-10 / 1e-7 / 1e-4: 0.5 / 1.1 / 3.1 / 8.5 % of
+  the 235 140 triples skipped, max|H - H_off| = 0.002 to 0.13 threshold at 1e-14 .. 1e-7 and 0.4 to 1.9 threshold at
+  1e-4 (the error sums over many skipped triples there), always <= skipped x threshold (+ 1e-13 max|H| for the
+  summation order); 1, 3 and 8 threads bit-identical, exactly symmetric.
+* Single triples (48 random contracted shells, orbital l <= 4, auxiliary l <= 6, three atoms or the pair on one atom,
+  spherical / Cartesian, omega 0 / 0.3 / -0.3): with the density in one off-diagonal block the Hessian holds one
+  triple; at threshold = its max|H| the triple is always computed, i.e. the bound is never below the largest element.
+  The bound found by bisection is loose for separated tight shells: max|H| / bound between 5e-21 and 1.9e-5.
+* Larger systems at the default 1e-14 (skipped test case "measure:", Slurm, core density and its Coulomb-metric fit
+  coefficients): decane 19.8 % of 3.05 M triples skipped, max|H - H_off| = 1.4e-14 (max|H| 73); eicosane (62 atoms)
+  49.5 % of 22.8 M triples, 4.1e-13 (max|H| 97), of which the summation order alone (threshold 1e-300, which only cuts
+  the chunks differently) gives 4.2e-13; decane with random D and c: 14.2 %, 1.4e-14.
 
 ### `nuclear_deriv_atoms` (AKL007, 2026-12-11)
 

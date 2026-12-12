@@ -236,16 +236,16 @@ TEST_CASE("measure: coulomb_3c_hessian screening on decane / eicosane def2-SVP +
       const double t1 = best(reps, [&] { on = run(orb, aux, D, c, sopts(nt, 0.0, Screening{})); });
       const double tg = best(reps, [&] { (void)coulomb_3c_gradient(orb, aux, D, c, sopts(nt, 0.0, Screening{})); });
       const double err = max_abs_diff(on.H, off.H);
-      // tau = 1e-300 skips nothing (checked) but cuts the chunks by the screened cost model: rounding alone
+      // tau = 1e-300 skips only triples whose bound underflows (contributions below 1e-300) but cuts the chunks by
+      // the screened cost model: the deviation is that of the summation order
       const Run tiny = run(orb, aux, D, c, sopts(nt, 0.0, thr(1e-300)));
-      CHECK(tiny.n.computed == tiny.n.visited);
       const double err_round = max_abs_diff(tiny.H, off.H);
       MESSAGE(std::string(s.label) << " (" << na << " atoms, " << orb.nbf() << " / " << aux.nbf() << " bf), " << nt
                       << " thr: hessian off " << t0 * 1e3 << " ms, default " << t1 * 1e3 << " ms (ratio " << t1 / t0
                       << "), skipped " << 100.0 * static_cast<double>(on.n.visited - on.n.computed) /
                                               static_cast<double>(on.n.visited)
-                      << " % of " << on.n.visited << " triples; max|H - H_off| " << err << " (summation order alone "
-                      << err_round << ", max|H| "
+                      << " % of " << on.n.visited << " triples; max|H - H_off| " << err << " (summation order alone, tau 1e-300 with "
+                      << tiny.n.visited - tiny.n.computed << " skipped: " << err_round << "; max|H| "
                       << max_abs(off.H) << "); gradient (default) " << tg * 1e3 << " ms, hessian = " << t1 / tg
                       << " gradients");
     }

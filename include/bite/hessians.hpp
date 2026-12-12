@@ -86,7 +86,8 @@ std::vector<double> coulomb_2c_hessian(const Basis& aux, std::span<const double>
 /// triple is skipped when a rigorous Schwarz x density bound of its contribution is below the threshold, so each
 /// skipped triple changes each element by less than the threshold (docs/implementation.md part 2, section 5.5).
 /// Measured at the default 1e-14 (core-Hamiltonian density, fitted c): 19.8 % of the triples skipped on decane,
-/// 49.5 % on eicosane def2-SVP / def2-universal-jkfit, max|H - H_unscreened| 1.4e-14 / 4.1e-13 (max|H| 73 / 97).
+/// 49.5 % on eicosane def2-SVP / def2-universal-jkfit, max|H - H_unscreened| 1.4e-14 / 4.1e-13 (max|H| 73 / 97;
+/// for eicosane the changed summation order alone gives 4.2e-13).
 /// Screening::off(), enabled = false or a threshold <= 0 (or not finite) computes every triple.
 void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom, double* out,
                         const ExecOptions& opt = {});

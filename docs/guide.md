@@ -471,8 +471,11 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
     c; D as in `coulomb_3c_gradient`: not required symmetric, every ordered pair counts; orb and aux of one Angular
     type; any `opt.omega`). The density is contracted into the second-derivative bra once per orbital shell pair and
     the coefficients into the ket per auxiliary shell; only the AA, AC and CC centre pairs are computed, the rest by
-    translational invariance. No memory beyond the per-thread workspaces and the accumulator's chunk buffers. About
-    2 screened `coulomb_3c_gradient` calls (it screens nothing).
+    translational invariance. No memory beyond the per-thread workspaces and the accumulator's chunk buffers. It
+    screens (pair, auxiliary shell) triples by `opt.screening` as `coulomb_3c_gradient` does (rigorous Schwarz x
+    density bound; each skipped triple changes each element by less than the threshold): at the default 1e-14
+    about 20 % of the triples of decane and 50 % of eicosane def2-SVP / def2-universal-jkfit. About 1.7 screened
+    `coulomb_3c_gradient` calls at 1 thread, 1.9 to 2.0 at 8 threads.
   * `ecp_hessian(b, centers, D)` (`ecp.hpp`) = `sum D_{mu nu} d2U_{mu nu}/dR_{A x} dR_{B y}` for the semi-local
     ECP `U`, with the atom mapping of `ecp_gradient`: centre `C` moves with `EcpCenter::atom` (`-1`: fixed, its rows
     and columns dropped; `make_ecp` sets the atom), and a function on the ECP centre (same atom and position) moves
