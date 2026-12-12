@@ -111,6 +111,7 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
 /// stay per call (ExecOptions of each call). Immutable after construction: one plan may be used by several threads
 /// at once. Move-only; a moved-from plan is empty (valid() false): its accessors basis() and the overloads below
 /// throw std::invalid_argument, has_gradient() is false and memory_bytes() 0. Assign a new plan to reuse it.
+/// C ABI: bite_point_potential_plan_* (bite.h), without the gradient data. There is no memory cap option.
 class PointPotentialPlan {
  public:
   /// with_gradient: also build the derivative pair data for contract_point_potential_gradient (then every shell

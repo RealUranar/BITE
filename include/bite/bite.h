@@ -7,8 +7,9 @@
  *     (the ONE error channel of the whole API) returns a human-readable message of the CALLING THREAD,
  *     valid until the next bite call on that thread; a successful call does not touch it.
  *   - Objects are opaque handles. *_create stores the handle in *out (set to NULL on failure);
- *     *_destroy accepts NULL and always returns 0. Basis, fitter, ECP set, ECP centres, and stored J/K
- *     handles support concurrent use with independent outputs. Destroy a handle after its calls finish.
+ *     *_destroy accepts NULL and always returns 0. Basis, fitter, ECP set, ECP centres, stored J/K and
+ *     point-potential plan handles support concurrent use with independent outputs. Destroy a handle after its
+ *     calls finish; using a destroyed handle is undefined behaviour (it cannot be detected).
  *     Use one engine or derivative engine per thread.
  *   - Units: lengths in bohr, exponents in bohr^-2. Matrices/tensors are dense double arrays in
  *     ROW-MAJOR (C) order, last index fastest, operator components first. Fortran callers see them
@@ -226,6 +227,31 @@ BITE_API int bite_contract_point_potential_hessian(const bite_basis* basis, int6
 BITE_API int bite_contract_point_potential(const bite_basis* basis, int64_t npts, const double* xyz,
                                           const double* F, int64_t nF, double* G, int64_t nG,
                                           const bite_exec_options* opts);
+
+/* Point-potential plan (bite::PointPotentialPlan): the shell-pair data of bite_point_potential and
+ * bite_contract_point_potential, built once per basis for many calls with few points each. The plan copies the
+ * basis (the bite_basis may be destroyed afterwards) and is immutable: one plan may be used by several threads at
+ * once. opts of create: only nthreads is used (construction); omega and screening stay per call (opts of every
+ * evaluate / contract). Results are BIT-IDENTICAL to bite_point_potential / bite_contract_point_potential with the
+ * plan's basis, for every omega, screening and thread count. The plan holds the pair data of every shell pair and
+ * has no memory cap (the C++ plan has no memory option); bite_point_potential_plan_memory_bytes reports the bytes.
+ * Calling any function with a destroyed plan is undefined behaviour (not detectable); destroy(NULL) is a no-op. */
+typedef struct bite_point_potential_plan bite_point_potential_plan; /* opaque, immutable */
+BITE_API int bite_point_potential_plan_create(bite_point_potential_plan** out, const bite_basis* basis,
+                                              const bite_exec_options* opts);
+BITE_API int bite_point_potential_plan_destroy(bite_point_potential_plan* plan);
+/* nbf of the plan's basis, and the bytes held by its pair data (per-thread arenas: depends on the nthreads of
+ * create). */
+BITE_API int bite_point_potential_plan_nbf(const bite_point_potential_plan* plan, int64_t* nbf);
+BITE_API int bite_point_potential_plan_memory_bytes(const bite_point_potential_plan* plan, int64_t* bytes);
+/* out[point][mu][nu] (nout >= npts*nbf^2), as bite_point_potential. */
+BITE_API int bite_point_potential_plan_evaluate(const bite_point_potential_plan* plan, int64_t npts, const double* xyz,
+                                                double* out, int64_t nout, const bite_exec_options* opts);
+/* G[point][mu] = sum_nu A[point][mu][nu] F[point][nu] (nF = npts*nbf exactly, nG >= npts*nbf), as
+ * bite_contract_point_potential. F and G must not overlap. */
+BITE_API int bite_point_potential_plan_contract(const bite_point_potential_plan* plan, int64_t npts, const double* xyz,
+                                                const double* F, int64_t nF, double* G, int64_t nG,
+                                                const bite_exec_options* opts);
 
 /* ---- effective core potentials -------------------------------------------------------------- */
 typedef struct bite_ecp_set bite_ecp_set;
@@ -472,6 +498,20 @@ BITE_API int bite_deriv_engine_coulomb_4c(bite_deriv_engine* e, const bite_basis
                                               const bite_basis* bb, int64_t ib, const bite_basis* bc, int64_t ic,
                                               const bite_basis* bd, int64_t id, double omega, double* out,
                                               int64_t nout, int64_t* nwritten);
+/* Element bounds for a caller's own bite_deriv_engine_coulomb_3c loop (bite::coulomb_3c_deriv_bounds): every
+ * element of the [3][3][a][b][c] block of (orb shell pairs[2k], orb shell pairs[2k+1] | aux shell p) satisfies
+ *   |element| <= max(pair_qd[k] * aux_q[p], pair_q[k] * aux_qd[p])
+ * (rigorous up to rounding and underflow, see bite/derivatives.hpp). Skipping a triple when
+ * |weight| * bound * sum|Gamma over the block| < threshold changes every gradient element by less than the
+ * threshold per skipped triple. pairs[2*npair]: shell indices of orb in [0, nshell(orb)), in EITHER order (i < j
+ * allowed, unlike the other pair lists) and any list order. Outputs: pair_q, pair_qd [npair] each (Q_ab, Qd_ab per
+ * listed pair); aux_q, aux_qd (Q_P, Qd_P per auxiliary SHELL) with capacity aux_capacity entries each, which must be
+ * >= nshell(aux) (else BITE_ERR_BUFFER_TOO_SMALL; aux_q = aux_qd = NULL with 0 is a size query). opts: omega (must
+ * be the omega of the engine calls) and nthreads; screening fields are validated but not used. Orb and aux must have
+ * the same angular type, shells l <= 9. No atom indices are involved. Nothing is written on failure. */
+BITE_API int bite_coulomb_3c_deriv_bounds(const bite_basis* orb, const int64_t* pairs, int64_t npair,
+                                          const bite_basis* aux, double* pair_q, double* pair_qd, double* aux_q,
+                                          double* aux_qd, int64_t aux_capacity, const bite_exec_options* opts);
 /* ===== end of derivatives ===================================================================== */
 
 /* ===== contracted drivers (bite/density_fitting.hpp, bite/fock.hpp) ======================= *

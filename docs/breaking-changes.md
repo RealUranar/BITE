@@ -105,6 +105,11 @@ Additions:
   bit for bit. On your side (DUSK XC): pass the derivative order you evaluate (1 for GGA, 2 for meta-GGA or a
   Laplacian) and use the physical threshold instead of one tightened by hand; the shell lists get somewhat
   longer than with `deriv = 0` at the same threshold.
+- C ABI (additive, no existing signature or result changed): `bite_coulomb_3c_deriv_bounds` (the factors of
+  `coulomb_3c_deriv_bounds`, bit-identical) and the opaque `bite_point_potential_plan` handle
+  (`PointPotentialPlan`: `_create`, `_destroy`, `_nbf`, `_memory_bytes`, `_evaluate`, `_contract`; bit-identical
+  to the C++ plan and to `bite_point_potential` / `bite_contract_point_potential`). The plan has no memory cap and
+  no gradient data in C.
 
 ---
 

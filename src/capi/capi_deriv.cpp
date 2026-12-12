@@ -525,4 +525,43 @@ int bite_coulomb_4c_hessian(const bite_basis* orb, const int64_t* shell_atom, in
   });
 }
 
+// ---- element bounds for a caller's bite_deriv_engine_coulomb_3c loop (bite::coulomb_3c_deriv_bounds) ----------
+int bite_coulomb_3c_deriv_bounds(const bite_basis* orb, const int64_t* pairs, int64_t npair, const bite_basis* aux,
+                                 double* pair_q, double* pair_qd, double* aux_q, double* aux_qd, int64_t aux_capacity,
+                                 const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& o = B(orb, "orb");
+    const bite::Basis& x = B(aux, "aux");
+    const bite::ExecOptions op = exec_of(opts);
+    const std::size_t np = count(npair, "npair");
+    if (mul(np, 2) != 0) require(pairs != nullptr, "pairs is NULL");
+    std::vector<bite::ShellPair> list;
+    list.reserve(np);
+    for (std::size_t k = 0; k < np; ++k) {  // either index order (pairs_of would require j <= i)
+      const int64_t i = pairs[2 * k], j = pairs[2 * k + 1];
+      require(i >= 0 && j >= 0 && static_cast<std::uint64_t>(i) < o.nshell() &&
+                  static_cast<std::uint64_t>(j) < o.nshell(),
+              "pair list entry needs 0 <= i, j < nshell(orb)");
+      require(i <= std::numeric_limits<std::uint32_t>::max() && j <= std::numeric_limits<std::uint32_t>::max(),
+              "shell index exceeds the supported range");
+      list.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
+    }
+    if (np != 0) require(pair_q != nullptr && pair_qd != nullptr, "pair_q / pair_qd is NULL");
+    check_out(aux_q, aux_capacity, x.nshell(), "aux_q buffer");
+    check_out(aux_qd, aux_capacity, x.nshell(), "aux_qd buffer");
+    const bite::Coulomb3cDerivBounds b = bite::coulomb_3c_deriv_bounds(o, list, x, op);
+    if (b.pair_q.size() != np || b.pair_qd.size() != np || b.aux_q.size() != x.nshell() ||
+        b.aux_qd.size() != x.nshell())
+      fail(BITE_ERR_INTERNAL, "coulomb_3c_deriv_bounds size mismatch");
+    if (np != 0) {
+      std::memcpy(pair_q, b.pair_q.data(), np * sizeof(double));
+      std::memcpy(pair_qd, b.pair_qd.data(), np * sizeof(double));
+    }
+    if (x.nshell() != 0) {
+      std::memcpy(aux_q, b.aux_q.data(), x.nshell() * sizeof(double));
+      std::memcpy(aux_qd, b.aux_qd.data(), x.nshell() * sizeof(double));
+    }
+  });
+}
+
 }  // extern "C"
