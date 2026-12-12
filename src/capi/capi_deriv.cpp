@@ -50,6 +50,11 @@ std::size_t natom_checked_hessian(int64_t natom, int64_t nout, const double* out
   return na;
 }
 
+// natom bound of the deriv_atoms functions (as ecp_gradient / nuclear_gradient: shell atom and ECP-centre atom < natom)
+void check_shell_atoms(const bite::Basis& b, int64_t natom) {
+  for (std::size_t i = 0; i < b.nshell(); ++i) require(b.shell(i).atom < natom, "shell atom index >= natom");
+}
+
 // charge_atom[ncharge] (or NULL: empty, i.e. charge k on atom k) as the int vector of the C++ API
 std::vector<int> charge_atoms_of(const int64_t* charge_atom, std::size_t ncharge, int64_t natom) {
   std::vector<int> qa;
@@ -426,6 +431,7 @@ int bite_nuclear_deriv_atoms(const bite_basis* basis, const int64_t* shell_atom,
       require(atoms[k] >= 0 && atoms[k] < natom, "atoms entry outside [0, natom)");
       at[k] = static_cast<int>(atoms[k]);
     }
+    check_shell_atoms(*ab.b, natom);
     const std::size_t n = nbf_of(*ab.b);
     check_out(out, nout, mul(mul(3, nl), mul(n, n)));
     const std::vector<int> qa = charge_atoms_of(charge_atom, q.size(), natom);
@@ -475,6 +481,8 @@ int bite_ecp_deriv_atoms(const bite_basis* basis, const bite_ecp_centers* center
       require(atoms[k] >= 0 && atoms[k] < natom, "atoms entry outside [0, natom)");
       at[k] = static_cast<int>(atoms[k]);
     }
+    check_shell_atoms(*ab.b, natom);
+    for (const auto& ce : c) require(ce.atom < natom, "ECP centre atom index >= natom");
     const std::size_t n = nbf_of(*ab.b);
     check_out(out, nout, mul(mul(3, nl), mul(n, n)));
     bite::ecp_deriv_atoms(*ab.b, c, at, out, op);

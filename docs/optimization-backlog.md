@@ -244,3 +244,9 @@ As a benchmark reference: these are grid and SCF-driver techniques, so they are 
 ## ARM64 / NEON (i49, 2026-12-11; open, needs ARM hardware)
 
 The library compiles for aarch64 (see "Portability status" in `implementation.md`) but has no tuned ARM path. `math/simd.hpp` uses 2-lane GNU vectors (128 bit) there; sqrt and floor use clang elementwise builtins, but the AVX2-only helpers (gather, `any`/`all` mask tests, 2x4 transposes) fall back to lane loops, and the Boys / Hermite batches are written for 4 lanes. Ideas, none measured: try `BITE_SIMD_WIDTH=4` (two NEON registers per vector, clang splits it) against 2; NEON specialisations of the lane-loop helpers (`vmaxvq`-style mask reduction); check that `-ffp-contract=off` plus explicit `fmadd` still yields `fmla`; Apple M-series prefers `-mcpu=apple-m1` over `native` in cross builds. Measure first on a real ARM node with `ab.sh`; the x86 numbers do not transfer.
+
+## ECP-centre atom index below -1 (i57, 2026-12-12; open, decision needed)
+
+`ecp_gradient`, `ecp_hessian` and `ecp_deriv_atoms` treat `EcpCenter::atom < -1` like -1 (fixed centre, no error), whereas a
+charge atom index < -1 is rejected by `nuclear_gradient` and `nuclear_deriv_atoms`. Kept as is (documented in `ecp.hpp`);
+rejecting it would change `ecp_gradient`. If wanted: one check in `ecp_detail.hpp::validate` (`atom < -1`) plus tests.

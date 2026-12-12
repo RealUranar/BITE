@@ -22,8 +22,8 @@
 // GRADIENT. Total derivative with respect to atom positions (the conventions of nuclear_gradient,
 // derivatives.hpp: CENTRE derivatives): the function centres through Shell::atom (std::invalid_argument if a
 // shell has atom < 0) and the ECP centre through EcpCenter::atom (-1: that part is dropped, e.g. a fixed
-// external pseudopotential). D need not be symmetric (both triangles are used as given, i.e. the result is that
-// of (D + D^T)/2). The vector overload uses natom = 1 + the largest atom index of shells and centres.
+// external pseudopotential; any atom < -1 is treated the same, not an error). D need not be symmetric (both
+// triangles are used as given, i.e. the result is that of (D + D^T)/2). The vector overload uses natom = 1 + the largest atom index of shells and centres.
 //
 // SECOND DERIVATIVES (BITE #17; the Hessian conventions of bite/hessians.hpp with the atom mapping of ecp_gradient).
 //  * ecp_hessian: out[(3 A + x) * 3 natom + 3 B + y] = sum_{mu nu} D[mu][nu] d2<mu|U|nu> / dR_{A,x} dR_{B,y}, 3 natom x

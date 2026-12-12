@@ -524,6 +524,15 @@ TEST_CASE("ecp_hessian / ecp_deriv_atoms: argument errors and conventions") {
   const Vec Hf = ecp_hessian(b, fixed, D);
   CHECK(Hf.size() == 36);
   CHECK(maxabs(Hf) > 0.0);
+  // an ECP-centre atom below -1 is treated as fixed, exactly as -1 (ecp_gradient does the same: not an error)
+  std::vector<EcpCenter> fixed5 = cs;
+  fixed5[0].atom = -5;
+  CHECK(std::memcmp(ecp_hessian(b, fixed5, D).data(), Hf.data(), Hf.size() * sizeof(double)) == 0);
+  const Vec Gf = ecp_gradient(b, fixed, D);
+  CHECK_NOTHROW((void)ecp_gradient(b, fixed5, D));
+  CHECK(ecp_gradient(b, fixed5, D) == Gf);
+  const Vec Xf = ecp_deriv_atoms(b, fixed, std::vector<int>{0, 1});
+  CHECK(ecp_deriv_atoms(b, fixed5, std::vector<int>{0, 1}) == Xf);
   // every centre and shell on one atom: zero
   std::vector<Shell> one = shells_of(b);
   for (Shell& s : one) s.atom = 0;
@@ -585,6 +594,11 @@ TEST_CASE("C ABI bite_ecp_hessian / bite_ecp_deriv_atoms mirror the C++ API") {
         BITE_ERR_BUFFER_TOO_SMALL);
   const std::vector<int64_t> bad = {2};
   CHECK(bite_ecp_deriv_atoms(hb, hc, nullptr, 2, bad.data(), 1, x.data(), static_cast<int64_t>(need), &o) != BITE_OK);
+  // shell atoms (NULL shell_atom: Rb shells on atom 1) and centre atoms (I on 0, Rb on 1) must be < natom, as bite_ecp_gradient
+  CHECK(bite_ecp_deriv_atoms(hb, hc, nullptr, 1, at64.data(), 1, x.data(), static_cast<int64_t>(need), &o) != BITE_OK);
+  CHECK(bite_ecp_gradient(hb, hc, nullptr, 1, D.data(), nn, h.data(), 3, &o) != BITE_OK);
+  CHECK(bite_ecp_deriv_atoms(hb, hc, sa.data(), 1, at64.data(), 1, x.data(), static_cast<int64_t>(need), &o) != BITE_OK);
+  CHECK(bite_ecp_gradient(hb, hc, sa.data(), 1, D.data(), nn, h.data(), 3, &o) != BITE_OK);  // centre atom 1 >= natom
   CHECK(bite_ecp_deriv_atoms(hb, hc, nullptr, 2, nullptr, 1, x.data(), static_cast<int64_t>(need), &o) != BITE_OK);
   CHECK(bite_ecp_centers_destroy(hc) == BITE_OK);
   CHECK(bite_ecp_set_destroy(set) == BITE_OK);

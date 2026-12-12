@@ -444,6 +444,10 @@ TEST_CASE("C ABI bite_nuclear_deriv_atoms mirrors the C++ API") {
   const std::vector<int64_t> badq = {0, 1, 3};  // charge atom outside [-1, natom)
   CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), badq.data(), at64.data(), 3, h.data(),
                                  nneed, &o) != BITE_OK);
+  // shell atoms (NULL shell_atom: a shell on atom 2) must be < natom, as bite_nuclear_gradient
+  const std::vector<int64_t> zero1 = {0}, qa0b = {0, 0, 0};
+  CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 2, 3, charge.data(), xyz.data(), qa0b.data(), zero1.data(), 1, h.data(),
+                                 nneed, &o) != BITE_OK);
   // empty atom list: nothing to write
   CHECK(bite_nuclear_deriv_atoms(hb, nullptr, 3, 3, charge.data(), xyz.data(), nullptr, nullptr, 0, nullptr, 0,
                                  nullptr) == BITE_OK);
