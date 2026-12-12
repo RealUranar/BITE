@@ -133,10 +133,13 @@ class Workspace {
 #endif
 
   void add_block(std::size_t n) {
+    // room in blocks_ first: once the block is allocated nothing may throw before blocks_ owns it (a
+    // std::bad_alloc from growing blocks_ after the allocation leaked the block, i59)
+    if (blocks_.size() == blocks_.capacity()) blocks_.reserve(blocks_.empty() ? 4 : 2 * blocks_.size());
     Block b;
     b.ptr = static_cast<double*>(::operator new(n * sizeof(double), kAlign));
     b.size = n;
-    blocks_.push_back(b);
+    blocks_.push_back(b);  // cannot throw: capacity reserved above
   }
   static void free_block(Block& b) noexcept {
     if (b.ptr) ::operator delete(b.ptr, kAlign);
