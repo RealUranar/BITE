@@ -11,7 +11,9 @@
 //  * sum_mn D_mn ecp_deriv_atoms[A x] = ecp_gradient (screening off, non-symmetric D) to 1e-12 max|g|;
 //  * exact symmetry; translational invariance (rows of H, sum over atoms of the derivative matrices) <= 1e-12 max
 //    whenever every centre is on an atom; H(D) = H((D + D^T)/2); bit-identical for 1, 3 and 8 threads; atom subsets,
-//    order and repeats of ecp_deriv_atoms; argument errors; C ABI bite_ecp_hessian / bite_ecp_deriv_atoms.
+//    order and repeats of ecp_deriv_atoms; argument errors; C ABI bite_ecp_hessian / bite_ecp_deriv_atoms;
+//  * p52 case B884 (tight d, exponent 2e6, 1.8 bohr from an ECP centre; properties.test_ecp, I54): sum_mn D_mn
+//    ecp_deriv_atoms against the fixed 32768-point reference gradient, ecp_hessian against a 5-point FD (h = 1e-4).
 // libcint reference (design: ECPscalar_ipipnuc, ECPscalar_ipnucip): not available. Those integrals belong to PySCF's
 // libnp ECP code, not to libcint; the libcint fork used by config A (tools/libcint at bffd551) has no ECP integrals.
 #include <doctest.h>
@@ -348,6 +350,84 @@ void deriv_atoms_fd(const std::vector<Case>& list) {
 TEST_CASE("ecp_hessian vs 5-point FD of ecp_gradient (h = 1e-3), symmetry, row sums") { hessian_fd(quick_cases()); }
 
 TEST_CASE("ecp_deriv_atoms vs 5-point FD of ecp() (h = 1e-3), gradient, invariance") { deriv_atoms_fd(quick_cases()); }
+
+// I54 case B884 of the random p52 family B (properties.test_ecp "no chance agreement of noisy radial rules"): two
+// ECP centres with up to seven mixed-sign terms per channel, a tight d (exponent 2e6) 1.8 bohr from the first. The
+// radial node offsets of the second-derivative kernel (cart_block_hess) are formed without cancellation like those
+// of ecp() / ecp_gradient (ecp_kernel.cpp, Node). sum_mn D_mn ecp_deriv_atoms against the reference gradient of
+// test_ecp (fixed 32768-point radial rules) to 2e-11 of max|g|, as ecp_gradient there. ecp_hessian: exact symmetry,
+// row sums, and a 5-point FD of ecp_gradient with h = 1e-4 (the d function has a width of 5e-4 bohr: truncation and
+// the 1e-9 noise of the gradient limit the FD to a few 1e-6 of max|H|, measured 6.2e-6 on AKL007, 2026-12-12).
+TEST_CASE("ecp_hessian / ecp_deriv_atoms: tight d near an ECP centre (I54, p52 case B884)") {
+  std::vector<EcpCenter> c(2);
+  c[0].position = {0.0, 0.0, 0.0};
+  c[0].atom = 0;
+  c[0].potential.lmax = 4;
+  c[0].potential.local = {{1, 37.803825026134085, 13.999334751321577}, {2, 0.87020900954612712, 5.3329616835744034},
+                          {1, 110.22743646626309, 45.588305293541879}, {2, 0.22942772153927268, 8.9773369441489805},
+                          {2, 44.114485012321069, 36.53764706680073}, {2, 2.1668776014812567, -6.4937329614151587}};
+  c[0].potential.semilocal = {
+      {{2, 0.087036508971295376, 58.160800610132071}, {2, 21.907261262500942, -10.368741323950601},
+       {2, 9.0072293978221989, 54.312064886347216}, {1, 103.38471462682463, 14.733469720715114},
+       {1, 0.42941492584647262, -16.995820560604777}, {1, 14.078612363534427, 57.753650307419036},
+       {0, 5.2898716357475797, 34.053275167041008}},
+      {{2, 3.2527234239004694, 44.435950744968366}, {0, 217.77655146705166, 57.429952356639774},
+       {1, 0.46822861414313088, 26.347716943278421}},
+      {{1, 284.10137930427379, -9.0828427737123896}, {2, 384.39741228550139, 12.793815174288063},
+       {2, 3.7985647682524504, 59.460531282492354}, {0, 1045.2420201373038, 43.767981473464886}},
+      {{0, 99.682692833661818, -27.847713885157642}, {2, 9.3852196592943837, 48.777758745681226},
+       {1, 1332.9493017657633, 29.880062258175776}, {2, 1.6429608358829186, -26.070493962878853},
+       {0, 1.5680718429641751, 49.429709047120397}, {2, 1.827555546380041, 17.454685680980276},
+       {1, 1281.2527744354461, 50.754938592157828}}};
+  c[1].position = {-1.3886282395027341, 1.6437855466419107, 9.5361942583471251};
+  c[1].atom = 1;
+  c[1].potential.lmax = 1;
+  c[1].potential.local = {{2, 267.95745739775231, -9.3488352296327015}, {0, 118.38136566020268, -25.549973494795712},
+                          {2, 1715.0433216828769, 33.716904778700624}};
+  c[1].potential.semilocal = {{{2, 1201.4550554008249, -24.280976076248454}, {1, 1.6355037326620019, 12.775423325411815}}};
+  const std::vector<Shell> sh = {
+      shell(2, {-0.31481701276951962, -1.7616490268486207, -0.16299881622228987}, {2083450.3699738076},
+            {0.96002322898901293}, 1, 2),
+      shell(0, {2.6194668145208162, -3.5231687309166198, 12.441039591378544}, {415508.58073339198},
+            {0.27916375202808541}, 1, 3),
+      shell(0, {0.0, 0.0, 0.0}, {0.8463968930337975}, {0.39899627193262854}, 1, 4)};
+  const Case cs{"B884", sh, Angular::Spherical, c, 5, true};
+  const Basis b(sh, Angular::Spherical);
+  const std::size_t n = b.nbf(), nn = n * n;
+  REQUIRE(n == 7);
+  Vec D(nn);
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j) D[i * n + j] = 1.0 / static_cast<double>(1 + i + j);
+  const double gref[15] = {-1.4048771883467801,     -7.8613939876691337,    -0.72738586389832049,
+                           0, 0, 0,
+                           1.404877188311251,       7.8613939876372125,     0.7273858638676246,
+                           -4.6872917274806325e-15, 6.3043820808912832e-15, -2.2262080830615495e-14,
+                           3.5533880787132634e-11,  3.1915045699947788e-11, 3.0718236051365003e-11};
+  const Vec X = ecp_deriv_atoms(b, c, iota(5), opts(8));
+  REQUIRE(X.size() == 15 * nn);
+  double eg = 0.0;
+  for (std::size_t k = 0; k < 15; ++k) {
+    double s = 0.0;
+    for (std::size_t e = 0; e < nn; ++e) s += D[e] * X[k * nn + e];
+    eg = std::max(eg, std::abs(s - gref[k]));
+  }
+  Vec H(225);
+  ecp_hessian(b, c, D.data(), 5, H.data(), opts(8));
+  check_structure("B884", H, 5, true);
+  const Vec F = fd_hessian(5, 1e-4, [&](int A, int x, double st) {
+    std::vector<EcpCenter> moved;
+    const Basis m = displaced(cs, A, x, st, moved);
+    Vec g(15);
+    ecp_gradient(m, moved, D.data(), 5, g.data(), opts(8));
+    return g;
+  });
+  const double dh = max_abs_diff(H, F), S = maxabs(H);
+  MESSAGE("B884: max|sum D X - g_ref| " << eg << " = " << eg / 7.8613939876691337 << " max|g|; max|H - FD| " << dh
+                                        << " = " << dh / S << " max|H| (max|H| " << S << ")");
+  CHECK(eg <= 2e-11 * 7.8613939876691337);
+  CHECK(S > 0.0);
+  CHECK(dh <= 3e-5 * S);
+}
 
 // The larger systems (CH3I, AuClH, synthetic s-g with three centres on four atoms, sph and cart): about 4 min with 8
 // threads, 11 min without OpenMP; run with --no-skip.

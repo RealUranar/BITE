@@ -1443,12 +1443,14 @@ void cart_block_hess_impl(const ShellView& a, const ShellView& b, const ShellVie
           Pa[k] = s.hv[k].data();
           Pb[k] = s.hv[5 + k].data();
         }
-        auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
+        auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
+          const double r = node.r;
           const auto project = [&](int lsh, int ng, double d, const Frame& F, double alpha, double* const* P) {
             const int deg[5] = {lsh + 2, lsh + 1, lsh, lsh - 1, lsh - 2};
-            if (ng == 5) project_groups<5>(deg, d, F, r, alpha, l, s, P);
-            else if (ng == 4) project_groups<4>(deg, d, F, r, alpha, l, s, P);
-            else project_groups<3>(deg, d, F, r, alpha, l, s, P);
+            const double rho = node.offset(d);  // r - d without cancellation (Node)
+            if (ng == 5) project_groups<5>(deg, d, F, r, rho, alpha, l, s, P);
+            else if (ng == 4) project_groups<4>(deg, d, F, r, rho, alpha, l, s, P);
+            else project_groups<3>(deg, d, F, r, rho, alpha, l, s, P);
           };
           project(la, nga, dA, FA, al, Pa);
           project(lb, ngb, dB, FB, be, Pb);
