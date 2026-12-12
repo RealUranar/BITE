@@ -44,11 +44,12 @@
 //     values are the same bits.
 //   * The vector-returning overloads value-initialise their result serially; for very large tensors
 //     prefer the pointer API with a buffer the caller allocated (and touched) once.
-//   * Without OpenMP (BITE_OPENMP=OFF) the drivers run serially and ignore nthreads.
+//   * Without OpenMP (BITE_OPENMP=OFF) the drivers run serially and ignore nthreads (but still reject
+//     nthreads > max_nthreads).
 //   * Bases combined in one call must have the same Angular, else std::invalid_argument is thrown.
 //   * Other exceptions: std::bad_alloc (the vector overloads; or workspace growth), and
 //     std::invalid_argument for bad arguments (null `out` with a non-empty tensor, multipole
-//     order outside [0,4]).
+//     order outside [0,4], nthreads > max_nthreads).
 #pragma once
 
 #include <array>
@@ -113,11 +114,21 @@ struct Screening {
 /// Engine / DerivEngine. A NaN, infinite or larger omega throws std::invalid_argument. Nothing useful is excluded:
 /// from |omega| ~ 1e8 on, erf(omega r)/r equals 1/r and erfc(|omega| r)/r vanishes to double precision for every
 /// supported exponent (bite/basis.hpp, max_exponent), and the bound keeps omega^2 and its products with exponents
-/// finite. One-electron drivers ignore omega and do not check it.
+/// finite. One-electron drivers ignore omega and do not check it. At the other end, 0 < omega < ~1e-155: omega^2
+/// underflows, the erf integrals lose relative accuracy and from ~1e-162 on are exact zeros; their absolute value
+/// is below 1e-150 there (erf(omega r)/r ~ 2 omega / sqrt(pi)), so the absolute error is too.
 inline constexpr double max_abs_omega = 1e100;
 
+/// Largest ExecOptions::nthreads (and DensityFitter metric_threads) accepted; a larger value throws
+/// std::invalid_argument (C API: BITE_ERR_INVALID_ARGUMENT) in every build, also without OpenMP. A fixed bound
+/// rather than omp_get_thread_limit(), which is INT_MAX unless OMP_THREAD_LIMIT is set and so excludes nothing:
+/// results are bit-identical for every thread count, more threads than cores only add overhead, and 4096 is above
+/// the hardware threads of any current shared-memory node, while far larger values (1e5) made libomp abort the
+/// process ("OMP: Error #34") instead of returning an error. Zero and negative values keep meaning "OpenMP default".
+inline constexpr int max_nthreads = 4096;
+
 struct ExecOptions {
-  int nthreads = 0;       ///< threads of the OpenMP team; <= 0: the OpenMP default (omp_get_max_threads)
+  int nthreads = 0;       ///< threads of the team, <= max_nthreads; <= 0: the OpenMP default (omp_get_max_threads)
   /// range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r; finite, |w| <= max_abs_omega
   double omega = 0.0;
   Screening screening{};  ///< see Screening (default: rigorous Schwarz, threshold 1e-14)

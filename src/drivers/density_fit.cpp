@@ -153,6 +153,7 @@ struct DensityFitter::Impl {
       : aux(a), opt(o), metric_threads(threads == 0 ? o.exec.nthreads : threads), n(a.nbf()) {
     drv::check_exec(o.exec, "bite::DensityFitter");
     if (threads < 0) throw std::invalid_argument("bite::DensityFitter: metric_threads must be nonnegative");
+    drv::check_nthreads(threads, "bite::DensityFitter (metric_threads)");
     if (!(opt.max_condition > 1.0)) throw std::invalid_argument("bite::DensityFitter: max_condition must be > 1");
     const int ni = to_int(n, "auxiliary basis");
     M.resize(n * n);

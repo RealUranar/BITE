@@ -6,6 +6,8 @@
 //   omega      finite and |omega| <= bite::max_abs_omega, else std::invalid_argument (NaN, +-inf and overflowing
 //              values used to give all-zero Coulomb integrals without an error)
 //   threshold  NaN rejected when screening is enabled; <= 0 and +inf keep their documented meaning "screening off"
+//   nthreads   <= bite::max_nthreads, else std::invalid_argument (libomp aborts the process when it cannot create
+//              the threads); also checked in drv::resolve_threads, which every threaded loop passes
 #pragma once
 
 #include <cmath>
@@ -32,6 +34,18 @@ namespace bite::drv {
                               "<= 0 to disable screening");
 }
 
+[[noreturn]] inline void throw_bad_nthreads(const char* where, int nthreads) {
+  throw std::invalid_argument(std::string(where) + ": nthreads = " + std::to_string(nthreads) +
+                              " is invalid; it must be <= bite::max_nthreads = " + std::to_string(max_nthreads) +
+                              " (<= 0: the OpenMP default)");
+}
+
+/// ExecOptions::nthreads (or another thread count of the public interface, e.g. DensityFitter metric_threads).
+inline void check_nthreads(int nthreads, const char* where) {
+  if (nthreads > max_nthreads) [[unlikely]]
+    throw_bad_nthreads(where, nthreads);
+}
+
 /// omega of a Coulomb-class call (ExecOptions::omega or the per-call omega of the engines).
 inline void check_omega(double omega, const char* where) {
   if (!(std::fabs(omega) <= max_abs_omega)) [[unlikely]]
@@ -44,10 +58,11 @@ inline void check_screening(const Screening& s, const char* where) {
     throw_bad_threshold(where);
 }
 
-/// Both: a Coulomb-class driver that screens.
+/// All three: a Coulomb-class driver that screens.
 inline void check_exec(const ExecOptions& opt, const char* where) {
   check_omega(opt.omega, where);
   check_screening(opt.screening, where);
+  check_nthreads(opt.nthreads, where);
 }
 
 }  // namespace bite::drv

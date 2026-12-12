@@ -22,6 +22,18 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- Thread counts are bounded: `ExecOptions::nthreads` (C: `bite_exec_options::nthreads`), the `nthreads` argument of
+  the `fourier.hpp` functions and `DensityFitter`'s `metric_threads` must be `<= bite::max_nthreads = 4096`, else
+  `std::invalid_argument` (C API: `BITE_ERR_INVALID_ARGUMENT`), in every build (also `BITE_OPENMP=OFF`). Before,
+  4096 started 4096 OS threads and 100000 made libomp abort the process ("OMP: Error #34"). `<= 0` still means the
+  OpenMP default; results for accepted values are unchanged (bit-identical for every thread count).
+  Also (no interface change): an allocation failure in a driver that uses the pair / one-centre tables (`build_jk`,
+  `coulomb_2c/3c/4c`, the J-engine, the contracted 3c drivers, their derivatives, `point_potential`) now
+  reaches the caller as `std::bad_alloc` (C API: `BITE_ERR_OUT_OF_MEMORY`); it used to call `std::terminate`
+  when it hit the arena pool's bookkeeping during unwinding.
+  What to change on your side: pass at most 4096 threads. DUSK and NoSpherA2 forward the user's thread setting
+  (DUSK `threads >= 0`, NoSpherA2 `max(0, threads)`) and set no larger value themselves.
+
 - Invalid inputs that gave silent wrong results now throw `std::invalid_argument` (C API: `BITE_ERR_INVALID_ARGUMENT`)
   at the entry point; valid inputs give bit-identical results.
   - `omega` (ExecOptions and the per-call `omega` of `Engine` / `DerivEngine` / the C engines) must be finite with

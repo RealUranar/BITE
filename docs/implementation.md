@@ -1447,7 +1447,7 @@ $$ w(s) = (K_s + 0.5\, n^{\mathrm{contr}}_s)\cdot 1.7^{\,l_s}, $$
 
 with $K_s$ primitives and $n^{\mathrm{contr}}_s$ contractions. The estimated cost of a pair, triple or quartet is the product of its shells' weights. A screened block (only zero-filled) costs $10^{-3}$ of its full cost in the tensor drivers and $10^{-2}$ in `build_jk`.
 
-Source: `src/drivers/parallel.hpp` lines 233–240
+Source: `src/drivers/parallel.hpp` lines 246–253
 ```cpp
 /// Relative cost weight of a shell for task planning: the cost of a shell tuple (pair, triple, quartet) is
 /// estimated as the product of its shells' weights. Fitted to measured times of the Hermite kernels (one
@@ -1463,11 +1463,11 @@ The comment says the model was fitted to measured kernel times (one shell pair a
 
 #### 6.2 Task granularity, ordering and dispatch
 
-`plan_tasks` (`parallel.hpp` lines 316–368) takes "rows" (a bra pair with its range of items: partner shells, segments of auxiliary shells, ket pairs) and cuts them into contiguous item ranges. The target task cost is total$/(16\,n_t)$ (`tasks_per_thread = 16`). A row cheaper than the target is one task; a more expensive row is cut where the accumulated cost reaches the target. Row costs, task counts and the task list are computed in parallel (three `parallel_for` passes). By default the list is then sorted by decreasing cost (`std::stable_sort`, so equal costs keep row order), so the most expensive tasks start first and the small ones fill the end. The 4c drivers keep row order instead (section 7.3).
+`plan_tasks` (`parallel.hpp` lines 332–384) takes "rows" (a bra pair with its range of items: partner shells, segments of auxiliary shells, ket pairs) and cuts them into contiguous item ranges. The target task cost is total$/(16\,n_t)$ (`tasks_per_thread = 16`). A row cheaper than the target is one task; a more expensive row is cut where the accumulated cost reaches the target. Row costs, task counts and the task list are computed in parallel (three `parallel_for` passes). By default the list is then sorted by decreasing cost (`std::stable_sort`, so equal costs keep row order), so the most expensive tasks start first and the small ones fill the end. The 4c drivers keep row order instead (section 7.3).
 
 Tasks are handed out by one atomic counter inside an OpenMP `parallel` region; there is no `omp for` and no OpenMP `schedule` clause:
 
-Source: `src/drivers/parallel.hpp` lines 264–279
+Source: `src/drivers/parallel.hpp` lines 280–295
 ```cpp
   auto work = [&]() {
     try {
@@ -1536,7 +1536,7 @@ The one exception is the factorisation of the fitting metric in `DensityFitter` 
 
 **Code.** `kernel::Workspace` (`src/integrals/workspace.hpp`) is a stack arena: 64-byte aligned allocations rounded to 8 doubles, blocks grown by doubling (at least 128 KiB), merged into one block when the arena is released completely, so that after warm-up no heap allocation happens. A `ThreadState` holds two workspaces and some vectors. One `ThreadState` per OS thread is kept between calls:
 
-Source: `src/drivers/parallel.hpp` lines 104–120
+Source: `src/drivers/parallel.hpp` lines 106–122
 ```cpp
   StateLease() {
     StateSlot& s = state_slot();
@@ -1561,7 +1561,7 @@ The slot is `thread_local`; the `busy` flag lends the state to one `parallel_tas
 
 #### 7.2 Pair-data arena pool
 
-Pair data and one-centre data must live for a whole driver call, across several parallel regions, so they cannot use the thread workspaces. They go into arenas (`PooledArena`, one per thread) taken from a process-wide pool (`ArenaPool` in `parallel.hpp`). On return an arena is reset to empty and kept. The pool keeps at most `kPoolDoubles` $= 2^{25}$ doubles (256 MiB); an arena that would exceed the cap is freed.
+Pair data and one-centre data must live for a whole driver call, across several parallel regions, so they cannot use the thread workspaces. They go into arenas (`PooledArena`, one per thread) taken from a process-wide pool (`ArenaPool` in `parallel.hpp`). On return an arena is reset to empty and kept. The pool keeps at most `kPoolDoubles` $= 2^{25}$ doubles (256 MiB); an arena that would exceed the cap is freed. Returning never throws (`ArenaPool::release` is `noexcept` and runs in `~PooledArena`, also while a `std::bad_alloc` unwinds): if the list of the pool cannot grow, the arena is freed instead, so an allocation failure reaches the caller as `std::bad_alloc`, not as `std::terminate` (i58).
 
 #### 7.3 Dense $(ab|cd)$ through a packed buffer
 
