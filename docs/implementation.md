@@ -679,7 +679,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 517–525
 
 The ket step's inner loop runs over the $n_I$ shells of the chunk (contiguous in the reduced $R$ rows).
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1340–1350
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1589–1599
 ```cpp
     while (i < e) {
       int nI = 0, S = 0;
@@ -1666,7 +1666,7 @@ Source: `src/drivers/contracted_3c.cpp` lines 372–386
 
 The Hermite density itself:
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1360–1379
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1609–1628
 ```cpp
 void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh) {
   const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
@@ -1694,7 +1694,7 @@ $E$ is stored as `E[k*nherm + h][row]` with padded rows, so each $(k,h)$ is a do
 
 The potential side, coefficient folding into the ket (inside `jpot_chunk`):
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1111–1122
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1360–1371
 ```cpp
     for (int gi = 0; gi < ng; ++gi) {
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];

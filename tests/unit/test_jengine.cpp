@@ -205,6 +205,70 @@ TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coin
   }
 }
 
+// Potential side (I61: spherical kets lc >= 1 at omega = 0 use the stage-lc Hobson form, jpot_hobson; cartesian kets,
+// lc = 0 and omega != 0 the full R tables): J row by row equal to the density side's gamma of the unit pair
+// densities e_row contracted with the coefficients (the two sides are transposes of each other; gamma per auxiliary
+// function is the reviewed I45 path), and J against the AO blocks. Auxiliary l = 0..6, one and three primitives
+// (contracted segmented), bra L up to 6 (compile-time Hobson tables for L <= 3, runtime tables above).
+TEST_CASE("J-engine potential side: J == gamma of unit densities contracted, l_aux 0-6, sph/cart, omega 0/+-") {
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    std::mt19937_64 rng(ang == Angular::Spherical ? 61 : 62);
+    std::vector<Shell> b, x;
+    for (const ShellSpec sp : {ShellSpec{0, 3, 1}, ShellSpec{1, 2, 1}, ShellSpec{2, 2, 1}, ShellSpec{3, 1, 1},
+                               ShellSpec{3, 2, 1}})
+      b.push_back(random_shell(rng, sp));
+    for (int l = 0; l <= 6; ++l) {
+      x.push_back(random_shell(rng, l, 1, 1, 1.5));
+      x.push_back(random_shell(rng, l, 3, 1, 1.5));  // contracted segmented (cartesian l >= 2: AO-block fallback)
+    }
+    x[3].center = b[0].center;  // auxiliary shell on a bra centre
+    const Basis bra(std::move(b), ang), aux(std::move(x), ang);
+    kernel::Workspace ws;
+    std::vector<ShellPairData> cd;
+    for (std::size_t k = 0; k < aux.nshell(); ++k) cd.push_back(kernel::make_one_centre_data(aux.shell(k), ang, ws));
+    std::vector<int> order(cd.size());
+    for (std::size_t k = 0; k < cd.size(); ++k) order[k] = static_cast<int>(k);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+    const std::size_t naux = aux.nbf();
+    for (double omega : {0.0, 0.4, -0.4}) {
+      double worst_t = 0.0, worst_r = 0.0;
+      for (std::size_t i = 0; i < bra.nshell(); ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+          kernel::Workspace::Scope scope(ws);
+          const ShellPairData ab = kernel::make_shell_pair_data(bra.shell(i), bra.shell(j), ang, ws);
+          const std::size_t nrows = static_cast<std::size_t>(ab.nrows);
+          Vec E(nrows * nrows, 0.0), coef(naux), C(nrows * naux);
+          for (std::size_t r = 0; r < nrows; ++r) E[r * nrows + r] = 1.0;
+          for (double& v : coef) v = u(rng);
+          for (std::size_t r = 0; r < nrows; ++r) std::copy(coef.begin(), coef.end(), C.begin() + static_cast<std::ptrdiff_t>(r * naux));
+          // gamma of the nrows unit densities (rows of the integral matrix), J of the same coefficients nrows times
+          const PairResult pr = run_pair(ab, cd, aux, order, nrows, E, C, omega, ws);
+          double jmax = 0.0;
+          for (std::size_t r = 0; r < nrows; ++r) jmax = std::max(jmax, std::fabs(pr.j_ref[r * nrows + r]));
+          for (std::size_t r = 0; r < nrows; ++r) {
+            double t = 0.0, mag = 0.0;
+            for (std::size_t f = 0; f < naux; ++f) {
+              t += pr.g_je[r * naux + f] * coef[f];
+              mag += std::fabs(pr.g_je[r * naux + f] * coef[f]);
+            }
+            const double jr = pr.j_je[r * nrows + r];  // J of coefficient vector r at row r
+            const double et = std::fabs(jr - t) / std::max(mag, 1e-300);
+            const double er = std::fabs(jr - pr.j_ref[r * nrows + r]) / std::max(jmax, 1e-300);
+            worst_t = std::max(worst_t, et);
+            worst_r = std::max(worst_r, er);
+            INFO((ang == Angular::Spherical ? "sph" : "cart") << " omega " << omega << " pair (" << i << "," << j
+                                                              << ") row " << r << " transpose " << et << " AO " << er);
+            CHECK(et <= 1e-14);
+            CHECK(er <= 1e-13);
+          }
+        }
+      MESSAGE((ang == Angular::Spherical ? "spherical" : "cartesian")
+              << " omega " << omega << ": worst J vs gamma-transpose " << worst_t << " (of sum |terms|), J vs AO blocks "
+              << worst_r << " (of max|J|)");
+    }
+  }
+}
+
 namespace {
 // Fills the whole (single-block) arena with v and releases it again: by the stack discipline the next
 // allocations get exactly this memory, so every uninitialised read sees v (no library hook needed).

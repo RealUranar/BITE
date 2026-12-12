@@ -630,12 +630,16 @@ struct PlanH {
   std::vector<int> qbeg, qw, qx;      // row r (a of degree lc, herm order): Qt[r] = sum_t W[qw[t]] X[qx[t]]
   std::vector<double> afac;           // a! of row r
   std::vector<int> gmap;              // row of ket-table group gi
+  // potential side (jpot_hobson): the W terms grouped by box h = h1 + h2 (Vh index), w in increasing order
+  int nb = 0;
+  std::vector<int> pbeg, pw, prow;    // Vh[h] += sum_{t in [pbeg[h], pbeg[h+1])} pc[t] sum_s Y[pw[t]] R[prow[t]]
+  std::vector<double> pc;
 };
 std::atomic<const PlanH*> g_planh[11][kPlanMaxLb + 1];
 
 // The same tables at compile time for small Lb, lc (fully unrolled kernel, HobK)
 // shortcut: Lb > 3 or lc > 4 run the runtime-table loops (malbacNi/def2-TZVP: 5 % of the lanes, 15 % of the I44
-// time); the potential side (jpot_chunk) still uses the full R table up to Lb + lc (no transposed Hobson form yet)
+// time); the potential side has the transposed form (jpot_hobson, HobPK) with the same limits
 constexpr int kHobMaxLb = 3, kHobMaxLc = 4;
 struct HobC {
   int nw = 0, nt = 0, nx = 0, na = 0;
@@ -741,6 +745,35 @@ constexpr HobC hob_build(int Lb, int lc) {
   return c;
 }
 
+// The W terms of a HobC regrouped by box (potential side, see jpot_hobson); boxes 0 .. nb-1, nb = nherm(Lb)
+struct HobT {
+  int nb = 0;
+  int pbeg[21] = {}, pw[128] = {}, prow[128] = {};
+  double pc[128] = {};
+};
+template <class Push>
+constexpr int hob_by_box(int nt, int nw, const int* wbeg, const int* wrow, const int* wbox, const double* wc, Push&& push) {
+  int nb = 0;
+  for (int t = 0; t < nt; ++t) nb = wbox[t] + 1 > nb ? wbox[t] + 1 : nb;
+  for (int b = 0; b < nb; ++b)
+    for (int w = 0; w < nw; ++w)
+      for (int t = wbeg[w]; t < wbeg[w + 1]; ++t)
+        if (wbox[t] == b) push(b, w, wrow[t], wc[t]);
+  return nb;
+}
+constexpr HobT hob_transpose(const HobC& h) {
+  HobT o;
+  int n = 0, last = -1;
+  o.nb = hob_by_box(h.nt, h.nw, h.wbeg, h.wrow, h.wbox, h.wc, [&](int b, int w, int r, double c) {
+    for (; last < b; ++last) o.pbeg[last + 1] = n;
+    o.pw[n] = w;
+    o.prow[n] = r;
+    o.pc[n++] = c;
+  });
+  for (; last < o.nb; ++last) o.pbeg[last + 1] = n;
+  return o;
+}
+
 // nullptr if the ket table of lc has groups of lower degree (not a spherical ket)
 const PlanH* planh(int lc, int Lb) {
   std::atomic<const PlanH*>& slot = g_planh[lc][Lb];
@@ -758,6 +791,14 @@ const PlanH* planh(int lc, int Lb) {
   np->nt = static_cast<int>(np->wrow.size());
   np->nx = static_cast<int>(np->xpar.size());
   np->na = static_cast<int>(np->afac.size());
+  np->nb = hob_by_box(np->nt, np->nw, np->wbeg.data(), np->wrow.data(), np->wbox.data(), np->wc.data(),
+                      [&](int b, int w, int r, double c) {
+                        while (static_cast<int>(np->pbeg.size()) <= b) np->pbeg.push_back(static_cast<int>(np->pw.size()));
+                        np->pw.push_back(w);
+                        np->prow.push_back(r);
+                        np->pc.push_back(c);
+                      });
+  np->pbeg.push_back(static_cast<int>(np->pw.size()));
   const KetTable& kt = ket_table(lc, Angular::Spherical);
   bool ok = true;
   for (int j = 1; j < 6; ++j) ok = ok && kt.ngroups[j] == 0;
@@ -1093,10 +1134,216 @@ void jdens_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& w
   }
 }
 
+// ---- spherical kets, potential side: the transpose of jdens_hobson ------------------------------------------
+// Vh[k][h] = sum_{f,i} coef_i[f] d gamma_{f,i} / d D[k][h], with gamma in the Hobson form above:
+//   Ca[a](s) = a! sum_f Int[f][a] coef_i[f]                    (s in shell i; 0 for s >= S; per call of the chunk)
+//   Y[h1](k,s) = sum_{a >= h1} Ca[a](s) x^(a-h1) / (a-h1)!     (the Q terms read backwards, |h1| <= min(lc, Lb))
+//   Vh[k][h] += sum_s sum_{h1 + h2 = h} binom(h, h1) Y[h1](k,s) R^{(lc)}_{h2}(k,s)   (the W terms grouped by box h)
+// Accumulated over the slot blocks in 8 lanes per box, then summed horizontally in jp_tile's fixed order.
+
+// compile-time tables, every loop unrolled: one bra primitive pair k and 8 lanes; acc[h*8 + 0..8) += lane terms
+template <int Lb, int lc>
+struct HobPK {
+  static constexpr HobC H = hob_build(Lb, lc);
+  static constexpr HobT T = hob_transpose(H);
+  using X2 = T4[2];
+  template <int tt>
+  static BITE_SIMD_INLINE void yterm(const X2* X, const T4& c0, const T4& c1, X2* Y) noexcept {
+    constexpr int wi = H.qw[tt], xi = H.qx[tt];
+    if constexpr (xi == 0) {
+      for (int i = 0; i < static_cast<int>(sizeof(c0.v) / sizeof(c0.v[0])); ++i) {
+        Y[wi][0].v[i] = Y[wi][0].v[i] + c0.v[i];
+        Y[wi][1].v[i] = Y[wi][1].v[i] + c1.v[i];
+      }
+    } else {
+      t4_fmav(X[xi][0], c0, Y[wi][0]);
+      t4_fmav(X[xi][1], c1, Y[wi][1]);
+    }
+  }
+  template <int q, int... t>
+  static BITE_SIMD_INLINE void ysum(std::integer_sequence<int, t...>, const X2* X, const T4& c0, const T4& c1,
+                                    X2* Y) noexcept {
+    (yterm<H.qbeg[q] + t>(X, c0, c1, Y), ...);
+  }
+  template <int q>
+  static BITE_SIMD_INLINE void yone(const X2* X, const double* __restrict ca, std::size_t S8, X2* Y) noexcept {
+    const double* __restrict c = ca + sz(q) * S8;
+    const T4 c0 = t4_load(c), c1 = t4_load(c + 4);
+    ysum<q>(std::make_integer_sequence<int, H.qbeg[q + 1] - H.qbeg[q]>{}, X, c0, c1, Y);
+  }
+  template <int... q>
+  static BITE_SIMD_INLINE void yall(std::integer_sequence<int, q...>, const X2* X, const double* __restrict ca,
+                                    std::size_t S8, X2* Y) noexcept {
+    (yone<q>(X, ca, S8, Y), ...);
+  }
+  template <int tt>
+  static BITE_SIMD_INLINE void pterm(const double* __restrict rk, std::size_t ld, const X2* Y, T4& a0, T4& a1) noexcept {
+    const double* __restrict r = rk + sz(T.prow[tt]) * ld;
+    t4_fma(T.pc[tt], t4_mul(Y[T.pw[tt]][0], t4_load(r)), a0);
+    t4_fma(T.pc[tt], t4_mul(Y[T.pw[tt]][1], t4_load(r + 4)), a1);
+  }
+  template <int b, int... t>
+  static BITE_SIMD_INLINE void psum(std::integer_sequence<int, t...>, const double* __restrict rk, std::size_t ld,
+                                    const X2* Y, T4& a0, T4& a1) noexcept {
+    (pterm<T.pbeg[b] + t>(rk, ld, Y, a0, a1), ...);
+  }
+  template <int b>
+  static BITE_SIMD_INLINE void pone(const double* __restrict rk, std::size_t ld, const X2* Y, double* __restrict acc) noexcept {
+    double* __restrict a = acc + 8 * sz(b);
+    T4 a0 = t4_load(a), a1 = t4_load(a + 4);
+    psum<b>(std::make_integer_sequence<int, T.pbeg[b + 1] - T.pbeg[b]>{}, rk, ld, Y, a0, a1);
+    t4_store(a, a0);
+    t4_store(a + 4, a1);
+  }
+  template <int... b>
+  static BITE_SIMD_INLINE void pall(std::integer_sequence<int, b...>, const double* __restrict rk, std::size_t ld,
+                                    const X2* Y, double* __restrict acc) noexcept {
+    (pone<b>(rk, ld, Y, acc), ...);
+  }
+  static void run(const double* __restrict rk, std::size_t ld, const double* __restrict ca, std::size_t S8,
+                  const double* __restrict px, const double* __restrict py, const double* __restrict pz,
+                  double* __restrict acc) noexcept {
+    X2 X[H.nx], Y[H.nw];
+    const X2 P[3] = {{t4_load(px), t4_load(px + 4)}, {t4_load(py), t4_load(py + 4)}, {t4_load(pz), t4_load(pz + 4)}};
+    HobK<Lb, lc>::xall(std::make_integer_sequence<int, H.nx - 1>{}, X, P);
+    for (int w = 0; w < H.nw; ++w) Y[w][0] = Y[w][1] = t4_zero();
+    yall(std::make_integer_sequence<int, H.na>{}, X, ca, S8, Y);
+    pall(std::make_integer_sequence<int, T.nb>{}, rk, ld, Y, acc);
+  }
+};
+
+using HobPFn = void (*)(const double*, std::size_t, const double*, std::size_t, const double*, const double*,
+                        const double*, double*) noexcept;
+template <int Lb, int lc>
+void hobp_kb_fn(const double* rk, std::size_t ld, const double* ca, std::size_t S8, const double* px, const double* py,
+                const double* pz, double* acc) noexcept {
+  HobPK<Lb, lc>::run(rk, ld, ca, S8, px, py, pz, acc);
+}
+HobPFn hobp_fn(int Lb, int lc) noexcept {
+  if (Lb > kHobMaxLb || lc < 1 || lc > kHobMaxLc) return nullptr;
+  static constexpr HobPFn tab[kHobMaxLb + 1][kHobMaxLc] = {
+      {hobp_kb_fn<0, 1>, hobp_kb_fn<0, 2>, hobp_kb_fn<0, 3>, hobp_kb_fn<0, 4>},
+      {hobp_kb_fn<1, 1>, hobp_kb_fn<1, 2>, hobp_kb_fn<1, 3>, hobp_kb_fn<1, 4>},
+      {hobp_kb_fn<2, 1>, hobp_kb_fn<2, 2>, hobp_kb_fn<2, 3>, hobp_kb_fn<2, 4>},
+      {hobp_kb_fn<3, 1>, hobp_kb_fn<3, 2>, hobp_kb_fn<3, 3>, hobp_kb_fn<3, 4>}};
+  return tab[Lb][lc - 1];
+}
+
+// potential side of a chunk of spherical kets lc >= 1 (see PlanH and the comment above HobPK)
+void jpot_hobson(const JCtx& cx, const PlanH& P, int lc, const int* shells, int nI, Workspace& ws) {
+  const ShellPairData& ab = *cx.ab;
+  const int npp = ab.nprim, nhb = ab.nherm;
+  Workspace::Scope scope(ws);
+  const AuxChunk ch = view_chunk(*cx.v, shells, nI, ws);
+  const LaneTables lt = lane_tables(ab, ch, lc, 0.0, ws, false, lc);
+  const std::size_t ld = lt.ldrs;
+  const int na = P.na, ng = P.ng, S = lt.S, nw = P.nw, nx = P.nx, nb = P.nb;
+  const int nsb = (S + 7) / 8;
+  const std::size_t S8 = 8 * sz(nsb);
+  double* Ca = ws.alloc(sz(na) * S8);
+  double* acc = ws.alloc(8 * sz(nb));
+  const HobPFn fn = hobp_fn(ab.L, lc);
+  double* Yb = fn ? nullptr : ws.alloc(8 * sz(nw));
+  double* Xb = fn ? nullptr : ws.alloc(8 * sz(nx));
+  double* Ps = fn ? nullptr : ws.alloc(8 * 3 * sz(lc + 1));  // Ps[(ax*(lc+1) + n)*8 + lane] = P_ax / n
+  const KetTable& kt = ket_table(lc, Angular::Spherical);
+  const int *__restrict xpar = P.xpar.data(), *__restrict xax = P.xax.data(), *__restrict xn = P.xn.data();
+  const int *__restrict qbeg = P.qbeg.data(), *__restrict qw = P.qw.data(), *__restrict qx = P.qx.data();
+  const int *__restrict pbeg = P.pbeg.data(), *__restrict pw = P.pw.data(), *__restrict prow = P.prow.data();
+  const double* __restrict pc = P.pc.data();
+  const int* __restrict so = lt.so;
+  double inv[11];
+  for (int n = 1; n <= lc; ++n) inv[n] = 1.0 / n;
+  if (Xb)
+    for (int l = 0; l < 8; ++l) Xb[l] = 1.0;
+  for (std::size_t d = 0; d < cx.nd; ++d) {
+    const double* cv = cx.in + d * cx.ldin;
+    // Ca[row][s] = a! sum_f Int[f][a] coef_i[f], replicated over the slots of shell i (rows without a group: 0)
+    std::memset(Ca, 0, sz(na) * S8 * sizeof(double));
+    for (int gi = 0; gi < ng; ++gi) {
+      const int row = P.gmap[sz(gi)];
+      const int gb = kt.groups[0][gi].begin, ge = kt.groups[0][gi].end;
+      const double af = P.afac[sz(row)];
+      double* __restrict cl = Ca + sz(row) * S8;
+      for (int i = 0; i < nI; ++i) {
+        const double* __restrict ci = cv + ch.col[i];
+        double v = 0.0;
+        for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
+        v *= af;
+        for (int s = so[i]; s < so[i + 1]; ++s) cl[s] = v;
+      }
+    }
+    double* vh = cx.out + d * cx.ldout;
+    for (int k = 0; k < npp; ++k) {
+      std::memset(acc, 0, 8 * sz(nb) * sizeof(double));
+      for (int b = 0; b < nsb; ++b) {
+        const std::size_t o = sz(k) * sz(S) + 8 * sz(b);
+        const double* __restrict rk = lt.Rs + o;
+        const double* __restrict ca = Ca + 8 * sz(b);
+        if (fn) {
+          fn(rk, ld, ca, S8, lt.PCx + o, lt.PCy + o, lt.PCz + o, acc);
+          continue;
+        }
+        const double* __restrict pcx[3] = {lt.PCx + o, lt.PCy + o, lt.PCz + o};
+        for (int ax = 0; ax < 3; ++ax) {
+          const T4 p0 = t4_load(pcx[ax]), p1 = t4_load(pcx[ax] + 4);
+          for (int n = 1; n <= lc; ++n) {
+            double* q = Ps + (sz(ax) * sz(lc + 1) + sz(n)) * 8;
+            t4_store(q, t4_scale(inv[n], p0));
+            t4_store(q + 4, t4_scale(inv[n], p1));
+          }
+        }
+        for (int x = 1; x < nx; ++x) {  // X[x] = X[parent] P_ax / n
+          const double* __restrict xp = Xb + 8 * sz(xpar[x]);
+          const double* __restrict ps = Ps + (sz(xax[x]) * sz(lc + 1) + sz(xn[x])) * 8;
+          t4_store(Xb + 8 * sz(x), t4_mul(t4_load(xp), t4_load(ps)));
+          t4_store(Xb + 8 * sz(x) + 4, t4_mul(t4_load(xp + 4), t4_load(ps + 4)));
+        }
+        std::memset(Yb, 0, 8 * sz(nw) * sizeof(double));
+        for (int g = 0; g < na; ++g) {  // Y[qw] += X[qx] Ca[g]
+          const double* __restrict c = ca + sz(g) * S8;
+          const T4 c0 = t4_load(c), c1 = t4_load(c + 4);
+          for (int t = qbeg[g]; t < qbeg[g + 1]; ++t) {
+            double* __restrict y = Yb + 8 * sz(qw[t]);
+            const double* __restrict xv = Xb + 8 * sz(qx[t]);
+            T4 y0 = t4_load(y), y1 = t4_load(y + 4);
+            t4_fmav(t4_load(xv), c0, y0);
+            t4_fmav(t4_load(xv + 4), c1, y1);
+            t4_store(y, y0);
+            t4_store(y + 4, y1);
+          }
+        }
+        for (int h = 0; h < nb; ++h) {
+          double* __restrict a = acc + 8 * sz(h);
+          T4 a0 = t4_load(a), a1 = t4_load(a + 4);
+          for (int t = pbeg[h]; t < pbeg[h + 1]; ++t) {
+            const double* __restrict r = rk + sz(prow[t]) * ld;
+            const double* __restrict y = Yb + 8 * sz(pw[t]);
+            t4_fma(pc[t], t4_mul(t4_load(y), t4_load(r)), a0);
+            t4_fma(pc[t], t4_mul(t4_load(y + 4), t4_load(r + 4)), a1);
+          }
+          t4_store(a, a0);
+          t4_store(a + 4, a1);
+        }
+      }
+      double* __restrict vk = vh + sz(k) * sz(nhb);
+      for (int h = 0; h < nb; ++h) {
+        const double* t = acc + 8 * sz(h);
+        vk[h] += ((t[0] + t[4]) + (t[1] + t[5])) + ((t[2] + t[6]) + (t[3] + t[7]));
+      }
+    }
+  }
+}
+
 void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws) {
   const ShellPairData& ab = *cx.ab;
   const Angular ang = ab.ang;
   const int npp = ab.nprim, nhb = ab.nherm;
+  if (lc > 0 && cx.omega == 0.0 && ang == Angular::Spherical && ab.L <= kPlanMaxLb)
+    if (const PlanH* P = planh(lc, ab.L)) {
+      jpot_hobson(cx, *P, lc, shells, nI, ws);
+      return;
+    }
   Workspace::Scope scope(ws);
   const AuxChunk ch = view_chunk(*cx.v, shells, nI, ws);
   const LaneTables lt = lane_tables(ab, ch, lc, cx.omega, ws, false);
