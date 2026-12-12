@@ -377,11 +377,33 @@ void set_point(double* t, std::size_t Gp, std::size_t nmp, std::size_t g, const 
   }
 }
 
+static_assert(kNw < Scratch::kAngFastN);
 const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, int n) {
   AngKey key{{std::bit_cast<std::uint64_t>(F.n[0]), std::bit_cast<std::uint64_t>(F.n[1]),
               std::bit_cast<std::uint64_t>(F.n[2])},
-             l, D, n};
-  if (auto it = s.ang.find(key); it != s.ang.end()) return it->second;
+             l, D, 0};
+  Scratch::AngFast* slot = nullptr;  // the (frame, l, D) of this projection among the recent ones
+  for (Scratch::AngFast& f : s.ang_fast)
+    if (f.used && f.key == key) {
+      slot = &f;
+      break;
+    }
+  if (slot && slot->t[n]) return *slot->t[n];
+  const auto remember = [&](const std::vector<double>& t) -> const std::vector<double>& {
+    if (!slot) {
+      slot = &s.ang_fast[s.ang_fast_next++ % Scratch::kAngFastSlots];
+      slot->key = key;
+      slot->used = true;
+      std::fill(std::begin(slot->t), std::end(slot->t), nullptr);
+    }
+    slot->t[n] = &t;
+    return t;
+  };
+  key.nw = n;
+  if (auto it = s.ang.find(key); it != s.ang.end()) {
+    key.nw = 0;
+    return remember(it->second);
+  }
   const Tables& T = tables();
   const int np = D + 1;
   const std::size_t Gp = pad_points(static_cast<std::size_t>(n) * np), nmp = pad_even(2 * static_cast<std::size_t>(l) + 1);
@@ -396,9 +418,13 @@ const std::vector<double>& ang_table(Scratch& s, const Frame& F, int l, int D, i
   if (s.ang_doubles + t.size() > kAngCacheMax) {
     s.ang.clear();
     s.ang_doubles = 0;
+    for (Scratch::AngFast& f : s.ang_fast) f.used = false;  // their pointers are gone
+    slot = nullptr;
   }
   s.ang_doubles += t.size();
-  return s.ang.emplace(key, std::move(t)).first->second;
+  const std::vector<double>& stored = s.ang.emplace(key, std::move(t)).first->second;
+  key.nw = 0;
+  return remember(stored);
 }
 
 BITE_SIMD_INLINE simd::vd vabs(simd::vd x) noexcept {
@@ -468,6 +494,31 @@ template <int O1, int O2, int O3 = 0, int O4 = 0>
 inline constexpr std::array<MonoFn, kMaxShellL + 1> kMonoTable =
     mono_table<O1, O2, O3, O4>(std::make_index_sequence<static_cast<std::size_t>(kMaxShellL) + 1>{});
 
+// The most rows of a projection pass (five groups of degrees kMaxShellL .. kMaxShellL - 4, padded to even).
+constexpr std::size_t kMaxRows = [] {
+  std::size_t n = 0;
+  for (int k = 0; k < 5; ++k) n += static_cast<std::size_t>((kMaxShellL - k + 1) * (kMaxShellL - k + 2) / 2);
+  return (n + 1) & ~std::size_t{1};
+}();
+
+// Entry q: (v_q[0] + v_q[1]) + (v_q[2] + v_q[3]) (SIMD width 4), the sum of the four lanes of v_q with the operations
+// of the load4_transpose reduction in project_points.
+struct Quad {
+  double v[4];
+};
+#if BITE_SIMD_WIDTH == 4
+BITE_SIMD_INLINE Quad reduce4(simd::vd r0, simd::vd r1, simd::vd r2, simd::vd r3) noexcept {
+  const simd::vd t0 = BITE_SHUF4(r0, r1, 0, 4, 2, 6), t1 = BITE_SHUF4(r0, r1, 1, 5, 3, 7);
+  const simd::vd t2 = BITE_SHUF4(r2, r3, 0, 4, 2, 6), t3 = BITE_SHUF4(r2, r3, 1, 5, 3, 7);
+  Quad q;
+  simd::store(q.v, (BITE_SHUF4(t0, t2, 0, 1, 4, 5) + BITE_SHUF4(t1, t3, 0, 1, 4, 5)) +
+                       (BITE_SHUF4(t0, t2, 2, 3, 6, 7) + BITE_SHUF4(t1, t3, 2, 3, 6, 7)));
+  return q;
+}
+#else
+Quad reduce4(simd::vd, simd::vd, simd::vd, simd::vd) noexcept { return {}; }  // not used (project_points: direct)
+#endif
+
 // Rows of the monomial groups of one projection pass: group k (degree deg[k], deg[0] the largest) has ncart(deg[k])
 // rows from off[k]; the total is padded to an even count (2 x 2 register blocks). The sums of one row do not depend on
 // the other rows or the layout, so the groups can be combined freely.
@@ -491,9 +542,11 @@ struct RowGroups {
 // (NG groups, deg[0] the largest, all from the powers of one v_g).
 // Points are processed in blocks of kBlk: first the weighted monomials of the block (rows of F, vectorised over the
 // points), then the sums over the points with 2 x 2 (component, m) register blocks.
+// Bit k of transposed: P_k in the transposed layout instead ([m][c], rows of nc rounded up to the SIMD width, zero
+// padding; values, then absolute values; see scaled_transposed), ready for add_projection_product as the b side.
 template <int NG>
 void project_points(const int* deg, const Frame& Fr, double r, double rho, int l, const double* t, std::size_t Gp,
-                    std::vector<double>& buf, double* const* P) {
+                    std::vector<double>& buf, double* const* P, unsigned transposed) {
   using simd::vd;
   constexpr std::size_t W = static_cast<std::size_t>(simd::width), kBlk = 64;
   static_assert(kBlk % W == 0);
@@ -527,7 +580,42 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
     mono = kMonoTable<1, 2, 3, 4>[static_cast<std::size_t>(lsh)];
   else throw std::logic_error("bite::ecp: unsupported projection degree groups");
   MonoArgs q{t, t + Gp, t + 2 * Gp, wt, r, rho, &Fr, Fb, goff[0], goff[1], 0, 0, goff[2], goff[3]};
+  // direct (SIMD width 4): the sums of the last block of points are reduced in registers (reduce4: the operations of the
+  // load4_transpose reduction below) and written to P at once, without the accumulator / sums round trip. Row c writes
+  // its value of m to dv[c][m * ms[c]] and its absolute value to da[c][m * ms[c]] (the layout of its group).
+  constexpr bool direct = simd::width == 4;
+  double* dv[kMaxRows];
+  double* da[kMaxRows];
+  std::size_t ms[kMaxRows];
+  double sink[2] = {};  // the padding row
+  if constexpr (direct) {
+    for (int k = 0; k < NG; ++k) {
+      const std::size_t n = grp.n[k];
+      double* dst = P[k];
+      if (transposed & (1u << k)) {
+        const std::size_t np = (n + W - 1) / W * W;
+        for (std::size_t c = 0; c < n; ++c) {
+          dv[grp.off[k] + c] = dst + c;
+          da[grp.off[k] + c] = dst + nm * np + c;
+          ms[grp.off[k] + c] = np;
+        }
+        for (std::size_t m = 0; m < 2 * nm; ++m) std::fill(dst + m * np + n, dst + (m + 1) * np, 0.0);
+      } else {
+        for (std::size_t c = 0; c < n; ++c) {
+          dv[grp.off[k] + c] = dst + c * nm;
+          da[grp.off[k] + c] = dst + (n + c) * nm;
+          ms[grp.off[k] + c] = 1;
+        }
+      }
+    }
+    for (std::size_t c = grp.used(); c < rows; ++c) {
+      dv[c] = sink;
+      da[c] = sink + 1;
+      ms[c] = 0;
+    }
+  }
   for (std::size_t g0 = 0; g0 < Gp; g0 += kBlk) {
+    const bool last = direct && g0 + kBlk >= Gp;
     const std::size_t nb = std::min(kBlk, Gp - g0);
     q.g0 = g0;
     q.nb = nb;
@@ -552,6 +640,14 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
             a10 = simd::fmadd(x1, u0, a10);
             b00 = simd::fmadd(ax0, au0, b00);
             b10 = simd::fmadd(ax1, au0, b10);
+          }
+          if (last) {
+            const Quad s = reduce4(a00, a10, b00, b10);  // (c, m), (c + 1, m), then their absolute values
+            dv[c][m * ms[c]] = s.v[0];
+            dv[c + 1][m * ms[c + 1]] = s.v[1];
+            da[c][m * ms[c]] = s.v[2];
+            da[c + 1][m * ms[c + 1]] = s.v[3];
+            continue;
           }
           simd::store(a, a00);
           simd::store(a + nmp * W, a10);
@@ -584,6 +680,20 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
           b10 = simd::fmadd(ax1, au0, b10);
           b11 = simd::fmadd(ax1, au1, b11);
         }
+        if (last) {
+          const Quad sv = reduce4(a00, a01, a10, a11), sa = reduce4(b00, b01, b10, b11);  // (c, m), (c, m+1), (c+1, m), ..
+          double *v0 = dv[c] + m * ms[c], *v1 = dv[c + 1] + m * ms[c + 1];
+          double *w0 = da[c] + m * ms[c], *w1 = da[c + 1] + m * ms[c + 1];
+          v0[0] = sv.v[0];
+          v0[ms[c]] = sv.v[1];
+          v1[0] = sv.v[2];
+          v1[ms[c + 1]] = sv.v[3];
+          w0[0] = sa.v[0];
+          w0[ms[c]] = sa.v[1];
+          w1[0] = sa.v[2];
+          w1[ms[c + 1]] = sa.v[3];
+          continue;
+        }
         simd::store(a, a00);
         simd::store(a + W, a01);
         simd::store(a + nmp * W, a10);
@@ -595,6 +705,7 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
       }
     }
   }
+  if constexpr (direct) return;
   const std::size_t nacc = 2 * rows * nmp;  // values, then absolute values; a multiple of 4
   double* sums = acc + nacc * W;
   if constexpr (simd::width == 4) {
@@ -615,7 +726,23 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
         dst[(n + c) * nm + m] = sums[rows * nmp + k];
       }
   };
-  for (int k = 0; k < NG; ++k) out(grp.off[k], grp.n[k], P[k]);
+  const auto out_transposed = [&](std::size_t row0, std::size_t n, double* dst) {  // see scaled_transposed
+    const std::size_t np = (n + W - 1) / W * W;
+    for (std::size_t m = 0; m < nm; ++m) {
+      double* row = dst + m * np;
+      double* arow = dst + (nm + m) * np;
+      for (std::size_t c = 0; c < n; ++c) {
+        const std::size_t k = (row0 + c) * nmp + m;
+        row[c] = sums[k];
+        arow[c] = sums[rows * nmp + k];
+      }
+      for (std::size_t c = n; c < np; ++c) row[c] = arow[c] = 0.0;
+    }
+  };
+  for (int k = 0; k < NG; ++k) {
+    if (transposed & (1u << k)) out_transposed(grp.off[k], grp.n[k], P[k]);
+    else out(grp.off[k], grp.n[k], P[k]);
+  }
 }
 
 // shortcut: the projections of a primitive are recomputed for every primitive pair and channel (the radial nodes
@@ -625,7 +752,7 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
 // rho = r - d, formed by the caller without cancellation (Node::offset).
 template <int NG>
 void project_groups(const int* deg, double d, const Frame& F, double r, double rho, double alpha, int l, Scratch& s,
-                    double* const* P) {
+                    double* const* P, unsigned transposed = 0) {
   const Tables& T = tables();
   const int D = deg[0] + l, np = D + 1;
   const double x = 2.0 * alpha * d * r, dphi = 2.0 * kPi / np;
@@ -669,7 +796,7 @@ void project_groups(const int* deg, double d, const Frame& F, double r, double r
         simd::store(t.data() + (3 + nmp + m) * Gp + g, vabs(y));
       }
     }
-    project_points<NG>(deg, F, r, rho, l, t.data(), Gp, buf, P);
+    project_points<NG>(deg, F, r, rho, l, t.data(), Gp, buf, P, transposed);
   } else {
     const int n = std::min(kNw, D / 2 + 1 + static_cast<int>(std::ceil(8.0 + 1.2 * x)));
     const std::vector<double>& t = ang_table(s, F, l, D, n);
@@ -684,22 +811,23 @@ void project_groups(const int* deg, double d, const Frame& F, double r, double r
       for (int j = 0; j < np; ++j) wv[static_cast<std::size_t>(i) * np + j] = wt;
     }
     std::fill(wv + G, wv + Gp, 0.0);
-    project_points<NG>(deg, F, r, rho, l, t.data(), Gp, buf, P);
+    project_points<NG>(deg, F, r, rho, l, t.data(), Gp, buf, P, transposed);
   }
 }
 
-// One shell (lowered: also degree lsh - 2 into lower).
+// One shell (lowered: also degree lsh - 2 into lower); transposed: both outputs in the transposed layout of
+// scaled_transposed (the b side of add_projection_product).
 template <bool lowered = false>
 void project_cached(int lsh, double d, const Frame& F, double r, double rho, double alpha, int l, Scratch& s,
-                    double* P, double* lower = nullptr) {
+                    double* P, double* lower = nullptr, bool transposed = false) {
   if constexpr (lowered) {
     const int deg[2] = {lsh, lsh - 2};
     double* const out[2] = {P, lower};
-    project_groups<2>(deg, d, F, r, rho, alpha, l, s, out);
+    project_groups<2>(deg, d, F, r, rho, alpha, l, s, out, transposed ? 3u : 0u);
   } else {
     const int deg[1] = {lsh};
     double* const out[1] = {P};
-    project_groups<1>(deg, d, F, r, rho, alpha, l, s, out);
+    project_groups<1>(deg, d, F, r, rho, alpha, l, s, out, transposed ? 1u : 0u);
   }
 }
 
@@ -929,25 +1057,24 @@ void local_gaussian(const ShellView& a, const ShellView& b, const ShellView& pot
   for (std::size_t i = 0; i < na * nb; ++i) out[i] += block[i];
 }
 
-// Projections pb (layout of project_points: [c][m], then absolute values) transposed to [m][cb] rows of a multiple of
-// the SIMD width (zero padding), values then absolute values.
-void transpose_projection(const double* pb_val, std::size_t nb_sz, std::size_t nm, std::vector<double>& pt) {
-  constexpr std::size_t W = static_cast<std::size_t>(simd::width);
-  const std::size_t nbp = (nb_sz + W - 1) / W * W;
-  if (pt.size() < 2 * nm * nbp) pt.resize(2 * nm * nbp);
+// The transposed layout of a projection (the b side of add_projection_product): [m][c] rows of nc rounded up to the
+// SIMD width (pad_points, zero padding), values then absolute values, 2 nm pad_points(nc) doubles. project_points
+// writes it directly (its transposed mask); scaled_transposed: rl times a projection o (layout of project_points).
+void scaled_transposed(const double* o, std::size_t nc, std::size_t nm, double rl, double* dst) {
+  const std::size_t ncp = pad_points(nc);
   for (std::size_t m = 0; m < nm; ++m) {
-    double* row = pt.data() + m * nbp;
-    double* arow = pt.data() + (nm + m) * nbp;
-    for (std::size_t cb = 0; cb < nb_sz; ++cb) {
-      row[cb] = pb_val[cb * nm + m];
-      arow[cb] = pb_val[(nb_sz + cb) * nm + m];
+    double* row = dst + m * ncp;
+    double* arow = dst + (nm + m) * ncp;
+    for (std::size_t c = 0; c < nc; ++c) {
+      row[c] = rl * o[c * nm + m];
+      arow[c] = rl * o[(nc + c) * nm + m];
     }
-    for (std::size_t cb = nb_sz; cb < nbp; ++cb) row[cb] = arow[cb] = 0.0;
+    for (std::size_t c = nc; c < ncp; ++c) row[c] = arow[c] = 0.0;
   }
 }
 
 // dst[ca*nb + cb] += f sum_m pa[ca][m] pb[cb][m], adst the same with the absolute versions and fa; pt from
-// transpose_projection. SIMD lanes over cb; per element the same operations in the same order.
+// the transposed layout. SIMD lanes over cb; per element the same operations in the same order.
 void add_projection_product(const double* pa_val, const double* pt, std::size_t na_sz, std::size_t nb_sz,
                             std::size_t nm, double f, double fa, double* acc, double* absacc) {
   constexpr std::size_t W = static_cast<std::size_t>(simd::width);
@@ -1161,9 +1288,10 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         const std::size_t nm = static_cast<std::size_t>(2 * l + 1);
         const std::size_t nam = static_cast<std::size_t>(na) * nm, nbm = static_cast<std::size_t>(nb) * nm;
         const std::size_t nlm = static_cast<std::size_t>(side == 0 ? nla : nlb) * nm;
+        // b (and the lower shell of b) in the transposed layout (scaled_transposed), a (and its lower shell) as projected
         Pa.assign(2 * nam, 0.0);
-        Pb.assign(2 * nbm, 0.0);
-        if constexpr (fused) Pl.resize(2 * nlm);
+        Pb.assign(2 * nm * pad_points(static_cast<std::size_t>(nb)), 0.0);
+        if constexpr (fused) Pl.resize(side == 1 ? 2 * nm * pad_points(static_cast<std::size_t>(nlb)) : 2 * nlm);
         auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
           const double r = node.r;
           if (dA == 0.0) {
@@ -1174,25 +1302,22 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
             project_cached<side == 0>(la, dA, FA, r, node.offset(dA), al, l, s, Pa.data(), Pl.data());
           }
           if (dB == 0.0) {
-            const double rl = std::pow(r, lb);
-            const std::vector<double>& o = one_b[static_cast<std::size_t>(l)];
-            for (std::size_t i = 0; i < 2 * nbm; ++i) Pb[i] = rl * o[i];
+            scaled_transposed(one_b[static_cast<std::size_t>(l)].data(), static_cast<std::size_t>(nb), nm,
+                              std::pow(r, lb), Pb.data());
           } else {
-            project_cached<side == 1>(lb, dB, FB, r, node.offset(dB), be, l, s, Pb.data(), Pl.data());
+            project_cached<side == 1>(lb, dB, FB, r, node.offset(dB), be, l, s, Pb.data(), Pl.data(), true);
           }
-          const auto add_product = [&](const double* pa_val, const double* pb_val, int nca, int ncb,
-                                                  std::size_t off) {
-            std::vector<double>& pt = s.v[6];  // free here: project_cached is done with it for this node
-            transpose_projection(pb_val, static_cast<std::size_t>(ncb), nm, pt);
-            add_projection_product(pa_val, pt.data(), static_cast<std::size_t>(nca), static_cast<std::size_t>(ncb), nm,
-                                   f, fa, acc + off, absacc + off);
+          const auto add_product = [&](const double* pa_val, const double* pt, int nca, int ncb, std::size_t off) {
+            add_projection_product(pa_val, pt, static_cast<std::size_t>(nca), static_cast<std::size_t>(ncb), nm, f, fa,
+                                   acc + off, absacc + off);
           };
           add_product(Pa.data(), Pb.data(), na, nb, 0);
           if constexpr (fused) {
             if (!one_lower.empty()) {
               const double rl = std::pow(r, lower->l);
               const auto& o = one_lower[static_cast<std::size_t>(l)];
-              for (std::size_t i = 0; i < 2 * nlm; ++i) Pl[i] = rl * o[i];
+              if (side == 1) scaled_transposed(o.data(), static_cast<std::size_t>(nlb), nm, rl, Pl.data());
+              else for (std::size_t i = 0; i < 2 * nlm; ++i) Pl[i] = rl * o[i];
             }
             add_product(side == 0 ? Pl.data() : Pa.data(), side == 1 ? Pl.data() : Pb.data(), nla, nlb, nab);
           }
@@ -1304,36 +1429,32 @@ void cart_block_deriv_impl(const ShellView& a, const ShellView& b, const ShellVi
         Vap.resize(2 * static_cast<std::size_t>(nap) * nm);
         Va.resize(2 * static_cast<std::size_t>(na) * nm);
         Vam.resize(2 * nm * static_cast<std::size_t>(std::max(nam, 1)));
-        Vbp.resize(2 * static_cast<std::size_t>(nbp) * nm);
-        Vb.resize(2 * static_cast<std::size_t>(nb) * nm);
-        Vbm.resize(2 * nm * static_cast<std::size_t>(std::max(nbm, 1)));
+        // b side in the transposed layout (scaled_transposed; project_groups writes it so)
+        Vbp.resize(2 * nm * pad_points(static_cast<std::size_t>(nbp)));
+        Vb.resize(2 * nm * pad_points(static_cast<std::size_t>(nb)));
+        Vbm.resize(2 * nm * pad_points(static_cast<std::size_t>(std::max(nbm, 1))));
         auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
           const double r = node.r;
           const auto project3 = [&](int lsh, double d, const Frame& F, double alpha, double* P1, double* P0,
-                                    double* Pm) {
+                                    double* Pm, unsigned tr) {
             const double rho = node.offset(d);
             if (lsh > 0) {
               const int deg[3] = {lsh + 1, lsh, lsh - 1};
               double* const o[3] = {P1, P0, Pm};
-              project_groups<3>(deg, d, F, r, rho, alpha, l, s, o);
+              project_groups<3>(deg, d, F, r, rho, alpha, l, s, o, tr);
             } else {
               const int deg[2] = {1, 0};
               double* const o[2] = {P1, P0};
-              project_groups<2>(deg, d, F, r, rho, alpha, l, s, o);
+              project_groups<2>(deg, d, F, r, rho, alpha, l, s, o, tr);
             }
           };
-          project3(la, dA, FA, al, Vap.data(), Va.data(), Vam.data());
-          project3(lb, dB, FB, be, Vbp.data(), Vb.data(), Vbm.data());
-          std::vector<double>& pt = s.v[6];  // free here: the projections of this node are done
-          transpose_projection(Vb.data(), static_cast<std::size_t>(nb), nm, pt);
-          add_projection_product(Vap.data(), pt.data(), static_cast<std::size_t>(nap), static_cast<std::size_t>(nb), nm, f, fa, acc, absacc);
-          if (la > 0) add_projection_product(Vam.data(), pt.data(), static_cast<std::size_t>(nam), static_cast<std::size_t>(nb), nm, f, fa, acc + e0, absacc + e0);
-          transpose_projection(Vbp.data(), static_cast<std::size_t>(nbp), nm, pt);
-          add_projection_product(Va.data(), pt.data(), static_cast<std::size_t>(na), static_cast<std::size_t>(nbp), nm, f, fa, acc + e1, absacc + e1);
-          if (lb > 0) {
-            transpose_projection(Vbm.data(), static_cast<std::size_t>(nbm), nm, pt);
-            add_projection_product(Va.data(), pt.data(), static_cast<std::size_t>(na), static_cast<std::size_t>(nbm), nm, f, fa, acc + e2, absacc + e2);
-          }
+          project3(la, dA, FA, al, Vap.data(), Va.data(), Vam.data(), 0u);
+          project3(lb, dB, FB, be, Vbp.data(), Vb.data(), Vbm.data(), 7u);
+          add_projection_product(Vap.data(), Vb.data(), static_cast<std::size_t>(nap), static_cast<std::size_t>(nb), nm, f, fa, acc, absacc);
+          if (la > 0) add_projection_product(Vam.data(), Vb.data(), static_cast<std::size_t>(nam), static_cast<std::size_t>(nb), nm, f, fa, acc + e0, absacc + e0);
+          add_projection_product(Va.data(), Vbp.data(), static_cast<std::size_t>(na), static_cast<std::size_t>(nbp), nm, f, fa, acc + e1, absacc + e1);
+          if (lb > 0)
+            add_projection_product(Va.data(), Vbm.data(), static_cast<std::size_t>(na), static_cast<std::size_t>(nbm), nm, f, fa, acc + e2, absacc + e2);
         };
         rt.clear();
         for (const EcpTerm& t : terms) {
@@ -1439,29 +1560,28 @@ void cart_block_hess_impl(const ShellView& a, const ShellView& b, const ShellVie
         double* Pb[5] = {};
         for (int k = 0; k < 5; ++k) {
           s.hv[k].resize(2 * nm * static_cast<std::size_t>(std::max(nc(la + 2 - k), 1)));
-          s.hv[5 + k].resize(2 * nm * static_cast<std::size_t>(std::max(nc(lb + 2 - k), 1)));
+          s.hv[5 + k].resize(2 * nm * pad_points(static_cast<std::size_t>(std::max(nc(lb + 2 - k), 1))));  // transposed
           Pa[k] = s.hv[k].data();
           Pb[k] = s.hv[5 + k].data();
         }
         auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
           const double r = node.r;
-          const auto project = [&](int lsh, int ng, double d, const Frame& F, double alpha, double* const* P) {
+          const auto project = [&](int lsh, int ng, double d, const Frame& F, double alpha, double* const* P,
+                                   unsigned tr) {
             const int deg[5] = {lsh + 2, lsh + 1, lsh, lsh - 1, lsh - 2};
             const double rho = node.offset(d);  // r - d without cancellation (Node)
-            if (ng == 5) project_groups<5>(deg, d, F, r, rho, alpha, l, s, P);
-            else if (ng == 4) project_groups<4>(deg, d, F, r, rho, alpha, l, s, P);
-            else project_groups<3>(deg, d, F, r, rho, alpha, l, s, P);
+            if (ng == 5) project_groups<5>(deg, d, F, r, rho, alpha, l, s, P, tr);
+            else if (ng == 4) project_groups<4>(deg, d, F, r, rho, alpha, l, s, P, tr);
+            else project_groups<3>(deg, d, F, r, rho, alpha, l, s, P, tr);
           };
-          project(la, nga, dA, FA, al, Pa);
-          project(lb, ngb, dB, FB, be, Pb);
-          std::vector<double>& pt = s.v[6];  // free here: the projections of this node are done
+          project(la, nga, dA, FA, al, Pa, 0u);
+          project(lb, ngb, dB, FB, be, Pb, 31u);  // b side in the transposed layout
           for (int gb = 0; gb < ngb; ++gb) {  // per group of b: every value block that uses it
             const std::size_t nbs = static_cast<std::size_t>(nc(lb + 2 - gb));
-            transpose_projection(Pb[gb], nbs, nm, pt);
             for (int v = 0; v < 9; ++v) {
               if (kHessGb[v] != gb || kHessGa[v] >= nga) continue;
               const std::size_t nas = static_cast<std::size_t>(nc(la + 2 - kHessGa[v]));
-              add_projection_product(Pa[kHessGa[v]], pt.data(), nas, nbs, nm, f, fa, acc + off[v], absacc + off[v]);
+              add_projection_product(Pa[kHessGa[v]], Pb[gb], nas, nbs, nm, f, fa, acc + off[v], absacc + off[v]);
             }
           }
         };

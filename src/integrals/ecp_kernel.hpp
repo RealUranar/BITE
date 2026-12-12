@@ -38,12 +38,26 @@ struct AngKeyHash {
 /// Per-thread work space. ang caches the angular tables of the semi-local projections (points and Y_lm values,
 /// a pure function of the key, so results do not depend on what is cached); it lives across kernel calls, i.e. is
 /// shared between the shell pairs of a row, the shells of one atom and the l+1 / l-1 calls of the gradient.
+/// ang_fast: the tables of the last few (frame, l, D) keys by number of w points (pointers into ang, whose elements
+/// do not move on rehash; reset whenever ang is cleared), so that the radial nodes of one projection skip the hash
+/// lookup.
 struct Scratch {
+  static constexpr int kAngFastSlots = 4, kAngFastN = 65;  // kAngFastN > the most w points (ecp_kernel.cpp kNw)
+  struct AngFast {
+    AngKey key{};  // nw = 0
+    bool used = false;
+    const std::vector<double>* t[kAngFastN] = {};
+  };
   std::vector<double> v[16];
   std::vector<double> hv[10];  ///< projections of the l+2 .. l-2 groups of both shells (cart_block_hess)
   kernel::Workspace local;
   std::unordered_map<AngKey, std::vector<double>, AngKeyHash> ang;
   std::size_t ang_doubles = 0;
+  AngFast ang_fast[kAngFastSlots];
+  unsigned ang_fast_next = 0;
+  Scratch() = default;
+  Scratch(const Scratch&) = delete;  // ang_fast points into ang
+  Scratch& operator=(const Scratch&) = delete;
 };
 
 /// Adds <a|U|b> over the UNNORMALISED cartesian primitives times the internal coefficients of a and b
