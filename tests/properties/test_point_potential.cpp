@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <random>
@@ -19,10 +20,12 @@
 #include <vector>
 
 #include "common/contracted.hpp"
+#include "common/fd_hessian.hpp"
 #include "common/molecules.hpp"
 #include "common/random_shells.hpp"
 #include "bite/grid.hpp"
 #include "bite/point_potential.hpp"
+#include "drivers/parallel.hpp"
 
 using namespace bite;
 using namespace bite::testing;
@@ -403,4 +406,81 @@ TEST_CASE("PointPotentialPlan: a moved-from plan is empty and refuses every call
   plan = std::move(other);  // a moved-from plan can be assigned again
   CHECK(plan.valid());
   CHECK(bit_equal(point_potential(plan, points), point_potential(b, points)));
+}
+
+TEST_CASE("PointPotentialPlan budget_bytes: bit-identical to the unlimited plan at every limit, 1 and 8 threads") {
+  const std::vector<Atom> atoms = ammonia();
+  std::vector<std::pair<Basis, std::size_t>> cases;  // basis, natom
+  cases.emplace_back(load_basis(atoms, "def2-svp", Angular::Spherical), atoms.size());
+  cases.emplace_back(load_basis(atoms, "def2-svp", Angular::Cartesian), atoms.size());
+  cases.emplace_back(hessian_test_basis(Angular::Spherical), 4);  // general contractions, l <= 8
+  for (const auto& [b, natom] : cases) {
+    const std::size_t n = b.nbf();
+    Vec pts;
+    std::mt19937_64 rng(62);
+    bite::testing::uniform_real_distribution<double> u(-4.0, 4.0);
+    for (int i = 0; i < 3 * 140; ++i) pts.push_back(u(rng));  // two point blocks
+    const std::size_t npts = pts.size() / 3;
+    const Vec F = random_f(npts, n, 8), F2 = random_f(npts, n, 9);
+    const PointPotentialPlan full(b, /*with_gradient=*/true);
+    const PointPotentialPlan none(b, true, {}, 0);
+    CHECK(full.cached_pairs() == full.num_pairs());
+    CHECK(none.cached_pairs() == 0);
+    CHECK(none.memory_bytes() < full.memory_bytes());
+    // pair data and views of every pair, held per pair as under any finite budget
+    const PointPotentialPlan big(b, true, {}, ~std::size_t{0} - 1);
+    CHECK(big.cached_pairs() == big.num_pairs());
+    const std::size_t data = big.memory_bytes() - none.memory_bytes();
+    std::vector<std::size_t> limits{0, 1000, data / 8, data / 2, data - 1, data, ~std::size_t{0}};
+    std::size_t prev_cached = 0;
+    for (std::size_t limit : limits) {
+      CAPTURE(limit);
+      for (int nt : {1, 8}) {
+        CAPTURE(nt);
+        const PointPotentialPlan plan(b, true, with(0.0, true, nt), limit);
+        // the prefix and its size do not depend on the build threads, memory never exceeds the limit
+        CHECK(plan.num_pairs() == full.num_pairs());
+        CHECK(plan.memory_bytes() - none.memory_bytes() <= limit);
+        if (limit < data) CHECK(plan.cached_pairs() < full.cached_pairs());
+        else CHECK(plan.cached_pairs() == full.num_pairs());
+        if (nt == 1) {
+          CHECK(plan.cached_pairs() >= prev_cached);  // monotone in the limit
+          prev_cached = plan.cached_pairs();
+        }
+        for (double omega : {0.0, 0.4})
+          for (bool screen : {true, false}) {
+            const ExecOptions o = with(omega, screen, nt);
+            CHECK(bit_equal(contract_point_potential(full, pts, F, o), contract_point_potential(plan, pts, F, o)));
+            const std::span<const double> p1(pts.data(), 3 * 3);
+            CHECK(bit_equal(point_potential(full, p1, o), point_potential(plan, p1, o)));
+            Vec ga(3 * natom), gp(3 * npts), ha(3 * natom), hp(3 * npts);
+            contract_point_potential_gradient(full, pts, F, F2, ga, gp, o);
+            contract_point_potential_gradient(plan, pts, F, F2, ha, hp, o);
+            CHECK(bit_equal(ga, ha));
+            CHECK(bit_equal(gp, hp));
+          }
+      }
+    }
+  }
+}
+
+TEST_CASE("PointPotentialPlan budget_bytes: partial plan equals the calls without a plan, many pair-data chunks") {
+  const std::vector<Atom> atoms = ammonia();
+  const Basis b = load_basis(atoms, "def2-svp", Angular::Spherical);
+  struct ChunkReset {
+    ~ChunkReset() { drv::set_point_potential_chunk_doubles(0); }
+  } chunk_reset;
+  drv::set_point_potential_chunk_doubles(4096);
+  const PointPotentialPlan full(b), none(b, false, {}, 0);
+  const PointPotentialPlan big(b, false, {}, ~std::size_t{0} - 1);
+  const PointPotentialPlan half(b, false, {}, (big.memory_bytes() - none.memory_bytes()) / 2);
+  CHECK(half.cached_pairs() > 0);
+  CHECK(half.cached_pairs() < half.num_pairs());
+  const Vec pts{0.3, -0.2, 0.9, 1.5, 0.4, -1.1};
+  const Vec F = random_f(2, b.nbf(), 3);
+  for (int nt : {1, 8}) {
+    const ExecOptions o = with(0.0, true, nt);
+    CHECK(bit_equal(contract_point_potential(b, pts, F, o), contract_point_potential(half, pts, F, o)));
+    CHECK(bit_equal(point_potential(b, pts, o), point_potential(half, pts, o)));
+  }
 }

@@ -1,6 +1,7 @@
 // C ABI: round trips against the C++ drivers / Engine, queries, error paths.
 #include <doctest.h>
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -875,4 +876,366 @@ TEST_CASE("capi: fit info carries the note; a single error channel") {
   CHECK(std::string(bite_last_error()).find("aux") != std::string::npos);
   CHECK(bite_overlap_deriv(nullptr, nullptr, 0, nullptr) == BITE_ERR_INVALID_ARGUMENT);
   CHECK(std::string(bite_last_error()).find("basis") != std::string::npos);
+}
+
+TEST_CASE("capi: point-potential plan with a budget is bit-identical to the unlimited plan; memory_bytes is the size held") {
+  const BasisSet svp = load("def2-svp");
+  const Basis basis = make_basis(water(), svp, Angular::Spherical);
+  const std::size_t nbf = basis.nbf();
+  const Vec xyz = {0.0, 0.1, 0.0, 1.3, 0.2, 0.3, 0.5, -0.5, 0.8};
+  constexpr int64_t npts = 3;
+  Vec F(npts * nbf);
+  for (std::size_t i = 0; i < F.size(); ++i) F[i] = static_cast<double>(i % 13) / 5.0 - 0.7;
+  CBasis cb;
+  REQUIRE(create_basis(cb, basis) == BITE_OK);
+  const auto make = [&](int64_t budget) {
+    bite_point_potential_plan* raw = nullptr;
+    const int rc = budget < -1 ? bite_point_potential_plan_create(&raw, cb.h, nullptr)
+                               : bite_point_potential_plan_create_with_budget(&raw, cb.h, budget, nullptr);
+    REQUIRE(rc == BITE_OK);
+    return std::unique_ptr<bite_point_potential_plan, decltype(&bite_point_potential_plan_destroy)>(
+        raw, bite_point_potential_plan_destroy);
+  };
+  const auto bytes_of = [](const bite_point_potential_plan* p) {
+    int64_t b = -1;
+    REQUIRE(bite_point_potential_plan_memory_bytes(p, &b) == BITE_OK);
+    return b;
+  };
+  const auto full = make(-2), none = make(0);
+  const int64_t data = bytes_of(make(INT64_MAX).get()) - bytes_of(none.get());  // every pair, held per pair
+  REQUIRE(data > 0);
+  Vec G0(npts * nbf), A0(npts * nbf * nbf);
+  REQUIRE(bite_point_potential_plan_contract(full.get(), npts, xyz.data(), F.data(), len(F), G0.data(), len(G0), nullptr) == BITE_OK);
+  REQUIRE(bite_point_potential_plan_evaluate(full.get(), npts, xyz.data(), A0.data(), len(A0), nullptr) == BITE_OK);
+  for (int64_t budget : {int64_t{0}, int64_t{1000}, data / 2, data - 1}) {
+    CAPTURE(budget);
+    const auto p = make(budget);
+    CHECK(bytes_of(p.get()) - bytes_of(none.get()) <= budget);
+    Vec G(G0.size()), A(A0.size());
+    REQUIRE(bite_point_potential_plan_contract(p.get(), npts, xyz.data(), F.data(), len(F), G.data(), len(G), nullptr) == BITE_OK);
+    REQUIRE(bite_point_potential_plan_evaluate(p.get(), npts, xyz.data(), A.data(), len(A), nullptr) == BITE_OK);
+    CHECK(std::memcmp(G.data(), G0.data(), G.size() * sizeof(double)) == 0);
+    CHECK(std::memcmp(A.data(), A0.data(), A.size() * sizeof(double)) == 0);
+  }
+  bite_point_potential_plan* raw = reinterpret_cast<bite_point_potential_plan*>(0x1);
+  CHECK(bite_point_potential_plan_create_with_budget(&raw, cb.h, -1, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(raw == nullptr);
+  CHECK(bite_point_potential_plan_create_with_budget(nullptr, cb.h, 0, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("capi: point-potential plan equals the C++ plan and the basis calls bit for bit; error paths") {
+  const BasisSet svp = load("def2-svp");
+  const Basis basis = make_basis(water(), svp, Angular::Spherical);
+  const std::size_t nbf = basis.nbf();
+  const Vec xyz = {0.0, 0.1, 0.0, 1.3, 0.2, 0.3, 0.5, -0.5, 0.8, -2.0, 1.0, 0.4, 0.0, 0.0, 6.0};
+  constexpr int64_t npts = 5;
+  Vec F(npts * nbf);
+  for (std::size_t i = 0; i < F.size(); ++i) F[i] = static_cast<double>(i % 17) / 7.0 - 0.9;
+
+  bite_point_potential_plan* raw = nullptr;
+  {
+    CBasis cb;  // the plan copies the basis: the handle is destroyed before the plan is used
+    REQUIRE(create_basis(cb, basis) == BITE_OK);
+    bite_exec_options build;
+    REQUIRE(bite_exec_options_init(&build) == BITE_OK);
+    build.nthreads = 2;
+    REQUIRE(bite_point_potential_plan_create(&raw, cb.h, &build) == BITE_OK);
+  }
+  REQUIRE(raw != nullptr);
+  const std::unique_ptr<bite_point_potential_plan, decltype(&bite_point_potential_plan_destroy)> cp(
+      raw, bite_point_potential_plan_destroy);
+  ExecOptions build2;  // same construction threads (the pair-data arenas are per thread: memory_bytes depends on it)
+  build2.nthreads = 2;
+  const PointPotentialPlan plan(basis, false, build2);
+  CBasis cb;
+  REQUIRE(create_basis(cb, basis) == BITE_OK);
+
+  int64_t n = -1, bytes = -1;
+  REQUIRE(bite_point_potential_plan_nbf(cp.get(), &n) == BITE_OK);
+  CHECK(n == static_cast<int64_t>(nbf));
+  REQUIRE(bite_point_potential_plan_memory_bytes(cp.get(), &bytes) == BITE_OK);
+  CHECK(bytes == static_cast<int64_t>(plan.memory_bytes()));
+  CHECK(bytes > 0);
+
+  struct Case {
+    double omega;
+    int screening;
+    double threshold;
+    int nthreads;
+  };
+  for (const Case c : {Case{0.0, BITE_SCREEN_RIGOROUS, 1e-14, 0}, Case{-0.5, BITE_SCREEN_RIGOROUS, 1e-6, 2},
+                       Case{0.4, BITE_SCREEN_OFF, 0.0, 3}, Case{0.0, BITE_SCREEN_ESTIMATE, 1e-8, 1}}) {
+    bite_exec_options co;
+    REQUIRE(bite_exec_options_init(&co) == BITE_OK);
+    co.omega = c.omega;
+    co.screening = c.screening;
+    co.threshold = c.threshold;
+    co.nthreads = c.nthreads;
+    ExecOptions opt;
+    opt.omega = c.omega;
+    opt.nthreads = c.nthreads;
+    if (c.screening == BITE_SCREEN_OFF) opt.screening = Screening::off();
+    else opt.screening.threshold = c.threshold;
+    if (c.screening == BITE_SCREEN_ESTIMATE) opt.screening.mode = Screening::Mode::Estimate;
+
+    const Vec expected = point_potential(plan, xyz, opt);
+    Vec actual(expected.size(), 1.0), viabasis(expected.size(), 2.0);
+    REQUIRE(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), actual.data(), len(actual), &co) ==
+            BITE_OK);
+    CHECK(same(expected, actual));
+    REQUIRE(bite_point_potential(cb.h, npts, xyz.data(), viabasis.data(), len(viabasis), &co) == BITE_OK);
+    CHECK(same(viabasis, actual));
+
+    const Vec wantG = contract_point_potential(plan, xyz, F, opt);
+    Vec G(wantG.size(), 1.0), Gbasis(wantG.size(), 2.0);
+    REQUIRE(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F), G.data(), len(G), &co) ==
+            BITE_OK);
+    CHECK(same(wantG, G));
+    REQUIRE(bite_contract_point_potential(cb.h, npts, xyz.data(), F.data(), len(F), Gbasis.data(), len(Gbasis),
+                                          &co) == BITE_OK);
+    CHECK(same(Gbasis, G));
+  }
+  // NULL options = defaults; zero points is fine with NULL arrays
+  {
+    const Vec expected = point_potential(plan, xyz);
+    Vec actual(expected.size());
+    REQUIRE(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), actual.data(), len(actual), nullptr) ==
+            BITE_OK);
+    CHECK(same(expected, actual));
+    CHECK(bite_point_potential_plan_evaluate(cp.get(), 0, nullptr, nullptr, 0, nullptr) == BITE_OK);
+    CHECK(bite_point_potential_plan_contract(cp.get(), 0, nullptr, nullptr, 0, nullptr, 0, nullptr) == BITE_OK);
+  }
+
+  // ---- error paths ----
+  const int64_t nA = npts * static_cast<int64_t>(nbf * nbf), nG = npts * static_cast<int64_t>(nbf);
+  Vec A(static_cast<std::size_t>(nA), 3.0), G(static_cast<std::size_t>(nG), 3.0);
+  const Vec untouched_A = A, untouched_G = G;
+  auto error_set = [] { return std::string(bite_last_error()).size() > 0; };
+  // create
+  CHECK(bite_point_potential_plan_create(nullptr, cb.h, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  raw = reinterpret_cast<bite_point_potential_plan*>(0x1);
+  CHECK(bite_point_potential_plan_create(&raw, nullptr, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(raw == nullptr);  // *out reset on failure
+  CHECK(std::string(bite_last_error()).find("basis") != std::string::npos);
+  bite_exec_options bad;
+  REQUIRE(bite_exec_options_init(&bad) == BITE_OK);
+  bad.nthreads = 5000;
+  raw = reinterpret_cast<bite_point_potential_plan*>(0x1);
+  CHECK(bite_point_potential_plan_create(&raw, cb.h, &bad) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(raw == nullptr);
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), A.data(), nA, &bad) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  REQUIRE(bite_exec_options_init(&bad) == BITE_OK);
+  bad.screening = 7;
+  CHECK(bite_point_potential_plan_create(&raw, cb.h, &bad) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F), G.data(), nG, &bad) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  REQUIRE(bite_exec_options_init(&bad) == BITE_OK);
+  bad.threshold = std::numeric_limits<double>::quiet_NaN();
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), A.data(), nA, &bad) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // NULL plan handle
+  CHECK(bite_point_potential_plan_evaluate(nullptr, npts, xyz.data(), A.data(), nA, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(std::string(bite_last_error()).find("plan") != std::string::npos);
+  CHECK(bite_point_potential_plan_contract(nullptr, npts, xyz.data(), F.data(), len(F), G.data(), nG, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_nbf(nullptr, &n) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_memory_bytes(nullptr, &bytes) == BITE_ERR_INVALID_ARGUMENT);
+  // NULL result pointers of the queries
+  CHECK(bite_point_potential_plan_nbf(cp.get(), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_memory_bytes(cp.get(), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  // points: negative count, NULL coordinates
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), -1, xyz.data(), A.data(), nA, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, nullptr, A.data(), nA, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(error_set());
+  CHECK(bite_point_potential_plan_contract(cp.get(), -1, xyz.data(), F.data(), len(F), G.data(), nG, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, nullptr, F.data(), len(F), G.data(), nG, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // outputs: size query, capacity one short (nothing written), NULL with capacity
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), nullptr, 0, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), A.data(), nA - 1, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(bite_last_error()).find("too small") != std::string::npos);
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), A.data(), -1, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_point_potential_plan_evaluate(cp.get(), npts, xyz.data(), nullptr, nA, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(same(A, untouched_A));
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F), nullptr, 0, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F), G.data(), nG - 1,
+                                           nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F), nullptr, nG, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // F: exact length, not NULL
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F) - 1, G.data(), nG,
+                                           nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(std::string(bite_last_error()).find("F") != std::string::npos);
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), F.data(), len(F) + 1, G.data(), nG,
+                                           nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_point_potential_plan_contract(cp.get(), npts, xyz.data(), nullptr, len(F), G.data(), nG, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(same(G, untouched_G));
+  // destroy(NULL) is a no-op returning 0. Use after destroy is undefined behaviour (bite.h): not tested.
+  CHECK(bite_point_potential_plan_destroy(nullptr) == BITE_OK);
+
+  // an empty basis gives an empty plan whose calls write nothing
+  CBasis empty;
+  REQUIRE(bite_basis_create(&empty.h, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0, nullptr, 0, 1, 0) ==
+          BITE_OK);
+  REQUIRE(bite_point_potential_plan_create(&raw, empty.h, nullptr) == BITE_OK);
+  CHECK(bite_point_potential_plan_nbf(raw, &n) == BITE_OK);
+  CHECK(n == 0);
+  CHECK(bite_point_potential_plan_evaluate(raw, npts, xyz.data(), nullptr, 0, nullptr) == BITE_OK);
+  CHECK(bite_point_potential_plan_contract(raw, npts, xyz.data(), nullptr, 0, nullptr, 0, nullptr) == BITE_OK);
+  CHECK(bite_point_potential_plan_destroy(raw) == BITE_OK);
+}
+
+TEST_CASE("capi: coulomb_3c_deriv_bounds equals the C++ bounds bit for bit; error paths") {
+  const BasisSet svp = load("def2-svp"), jk = load("def2-universal-jkfit");
+  std::vector<int> Z;
+  Vec xyz;
+  atoms_flat(water(), Z, xyz);
+  for (const Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const int sph = ang == Angular::Spherical;
+    const Basis o = make_basis(water(), svp, ang), x = make_basis(water(), jk, ang);
+    CBasis co, cx;
+    REQUIRE(bite_basis_from_gaussian94(&co.h, gbs_path("def2-svp").c_str(), 3, Z.data(), xyz.data(), sph,
+                                       BITE_NORM_UNIT) == BITE_OK);
+    REQUIRE(bite_basis_from_gaussian94(&cx.h, gbs_path("def2-universal-jkfit").c_str(), 3, Z.data(), xyz.data(),
+                                       sph, BITE_NORM_UNIT) == BITE_OK);
+    // every pair in both index orders, then a few repeats out of order
+    std::vector<ShellPair> pairs;
+    std::vector<int64_t> cpairs;
+    for (std::uint32_t i = 0; i < o.nshell(); ++i)
+      for (std::uint32_t j = 0; j < o.nshell(); ++j) pairs.push_back({i, j});
+    pairs.push_back({0, static_cast<std::uint32_t>(o.nshell() - 1)});
+    pairs.push_back({2, 2});
+    for (const ShellPair& p : pairs) {
+      cpairs.push_back(p.i);
+      cpairs.push_back(p.j);
+    }
+    const auto np = static_cast<int64_t>(pairs.size()), nx = static_cast<int64_t>(x.nshell());
+    for (const double omega : {0.0, 0.3, -0.3})
+      for (const int nthreads : {0, 1, 3}) {
+        ExecOptions opt;
+        opt.omega = omega;
+        opt.nthreads = nthreads;
+        bite_exec_options c;
+        REQUIRE(bite_exec_options_init(&c) == BITE_OK);
+        c.omega = omega;
+        c.nthreads = nthreads;
+        const Coulomb3cDerivBounds want = coulomb_3c_deriv_bounds(o, pairs, x, opt);
+        Vec pq(pairs.size(), -1.0), pqd(pairs.size(), -1.0), aq(x.nshell(), -1.0), aqd(x.nshell(), -1.0);
+        REQUIRE(bite_coulomb_3c_deriv_bounds(co.h, cpairs.data(), np, cx.h, pq.data(), pqd.data(), aq.data(),
+                                             aqd.data(), nx, &c) == BITE_OK);
+        CHECK(same(want.pair_q, pq));
+        CHECK(same(want.pair_qd, pqd));
+        CHECK(same(want.aux_q, aq));
+        CHECK(same(want.aux_qd, aqd));
+        if (omega == 0.0 && nthreads == 0) {  // NULL options = defaults; a larger capacity is fine
+          Vec aq2(x.nshell() + 3, -1.0), aqd2(x.nshell() + 3, -1.0);
+          REQUIRE(bite_coulomb_3c_deriv_bounds(co.h, cpairs.data(), np, cx.h, pq.data(), pqd.data(), aq2.data(),
+                                               aqd2.data(), nx + 3, nullptr) == BITE_OK);
+          CHECK(same(want.pair_q, pq));
+          CHECK(std::memcmp(aq2.data(), want.aux_q.data(), x.nshell() * sizeof(double)) == 0);
+          CHECK(std::memcmp(aqd2.data(), want.aux_qd.data(), x.nshell() * sizeof(double)) == 0);
+          CHECK(aq2.back() == -1.0);
+        }
+      }
+  }
+
+  // ---- error paths (water, spherical) ----
+  std::vector<int> Z2;
+  Vec xyz2;
+  atoms_flat(water(), Z2, xyz2);
+  CBasis co, cx, cxc;
+  REQUIRE(bite_basis_from_gaussian94(&co.h, gbs_path("def2-svp").c_str(), 3, Z2.data(), xyz2.data(), 1,
+                                     BITE_NORM_UNIT) == BITE_OK);
+  REQUIRE(bite_basis_from_gaussian94(&cx.h, gbs_path("def2-universal-jkfit").c_str(), 3, Z2.data(), xyz2.data(), 1,
+                                     BITE_NORM_UNIT) == BITE_OK);
+  REQUIRE(bite_basis_from_gaussian94(&cxc.h, gbs_path("def2-universal-jkfit").c_str(), 3, Z2.data(), xyz2.data(), 0,
+                                     BITE_NORM_UNIT) == BITE_OK);
+  int64_t nso = 0, nsx = 0;
+  REQUIRE(bite_basis_nshell(co.h, &nso) == BITE_OK);
+  REQUIRE(bite_basis_nshell(cx.h, &nsx) == BITE_OK);
+  const int64_t pr[] = {1, 0, 0, 3};
+  Vec pq(2, 7.0), pqd(2, 7.0), aq(static_cast<std::size_t>(nsx), 7.0), aqd(aq.size(), 7.0);
+  const Vec untouched_p = pq, untouched_a = aq;
+  auto call = [&](const bite_basis* orb, const int64_t* pairs, int64_t npair, const bite_basis* aux, double* q,
+                  double* qd, double* xq, double* xqd, int64_t cap, const bite_exec_options* opts) {
+    return bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, q, qd, xq, xqd, cap, opts);
+  };
+  // NULL handles
+  CHECK(call(nullptr, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(std::string(bite_last_error()).find("orb") != std::string::npos);
+  CHECK(call(co.h, pr, 2, nullptr, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(std::string(bite_last_error()).find("aux") != std::string::npos);
+  // pair list: NULL, negative count, indices out of range (either position), negative indices
+  CHECK(call(co.h, nullptr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(call(co.h, pr, -1, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  for (const std::array<int64_t, 2> bad : {std::array<int64_t, 2>{nso, 0}, std::array<int64_t, 2>{0, nso},
+                                           std::array<int64_t, 2>{-1, 0}, std::array<int64_t, 2>{0, -1},
+                                           std::array<int64_t, 2>{int64_t{1} << 40, 0}}) {
+    const int64_t bp[] = {1, 0, bad[0], bad[1]};
+    CHECK(call(co.h, bp, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+          BITE_ERR_INVALID_ARGUMENT);
+    CHECK(std::string(bite_last_error()).find("nshell") != std::string::npos);
+  }
+  // pair outputs NULL
+  CHECK(call(co.h, pr, 2, cx.h, nullptr, pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), nullptr, aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // aux outputs: size query, one short, negative, NULL with capacity
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), nullptr, nullptr, 0, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx - 1, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(std::string(bite_last_error()).find("too small") != std::string::npos);
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), -1, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), nullptr, aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), nullptr, nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // different angular types; options
+  CHECK(call(co.h, pr, 2, cxc.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  bite_exec_options bad;
+  REQUIRE(bite_exec_options_init(&bad) == BITE_OK);
+  bad.nthreads = 5000;
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, &bad) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  REQUIRE(bite_exec_options_init(&bad) == BITE_OK);
+  bad.screening = -3;
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, &bad) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  REQUIRE(bite_exec_options_init(&bad) == BITE_OK);
+  bad.omega = std::numeric_limits<double>::infinity();
+  CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, &bad) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // l > 9
+  const Basis high({{10, {0.0, 0.0, 0.0}, {1.0}, {1.0}, 1, 0}}, Angular::Spherical);
+  CBasis ch;
+  REQUIRE(create_basis(ch, high) == BITE_OK);
+  const int64_t p00[] = {0, 0};
+  CHECK(call(ch.h, p00, 1, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  // nothing was written by any failing call
+  CHECK(same(pq, untouched_p));
+  CHECK(same(pqd, untouched_p));
+  CHECK(same(aq, untouched_a));
+  CHECK(same(aqd, untouched_a));
+  // an empty pair list needs no pair arrays; it still returns the auxiliary factors
+  REQUIRE(call(co.h, nullptr, 0, cx.h, nullptr, nullptr, aq.data(), aqd.data(), nsx, nullptr) == BITE_OK);
+  CHECK(aq[0] > 0.0);
 }

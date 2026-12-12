@@ -1505,6 +1505,36 @@ because the set-up is parallel while one call of up to 128 points is one task. T
 `contract_point_potential` for bases whose pair data exceed one 256 MiB chunk: each chunk overwrote `G` instead of
 adding to it (only the last chunk's pairs survived); no test basis reaches that size.
 
+
+## AKL007, 2026-12-12: `PointPotentialPlan` memory limit `budget_bytes` (i62)
+
+What dominates the plan: per shell pair the Hermite-to-AO matrix `E` (`nprim_a * nprim_b * nherm(la + lb) * nrows`
+doubles) with the primitive-pair arrays and 1-D tables beside it; the gradient data add several times more
+(benzene / def2-SVP 4 MB, 33 MB with gradient; decane 34 MB / 100 MB). `budget_bytes` keeps the pair data of the
+first shell pairs that fit and builds the others in every call with the same builder as the calls without a plan:
+bit-identical to the unlimited plan (tests: `memcmp` at limits 0, 1000, 1/8, 1/2, all but one byte, all and
+unlimited, spherical / cartesian / general contractions l <= 8, values, contraction and gradient, omega 0 and 0.4,
+screening on and off, 1 and 8 threads, partial plan with many chunks, C API).
+
+Default (unlimited) must not get slower: `ab.sh` old = `claude/i60-capi-gaps` 57276d7, new = 6de9243, cases
+"pointpot small calls" (contract in calls of 1 / 8 / 64 / 512 points, gradient in calls of 8 / 64 points; 1 and 8
+threads), n = 10, one pinned cpu of an exclusive Xeon 8160 node (`bench/20261212-093333-i62-ppp`): geometric mean
+0.999, 1 faster / 0 slower / 11 no difference. A first version that also used per-pair workspaces without a budget
+was 1.5 to 3 % slower (`bench/20261212-091402-i62-ppp`) and was changed: without a budget the build still uses one
+arena per thread.
+
+Half of the pair data against all of it (new cases "pointpot plan budget", 512 points per run in calls of k points,
+benzene / def2-SVP, no gradient data, minimum over 20 runs, `bench/20261212-093646-i62-budget`):
+
+| k points | 1 thread | 8 threads |
+|---|---|---|
+| 8 | 1.34 | 1.41 |
+| 64 | 0.94 | 1.12 |
+
+Rebuilding half of the pairs costs a third more time in calls of 8 points (the set-up is half of such a call); at
+64 points the rebuild is hidden by the contraction and the ratios scatter around 1 (the per-pair workspaces of the
+budgeted plan are placed differently from the per-thread arenas of the unlimited one).
+
 ## AKL007, 2026-12-11: fixed-tile metric factorisation (backlog F2)
 
 `DensityFitter` now factorises the metric (`la::cholesky_fixed_tiles`, 256 tiles) and builds X = L^-T

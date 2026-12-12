@@ -115,6 +115,22 @@ inherits is C++20, the include directories and the OpenMP compile flag.
   `bite_multipole_ncomp`, `*_significant_pairs` with `pairs = NULL`.
 * **Types.** Counts, sizes, indices (shells, functions, atoms, pairs) and `ndens`/`nvec` are `int64_t`; `int`
   only for status, `l`, `order`, per-shell `nprim`/`ncontr`, atomic numbers, thread counts and flags/enums.
+* **Handles.** Using a handle after its `*_destroy` is undefined behaviour (the library cannot detect it);
+  `*_destroy(NULL)` returns 0. Immutable handles (basis, fitter, ECP set and centres, stored J/K, point-potential
+  plan) may be used by several threads at once; engines are one per thread.
+* **Reusable objects.** `bite_fitter_*` (`DensityFitter`), `bite_stored_jk_*` (`StoredJK`) and
+  `bite_point_potential_plan_*` (`PointPotentialPlan`, section 14): create once, call many times, destroy.
+  The plan has `create(&plan, basis, opts)` (only `opts->nthreads` is used), `evaluate` (as
+  `bite_point_potential`), `contract` (as `bite_contract_point_potential`), `nbf`, `memory_bytes` and `destroy`;
+  it copies the basis, takes `omega` and screening per call and gives the same bits as the calls with the basis.
+  `bite_point_potential_plan_create_with_budget(&plan, basis, budget_bytes, opts)` caps the bytes of the pair
+  data (see section 14); `create` keeps all of them. There is no gradient data (no C entry for
+  `contract_point_potential_gradient`).
+* **Derivative-engine screening.** `bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, pair_q, pair_qd, aux_q,
+  aux_qd, aux_capacity, opts)` returns the factors of `coulomb_3c_deriv_bounds` (section 8) for a caller's own
+  `bite_deriv_engine_coulomb_3c` loop: bound(k, P) = max(`pair_qd[k] aux_q[P]`, `pair_q[k] aux_qd[P]`). Pairs
+  may be listed in either index order; `pair_q`/`pair_qd` have `npair` entries, `aux_q`/`aux_qd` at least
+  `nshell(aux)` (capacity `aux_capacity`, size query with `NULL, 0`).
 
 ## 3. Defining a basis
 
@@ -452,7 +468,10 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   coefficient maxima is below `opt.screening.threshold` (default 1e-14; `Screening::off()` for exact). The whole-tensor
   drivers `coulomb_3c_deriv_*`, `overlap_3c_deriv_*` and `coulomb_4c_deriv` write a block as zeros if a rigorous bound of
   every derivative element is below the threshold. The one-electron and `coulomb_2c` derivative drivers, the engine and
-  the other gradient helpers compute every block. Results are bit-identical for every thread count.
+  the other gradient helpers compute every block. Results are bit-identical for every thread count. A caller that
+  contracts `DerivEngine::coulomb(a, b, P)` blocks itself screens them with `coulomb_3c_deriv_bounds(orb, pairs, aux)`
+  (C: `bite_coulomb_3c_deriv_bounds`): every element is at most `B(k, P)`; skip the triple when
+  `|weight| B(k, P) sum|Gamma| < threshold` (`derivatives.hpp`, `implementation.md` part 2 section 5.4).
 * Second derivatives (`hessians.hpp`): contracted nuclear Hessians, result `[3 natom][3 natom]` row-major,
   `out[(3A+x)*3natom + 3B+y]` = `d^2 E / dR_{A,x} dR_{B,y}` at fixed weights, with the conventions of the gradient
   helpers (total derivatives with respect to atom positions through `Shell::atom`, both triangles of a weight matrix
@@ -678,8 +697,9 @@ unless you convert the coefficients (migration guide).
 
 ## 14. Grid evaluation and further integral drivers
 
-The C ABI in `bite.h` covers the grid values and radii, point potentials, ECPs, `pnucp`, B tensors,
-stored J/K and the four-centre gradient. The C++ headers describe layouts, signs, screening and limits.
+The C ABI in `bite.h` covers the grid values and radii, point potentials (also through a plan,
+`bite_point_potential_plan_*`), ECPs, `pnucp`, B tensors, stored J/K and the four-centre gradient. The C++ headers
+describe layouts, signs, screening and limits.
 
 | header | functions | computes |
 |---|---|---|
@@ -736,10 +756,20 @@ construction. It is move-only; a moved-from plan is empty (`valid()` and `operat
 `std::invalid_argument`. `with_gradient = true` also keeps the derivative pair data for
 `contract_point_potential_gradient` (all shells `l <= 9`). The plan holds the pair data of every shell pair,
 reported by `memory_bytes()` (benzene / def2-SVP: 4 MB, 33 MB with the gradient data); a call without a plan
-builds at most 256 MiB of them at a time. Building a plan costs about as much as three to four calls' rebuilds
+builds at most 256 MiB of them at a time. Per shell pair the Hermite-to-AO matrix `E`
+(`nprim_a * nprim_b * nherm(la + lb) * nrows` doubles) dominates, with the primitive-pair arrays and 1-D tables
+beside it; the memory grows with the square of the number of shells. The fourth constructor argument
+`budget_bytes` (type and name as in `StoredJK::create`; default unlimited) caps the bytes of the pair data: the
+plan then keeps the pair data of the first shell pairs that fit (`cached_pairs()` of `num_pairs()`, never more than
+the budget, the same pairs for every thread count) and each call builds the others on the fly, like a call without
+a plan. Both ways use the same builder, so the results are bit-identical to the unlimited plan for every budget
+(0 keeps none, the time is then about that of the calls without a plan); only the time grows, in proportion to
+the rebuilt share. `memory_bytes()` is the size actually held: the pair data (at most `budget_bytes`) plus the
+pair envelopes, which are always kept. With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
 (fresh memory). Build a new plan when the geometry changes. With the plan, a one-point call takes 0.52 of the time
 without it, an 8-point call 0.59, a 64-point call 0.86 and a 512-point call 0.98 (benzene / def2-SVP, one
-thread; `docs/benchmarks.md`, issue #29).
+thread; `docs/benchmarks.md`, issue #29). From C: `bite_point_potential_plan_create`, `_evaluate`, `_contract`,
+`_memory_bytes` and `_destroy`, and `_create_with_budget` for the cap (section 2.1; no gradient data).
 
 Examples for water / def2-SVP with `n = 24` basis functions.
 

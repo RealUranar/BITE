@@ -1377,7 +1377,7 @@ Source: `src/drivers/deriv_drivers.cpp` lines 866–879
 
 #### 5.4 `coulomb_3c_deriv_bounds` (a caller's `DerivEngine::coulomb` loop)
 
-A consumer that contracts `DerivEngine::coulomb(a, b, P)` blocks itself (DUSK's RI-K gradient forms $\Gamma_{\mu\nu P}$ per shell pair and calls the engine for every significant pair and auxiliary shell) gets no screening from the engine. `coulomb_3c_deriv_bounds(orb, pairs, aux, opt)` returns the factors for an opt-in test in that loop. Unlike the `ShellPair` convention elsewhere ($i \ge j$), the pairs may be listed in either index order and in any list order. There is no C ABI counterpart yet.
+A consumer that contracts `DerivEngine::coulomb(a, b, P)` blocks itself (DUSK's RI-K gradient forms $\Gamma_{\mu\nu P}$ per shell pair and calls the engine for every significant pair and auxiliary shell) gets no screening from the engine. `coulomb_3c_deriv_bounds(orb, pairs, aux, opt)` returns the factors for an opt-in test in that loop. Unlike the `ShellPair` convention elsewhere ($i \ge j$), the pairs may be listed in either index order and in any list order. C ABI: `bite_coulomb_3c_deriv_bounds` (same factors, bit-identical).
 
 **Mathematics.** With the exact Schwarz factors of the derivative drivers (`derivatives.hpp`: $Q_{ab}$, $Q^d_{ab} = \max(\lVert\partial_A ab\rVert, \lVert a\,\partial_B b\rVert)$ from the derivative pair data, $Q_P$, $Q^d_P = r_s(Q_{P^+} + l\,Q_{P^-})$), Cauchy-Schwarz gives for every element of the nine blocks
 

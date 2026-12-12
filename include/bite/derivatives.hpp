@@ -212,7 +212,8 @@ std::vector<double> coulomb_2c_gradient(const Basis& aux, std::span<const double
 // error of the whole gradient is at most the threshold times the number of skipped triples, in practice far less).
 // opt: omega (must be the omega of the DerivEngine calls) and nthreads; opt.screening is not used. pairs: unlike
 // the ShellPair convention elsewhere (i >= j), any shell indices of orb in either order (i < j allowed; entry k
-// bounds coulomb(orb.shell(i), orb.shell(j), P) as listed) and the list in any order. No C ABI counterpart yet.
+// bounds coulomb(orb.shell(i), orb.shell(j), P) as listed) and the list in any order. C ABI:
+// bite_coulomb_3c_deriv_bounds (bite.h), bit-identical factors.
 // Cost: one diagonal (ab|ab) evaluation of the plain and the derivative pair per entry and one (P|P) per auxiliary
 // shell. std::invalid_argument for an index out of range, different Angular of the bases, or l > 9.
 struct Coulomb3cDerivBounds {
