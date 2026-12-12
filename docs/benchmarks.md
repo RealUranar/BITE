@@ -2077,3 +2077,57 @@ lists 0.980 to 0.986 (faster), water18 `buf @1t` 1.021 [1.007, 1.035] at 1 threa
 (def2-TZVP d2 lists 1.024 [1.018, 1.031]), so these are code placement on Skylake-SP, not the change.
 Raw rounds: `bench/20261212-031744-s614-ab2-t1`, `bench/20261212-031745-s614-ab2-t8`,
 `bench/20261212-034018-s614-placebo-t1`, first version `bench/20261212-024145-s614-ab-t1`, `-024753-s614-ab-t8`.
+
+## AKL007, 2026-12-12: J-engine potential side, stage-l_c R tables for spherical kets (I61)
+
+Measured first (bench commit a825fc9, new `scf` cases `J(c)` and `RI-J`, AKL008 shared node, 1 / 8 threads): one RI-J
+Coulomb build of an SCF iteration (`DensityFitter::coulomb_matrix`, metric factorised outside: gamma + solve + J(c))
+on malbacNi + def2-universal-jkfit takes 3.03 / 0.41 s (def2-SVP) and 8.50 / 1.18 s (def2-TZVP); J(c) is 1.70 / 0.23 s
+and 4.83 / 0.63 s of it, i.e. 56 / 55 % (SVP) and 57 / 54 % (TZVP); gamma 43-44 %, the solve about 1 %.
+Change: the transpose of I45's `jdens_hobson` (`jpot_hobson`): spherical kets with l_c >= 1 at omega = 0 use the
+stage-l_c table R^{(l_c)}_h, |h| <= L_b only; per chunk the coefficients are folded into C_a = a! sum_f Int[f][a] c_f,
+per lane Y[h1] = sum_a C_a x^(a-h1)/(a-h1)! and Vh[h] += sum_{h1+h2=h} binom(h, h1) Y[h1] R^{(l_c)}_{h2} (the W terms
+grouped by box; compile-time kernel `HobPK` for L_b <= 3, l_c <= 4, runtime tables above). The I42 / I44 book-keeping
+applies unchanged (branch-sorted Boys lanes via `hermite_r_batch_scaled_sorted_m0`, `JAuxSet` views); the J-mode
+screening still tests every shell (per-shell weights, no prefix). Cartesian kets, l_c = 0 and omega != 0 keep the
+full-table path. Not bit-identical: max|J_new - J_old| / max|J| = 1.6e-16 (malbacNi SVP), 1.5e-16 (TZVP), 1.1e-16
+(decane SVP), dumped vectors of both builds on the same node (`BITE_BENCH_DUMP`); J bit-identical between 1 and 8
+threads (fingerprints); gamma unchanged (bit-identical dumps). New unit test: J row by row against the density
+side's gamma of unit pair densities (<= 3.3e-15 of sum |terms|) and against AO blocks (<= 3.7e-14 of max|J|),
+l_aux 0-6, spherical / cartesian, omega 0 / +-0.4.
+
+`ab.sh` n = 10, old = a825fc9 (bench cases only), new = I61, exclusive node, new / old with 95 % interval
+(median of the per-round minimum times):
+
+| Case (`bench/20261212-091427-i61-jc-hobson-scf`, AKL011) | 1 thread | 8 threads |
+|---|---|---|
+| `J(c)` malbacNi/def2-SVP+jkfit | 0.875 [0.871, 0.879] (1.579 -> 1.385 s) | 0.869 [0.864, 0.875] (0.219 -> 0.190 s) |
+| `J(c)` malbacNi/def2-TZVP+jkfit | 0.875 [0.869, 0.882] (4.376 -> 3.829 s) | 0.878 [0.872, 0.884] (0.608 -> 0.533 s) |
+| `J(c)` decane/def2-SVP+jkfit | 0.903 [0.898, 0.908] (0.164 -> 0.148 s) | 0.911 [0.905, 0.917] (0.0240 -> 0.0219 s) |
+
+6 faster, 0 slower. With J(c) at about 55 % of the RI-J build, the build itself gains about 7 %.
+
+### J-engine Hobson form capped at bra L <= 6, lc <= 6 (I61b, AKL007, 2026-12-12)
+
+Review finding (rv9, `scratch/rv9`): the Hobson form of both sides (I45 gamma, I61 J) loses accuracy at high l against
+the dense (ab|c) kernel: la = lb = 10, lc = 9, auxiliary shell on a bra centre J 2.0e-9 (full table 5.6e-12); la = lb
+= 6, lc = 9-10 2e-11 (5e-12); random seed 71 (orbital l <= 10, aux l <= 8) 1.55e-12 (8.6e-14). Probes
+(`agents_tmp/i61b`, builds with and without the Hobson path, J and gamma vs dense; every la >= lb <= 10, lc 1-10,
+random single primitives with exponents 0.08-25 and the auxiliary shell 0 / 0.7 / 2 bohr from A; exponent grids
+0.05-100 for fixed l): the error grows mainly with the bra L = la + lb (more and larger binomial terms
+binom(h, h1), |h| <= L, in the Leibniz expansion, which cancel in the harmonic combination) and with a tight
+auxiliary shell relative to the bra (aux exponent >= bra exponent, worst on a bra centre; e.g. L = 20, lc = 9: bra 25,
+aux 100 4.7e-11 against 4.5e-13); lc adds less. Worst error ratio Hobson / full over the grid: within about 2 for
+L <= 6, lc <= 6 (single 2.7 at 1e-14 level), up to 8 for lc >= 7, 3-50 from L = 7 on.
+Change: `hobson_ok(Lb, lc)` = 1 <= lc <= 6 and Lb <= 6, one predicate for `jdens_chunk` and `jpot_chunk`. After: the rv9
+cases la = lb = 10 and la = lb = 6 (every lc and distance) bit-identical to the full table; seed 71 J vs dense 8.6e-14
+(full table 8.6e-14); grid worst ratio capped / full 2.7 (L = 4, lc = 3: 2.7e-14 vs 9.9e-15), 1.0 wherever the cap
+applies. Bench systems bit-identical to I61 (gamma and J(c) fingerprints of both builds at 1 and 8 threads equal).
+New unit test: drivers against the dense tensor for (10 10 | 9), (6 6 | 9), (6 6 | 6), (4 3 | 4), (3 3 | 6),
+(3 3 | 4) with a tight auxiliary shell on a bra centre; the first three fail without the cap.
+
+`ab.sh` n = 10, old = I61 (f33f86d), new = I61b, shared node (`bench/20261212-125026-i61-vs-i61b-scf`, AKL016):
+J(c) malbacNi SVP 1.000 [0.991, 1.008] / 0.993 [0.987, 1.000], TZVP 1.002 [0.988, 1.016] / 0.991 [0.978, 1.003];
+RI-J 0.986-1.008, all inside the interval; jdens gamma 1.006 [1.000, 1.012] (SVP, 1 thread) and 1.011
+[1.004, 1.018] (TZVP, 8 threads) just outside, the other two inside (same code path and bits, shared node).
+J(c) decane/def2-SVP (`bench/20261212-132316-i61-vs-i61b-decane`) 0.996 [0.988, 1.004] / 1.002 [0.998, 1.006], fingerprints equal.

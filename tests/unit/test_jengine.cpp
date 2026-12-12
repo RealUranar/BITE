@@ -10,6 +10,7 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "bite/density_fitting.hpp"
+#include "bite/drivers.hpp"
 #include "common/random_shells.hpp"
 #include "drivers/jaux_screen.hpp"
 #include "integrals/kernels.hpp"
@@ -202,6 +205,128 @@ TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coin
       MESSAGE((ang == Angular::Spherical ? "spherical" : "cartesian")
               << " omega " << omega << ": worst rel. error gamma " << worst_g << ", J " << worst_j);
     }
+  }
+}
+
+// Potential side (I61: spherical kets lc >= 1 at omega = 0 use the stage-lc Hobson form, jpot_hobson; cartesian kets,
+// lc = 0 and omega != 0 the full R tables): J row by row equal to the density side's gamma of the unit pair
+// densities e_row contracted with the coefficients (the two sides are transposes of each other; gamma per auxiliary
+// function is the reviewed I45 path), and J against the AO blocks. Auxiliary l = 0..6, one and three primitives
+// (contracted segmented), bra L up to 6 (compile-time Hobson tables for L <= 3, runtime tables above).
+TEST_CASE("J-engine potential side: J == gamma of unit densities contracted, l_aux 0-6, sph/cart, omega 0/+-") {
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    std::mt19937_64 rng(ang == Angular::Spherical ? 61 : 62);
+    std::vector<Shell> b, x;
+    for (const ShellSpec sp : {ShellSpec{0, 3, 1}, ShellSpec{1, 2, 1}, ShellSpec{2, 2, 1}, ShellSpec{3, 1, 1},
+                               ShellSpec{3, 2, 1}})
+      b.push_back(random_shell(rng, sp));
+    for (int l = 0; l <= 6; ++l) {
+      x.push_back(random_shell(rng, l, 1, 1, 1.5));
+      x.push_back(random_shell(rng, l, 3, 1, 1.5));  // contracted segmented (cartesian l >= 2: AO-block fallback)
+    }
+    x[3].center = b[0].center;  // auxiliary shell on a bra centre
+    const Basis bra(std::move(b), ang), aux(std::move(x), ang);
+    kernel::Workspace ws;
+    std::vector<ShellPairData> cd;
+    for (std::size_t k = 0; k < aux.nshell(); ++k) cd.push_back(kernel::make_one_centre_data(aux.shell(k), ang, ws));
+    std::vector<int> order(cd.size());
+    for (std::size_t k = 0; k < cd.size(); ++k) order[k] = static_cast<int>(k);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+    const std::size_t naux = aux.nbf();
+    for (double omega : {0.0, 0.4, -0.4}) {
+      double worst_t = 0.0, worst_r = 0.0;
+      for (std::size_t i = 0; i < bra.nshell(); ++i)
+        for (std::size_t j = 0; j <= i; ++j) {
+          kernel::Workspace::Scope scope(ws);
+          const ShellPairData ab = kernel::make_shell_pair_data(bra.shell(i), bra.shell(j), ang, ws);
+          const std::size_t nrows = static_cast<std::size_t>(ab.nrows);
+          Vec E(nrows * nrows, 0.0), coef(naux), C(nrows * naux);
+          for (std::size_t r = 0; r < nrows; ++r) E[r * nrows + r] = 1.0;
+          for (double& v : coef) v = u(rng);
+          for (std::size_t r = 0; r < nrows; ++r) std::copy(coef.begin(), coef.end(), C.begin() + static_cast<std::ptrdiff_t>(r * naux));
+          // gamma of the nrows unit densities (rows of the integral matrix), J of the same coefficients nrows times
+          const PairResult pr = run_pair(ab, cd, aux, order, nrows, E, C, omega, ws);
+          double jmax = 0.0;
+          for (std::size_t r = 0; r < nrows; ++r) jmax = std::max(jmax, std::fabs(pr.j_ref[r * nrows + r]));
+          for (std::size_t r = 0; r < nrows; ++r) {
+            double t = 0.0, mag = 0.0;
+            for (std::size_t f = 0; f < naux; ++f) {
+              t += pr.g_je[r * naux + f] * coef[f];
+              mag += std::fabs(pr.g_je[r * naux + f] * coef[f]);
+            }
+            const double jr = pr.j_je[r * nrows + r];  // J of coefficient vector r at row r
+            const double et = std::fabs(jr - t) / std::max(mag, 1e-300);
+            const double er = std::fabs(jr - pr.j_ref[r * nrows + r]) / std::max(jmax, 1e-300);
+            worst_t = std::max(worst_t, et);
+            worst_r = std::max(worst_r, er);
+            INFO((ang == Angular::Spherical ? "sph" : "cart") << " omega " << omega << " pair (" << i << "," << j
+                                                              << ") row " << r << " transpose " << et << " AO " << er);
+            CHECK(et <= 1e-14);
+            CHECK(er <= 1e-13);
+          }
+        }
+      MESSAGE((ang == Angular::Spherical ? "spherical" : "cartesian")
+              << " omega " << omega << ": worst J vs gamma-transpose " << worst_t << " (of sum |terms|), J vs AO blocks "
+              << worst_r << " (of max|J|)");
+    }
+  }
+}
+
+// High bra / auxiliary l (I61b): the Hobson form loses accuracy from bra L = la + lb = 7 on (binomially weighted
+// sums that cancel, worst for a tight auxiliary shell on a bra centre), so both sides use it only for L <= 6,
+// lc <= 6 (hobson_ok). Drivers as a user calls them (contract_3c_coefficients / contract_3c_density, Coulomb
+// metric) against the dense tensor (coulomb_3c), error relative to max|result| over the whole matrix / vector;
+// single primitives, bra exponent e on A (origin) and B (|B_i| <= 0.3), auxiliary shell on A with exponent 100.
+// Measured (I61b, max of J and gamma): capped 2.5e-12 / 1.6e-13 / 2.7e-14 / 1.3e-14 / 2.6e-15 / 4.9e-15 / 2.7e-15
+// in the order below; uncapped (Hobson for every L, lc as in I61) 2.0e-11 / 3.0e-12 / 3.0e-13 / 2.7e-14 / ...: the
+// first three cases fail without the cap.
+TEST_CASE("J-engine high l: J and gamma vs the dense tensor at full-table accuracy (Hobson cap L <= 6, lc <= 6)") {
+  struct Case {
+    int la, lb, lc;
+    double e, tol;
+  };
+  auto shell1 = [](int l, std::array<double, 3> c, double e) {
+    Shell s;
+    s.l = l;
+    s.center = c;
+    s.exponents = {e};
+    s.ncontr = 1;
+    s.coefficients = {1.0};
+    return s;
+  };
+  for (const Case cs : {Case{10, 10, 9, 25.0, 5e-12}, Case{10, 10, 9, 100.0, 5e-13}, Case{6, 6, 9, 25.0, 8e-14},
+                        Case{6, 6, 6, 100.0, 4e-14}, Case{4, 3, 4, 100.0, 2e-14}, Case{3, 3, 6, 25.0, 2e-14},
+                        Case{3, 3, 4, 100.0, 2e-14}}) {
+    std::mt19937_64 rng(static_cast<std::uint64_t>(cs.la * 100 + cs.lb * 10 + cs.lc));
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+    double wj = 0.0, wg = 0.0;
+    for (int it = 0; it < 4; ++it) {
+      const std::array<double, 3> B{0.3 * u(rng), 0.3 * u(rng), 0.3 * u(rng)};
+      const Basis o(std::vector<Shell>{shell1(cs.la, {0, 0, 0}, cs.e), shell1(cs.lb, B, cs.e)}, Angular::Spherical);
+      const Basis x(std::vector<Shell>{shell1(cs.lc, {0, 0, 0}, 100.0)}, Angular::Spherical);
+      const std::size_t n = o.nbf(), m = x.nbf();
+      Vec c(m), D(n * n), T(n * n * m), J(n * n), g(m), Jd(n * n, 0.0), gd(m, 0.0);
+      for (double& v : c) v = u(rng);
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j) D[i * n + j] = D[j * n + i] = u(rng);
+      ExecOptions eo;
+      eo.nthreads = 1;
+      eo.screening.enabled = false;
+      coulomb_3c(o, x, T.data(), eo);
+      for (std::size_t k = 0; k < n * n; ++k)
+        for (std::size_t p = 0; p < m; ++p) {
+          Jd[k] += T[k * m + p] * c[p];
+          gd[p] += D[k] * T[k * m + p];
+        }
+      contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, c.data(), J.data(), eo);
+      contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), g.data(), eo);
+      wj = std::max(wj, maxdiff(J, Jd) / std::max(maxabs(Jd), 1e-300));
+      wg = std::max(wg, maxdiff(g, gd) / std::max(maxabs(gd), 1e-300));
+    }
+    INFO("(" << cs.la << " " << cs.lb << " | " << cs.lc << ") e " << cs.e << ": J " << wj << " gamma " << wg);
+    MESSAGE("(" << cs.la << " " << cs.lb << " | " << cs.lc << ") e " << cs.e << ": J " << wj << " gamma " << wg);
+    CHECK(wj <= cs.tol);
+    CHECK(wg <= cs.tol);
   }
 }
 

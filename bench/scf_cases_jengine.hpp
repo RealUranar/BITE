@@ -43,11 +43,25 @@ void scf_cases_jengine(Ctx& c) {
     o.nthreads = nt;
     return o;
   };
-  const std::vector<Atom> mol = malbac_ni();
-  for (const char* orb : {"def2-svp", "def2-tzvp"}) {
-    const std::string tag = std::string("malbacNi/") + (orb[5] == 's' ? "def2-SVP" : "def2-TZVP") + "+jkfit";
-    if (!c.opt.filter.empty() && ("scf/jdens gamma " + tag).find(c.opt.filter) == std::string::npos) continue;
-    const Basis o = load_basis(mol, orb), x = load_basis(mol, "def2-universal-jkfit");
+  const std::vector<Atom> malbac = malbac_ni(), dec = testing::decane();
+  struct SysJ {
+    const char* label;
+    const std::vector<Atom>* mol;
+    const char* orb;
+    bool gamma;  // also the jdens gamma and RI-J cases
+  };
+  auto want = [&](const std::string& name) {
+    return c.opt.filter.empty() || ("scf/" + name).find(c.opt.filter) != std::string::npos;
+  };
+  for (const SysJ& sy : {SysJ{"malbacNi/def2-SVP+jkfit", &malbac, "def2-svp", true},
+                         SysJ{"malbacNi/def2-TZVP+jkfit", &malbac, "def2-tzvp", true},
+                         SysJ{"decane/def2-SVP+jkfit", &dec, "def2-svp", false}}) {
+    const std::string tag = sy.label;
+    const std::vector<Atom>& mol = *sy.mol;
+    const bool wg = sy.gamma && want("jdens gamma " + tag), wj = want("J(c) " + tag),
+               wr = sy.gamma && want("RI-J " + tag);
+    if (!wg && !wj && !wr) continue;
+    const Basis o = load_basis(mol, sy.orb), x = load_basis(mol, "def2-universal-jkfit");
     const std::vector<double> D = testing::core_density(o, mol);
     std::printf("[scf  ] %s: %zu atoms, nbf %zu, naux %zu\n", tag.c_str(), mol.size(), o.nbf(), x.nbf());
     // fingerprints (outside the timing) for bit-identity checks between builds and thread counts
@@ -63,20 +77,54 @@ void scf_cases_jengine(Ctx& c) {
       std::printf("[scf  ] fingerprint %s %s @%dt: %016llx max|v| %.6e\n", what, t.c_str(), nt,
                   static_cast<unsigned long long>(h), mx);
     };
-    std::vector<double> gfp(x.nbf());
-    for (int nt : {1, 8}) {
-      contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), gfp.data(), opt_nt(nt));
-      fingerprint("gamma", tag, nt, gfp);
+    // optional dump (BITE_BENCH_DUMP=<dir>) of the vectors, for max-difference checks between builds
+    auto dump = [&](const char* what, int nt, const std::vector<double>& v) {
+      const char* dir = std::getenv("BITE_BENCH_DUMP");
+      if (!dir || !*dir) return;
+      std::string fn = std::string(dir) + "/" + what + "_" + tag + "_" + std::to_string(nt) + "t.bin";
+      for (std::size_t p = std::string(dir).size() + 1; p < fn.size(); ++p)
+        if (fn[p] == '/' || fn[p] == '(' || fn[p] == ')' || fn[p] == '+') fn[p] = '_';
+      if (std::FILE* fp = std::fopen(fn.c_str(), "wb")) {
+        std::fwrite(v.data(), sizeof(double), v.size(), fp);
+        std::fclose(fp);
+      }
+    };
+    if (wg) {
+      std::vector<double> gfp(x.nbf());
+      for (int nt : {1, 8}) {
+        contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), gfp.data(), opt_nt(nt));
+        fingerprint("gamma", tag, nt, gfp);
+        dump("gamma", nt, gfp);
+      }
+      scf_case(c, "jdens gamma " + tag, x.nbf(), static_cast<double>(x.nbf()), "auxfn", {1, 8},
+               [&](int nt, double* g) { contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), g, opt_nt(nt)); }, {});
     }
-    if (orb[5] == 's') {  // J(c) shares the R tables (lane_tables) with gamma
+    if (wj) {  // J(c), the potential side of the J-engine; c: the Coulomb fit of D (realistic magnitude)
+      FitOptions fo;
+      fo.exec.nthreads = 8;
+      const std::vector<double> cfit = DensityFitter(x, fo).fit(o, D);
       std::vector<double> J(o.nbf() * o.nbf());
       for (int nt : {1, 8}) {
-        contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, gfp.data(), J.data(), opt_nt(nt));
-        fingerprint("J(gamma)", tag, nt, J);
+        contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, cfit.data(), J.data(), opt_nt(nt));
+        fingerprint("J(c)", tag, nt, J);
+        dump("Jc", nt, J);
       }
+      scf_case(c, "J(c) " + tag, o.nbf() * o.nbf(), static_cast<double>(x.nbf()), "auxfn", {1, 8},
+               [&](int nt, double* j) { contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, cfit.data(), j, opt_nt(nt)); },
+               {});
     }
-    scf_case(c, "jdens gamma " + tag, x.nbf(), static_cast<double>(x.nbf()), "auxfn", {1, 8},
-             [&](int nt, double* g) { contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), g, opt_nt(nt)); }, {});
+    if (wr) {  // one RI-J build of an SCF iteration (metric factorised outside): gamma + solve + J(c)
+      std::vector<std::unique_ptr<DensityFitter>> fit(9);
+      for (int nt : {1, 8}) {
+        FitOptions fo;
+        fo.exec.nthreads = nt;
+        fit[static_cast<std::size_t>(nt)] = std::make_unique<DensityFitter>(x, fo);
+        std::vector<double> cw(x.nbf());
+        fit[static_cast<std::size_t>(nt)]->fit(o, 1, D.data(), cw.data());  // factorises the metric
+      }
+      scf_case(c, "RI-J " + tag, o.nbf() * o.nbf(), static_cast<double>(x.nbf()), "auxfn", {1, 8},
+               [&](int nt, double* j) { fit[static_cast<std::size_t>(nt)]->coulomb_matrix(o, 1, D.data(), j); }, {});
+    }
   }
 }
 
