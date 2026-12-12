@@ -234,6 +234,51 @@ removing that floor would need the nodes as offsets from the envelope centre (r 
 cancellation) in the projections, not done. `properties.test_ecp` ("tight s and p functions far from the ECP centre")
 runs the 192 cases of exponent 1e7 and 3e7 and checks one formerly failing diagonal against the reference to 2e-12.
 
+### ECP radial rules that agreed by chance (I54, AKL007, 2026-12-11)
+
+Review of I52 with fixed 16384 / 32768-point references (the p52 harness: random ECPs with one or two centres, up to
+8 mixed-sign terms per channel, shells of exponent up to 1e9, families A to C) found converged results off by more
+than the reference noise. Diagnosis: a build that recomputes every accepted radial integral with a fixed 4096-point
+rule per term (same evaluation) and compares per segment. Over 600 cases (A to C, 200 each), 1144 accepted integrals
+had errors of 1 to 100 times their tolerance (1e-13 of the absolute contributions + 1e-15 absolute), 3945 between
+0.1 and 1 times it, all of them below the rounding floor of I52 (eps r times the condition number r sqrt(2 p) of the
+integrand). The Gauss-Legendre rules are not nested and the test is on the block scale; the rules themselves were
+noisy: a node's offsets r - r0 (envelope) and r - |P - C| (projections) were formed by cancellation, so every rule
+carried rounding noise of up to 1e-12 of the absolute contributions for tight primitives a few bohr from the ECP centre,
+and two noisy rules could agree within 1e-13 by chance at 64 to 256 points. Forcing the last level to 4096 points (the
+author's trial) could not help: these integrals never reached it. The offsets are now formed from the rule's midpoint,
+(mid - c) + h (`ecp_kernel.cpp`, `Node`); the convergence test itself is unchanged. After the change none of the
+integrals of the 600 cases has an error above its tolerance (104 between 0.1 and 1 times it), and the I52 rounding
+floor is no longer needed by any case (families A to C, 3000 cases, and `properties.test_ecp` converge without it;
+628 throws of these families before I52).
+
+Errors against fixed 32768-point rules of the new evaluation (metric of the harness: of max|U|, of sqrt(U_ii U_jj),
+of max|g|; noise = 8192 against 32768 points):
+
+| case | metric | before | after | reference noise | remaining |
+|---|---|---:|---:|---:|---|
+| A91 | gradient | 1.0e-7 | 1.0e-7 | 5.2e-9 | rounding (see below) |
+| B490 | diagonal | 1.6e-12 | 1.1e-13 | 9.8e-14 | |
+| C442 | diagonal / gradient | 9.1e-11 / 6.7e-10 | 5.1e-11 / 4.2e-12 | 3.6e-14 / 4.8e-12 | absolute 1e-15 |
+| B884 | max\|U\| | 1.4e-11 | 4.0e-13 | 5.6e-13 | |
+
+Sample (families A to C, cases 0 to 199 each, against fixed 8192-point rules; cases more than 10x the reference noise
+(4096 against 8192 points), before / after): max|U| 1 / 0, 21 / 1, 81 / 1; diagonal 8 / 1, 52 / 3, 144 / 5; gradient
+22 / 11, 57 / 16, 100 / 14. Medians after: 4.2e-15 / 5.7e-15 / 4.9e-15 (max|U|), 9.1e-15 / 1.8e-14 / 8.0e-15
+(diagonal), at the noise of the references (3.8e-15 ... 2.1e-14). The cases still above the noise are unchanged by
+the fix and do not move with the tolerances (kRadTol 1e-14 or 1e-15, kAbsTol 1e-25 or 1e-30 in a diagnostic build):
+either the absolute 1e-15 of the contract (A67, B92, B124 and C442 matrices: elements far below 1e-15, down to
+1e-25, or a whole matrix of 9e-24 in B124, with absolute errors far below 1e-15; with kAbsTol = 1e-30 all reach the
+noise) or rounding of the per-node evaluation (about eps of the absolute contributions) in elements or gradients that
+cancel by many orders of magnitude (A91: a gradient of 2.8 from contributions of about 1e10; A67 gradient, max|g|
+3.6e-5; C98, A117, B126, C143). Fixed rules of 4096 or more points average that noise down,
+adaptive rules of 64 to 256 points do not; not a convergence error.
+
+Ordinary benches (`bench/scf_cases_ecp.hpp` molecules, 1 thread, default options): the change moves the `ecp`
+matrices by at most 8e-17 of max|U| (RbH; 1.9e-17 AuCl(PH3), 8.9e-18 iodobenzene) and the gradients by at most 2.3e-15
+of max|g| (CH3I; 1.6e-15 AuCl(PH3), 3.0e-16 iodobenzene). `properties.test_ecp` "no chance agreement of noisy radial
+rules" checks case B884 against the 32768-point reference (gradient to 2e-11 of max|g|: formerly 1.4e-10, now 2.4e-12).
+
 ### `ri_jk_gradient` against finite differences (AKL007, 2026-12-10)
 
 def2-SVP / def2-universal-jkfit, spherical, two terms (rank-4 PSD density with cj 0.5, ck -0.25; random non-symmetric

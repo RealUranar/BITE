@@ -48,7 +48,14 @@ constexpr int kNw = 64;                  // most Gauss-Legendre points in w (x <
 // error in the final (normalised) matrix element per primitive pair and radial function. The absolute part is what
 // makes negligible integrals converge: their values (and the reference of the relative test) are rounding noise or
 // denormal numbers, e.g. a tight function of one atom with a diffuse one on the ECP atom, exp(E0) ~ 1e-316.
-// Rounding noise of the angular sums sits at a few 1e-15 of the relative scale.
+// Rounding noise of the angular sums sits at a few 1e-15 of the relative scale. The test is only as good as the
+// rules are smooth in the number of points: until I54 a node's offsets r - r0 (envelope) and r - d (projections) were
+// formed by cancellation, so every rule carried rounding noise of eps r sqrt(2 p) of the absolute contributions
+// (above kRadTol for tight functions a few bohr from C) and two noisy rules could agree within kRadTol by chance
+// (measured, AKL007 2026-12-11, 600 random cases of the p52 families against fixed 4096-point rules of the same
+// evaluation: 1144 accepted integrals with errors of 1 to 100 times the tolerance, all below the rounding floor
+// kRadRound). They are now formed without cancellation (Node): none of those integrals has an error above the
+// tolerance, 104 lie between 0.1 and 1 times it (formerly 3945).
 constexpr double kRadTol = 1e-13;
 constexpr double kAbsTol = 1e-15;
 // Rounding floor of a radial rule (used only at the last, 1024-point level of a single term, when kRadTol fails): a
@@ -62,6 +69,10 @@ constexpr double kAbsTol = 1e-15;
 // change is <= 0.125 of eps times the weighted condition number, so kRadRound = 0.5 leaves a factor 4. Both of the
 // last two changes must lie below the floor: a rule that is still converging (truncation error) leaves a large first
 // change, and once that is below the floor the 1024-point value is far more accurate than the floor.
+// Since I54 the offsets of the nodes are formed without cancellation (Node), and the error of a node is about
+// eps (|mid - r0| + |r - r0|) instead of eps r: the floor above (still with eps r) is an upper bound, and no case of
+// the I52 property test (192 cases) or of 3000 random cases (p52 families A to C, which threw 628 times before I52)
+// needs it any more: all converge by kRadTol. Kept as a safety net.
 constexpr double kRadRound = 0.5;
 
 void gauss_legendre(int n, std::vector<double>& x, std::vector<double>& w) {
@@ -611,12 +622,13 @@ void project_points(const int* deg, const Frame& Fr, double r, double rho, int l
 // differ per pair); the Gauss-Laguerre branch evaluates Y_lm at every radial node; the local part with powers other
 // than 2 (numerical branch of cart_block_impl) builds its angular rule per node and sums with add_angular_point.
 // Groups of degrees deg[0] > deg[1] > ... of one shell (NG of them) in one pass, on the rule of degree deg[0] + l.
+// rho = r - d, formed by the caller without cancellation (Node::offset).
 template <int NG>
-void project_groups(const int* deg, double d, const Frame& F, double r, double alpha, int l, Scratch& s,
+void project_groups(const int* deg, double d, const Frame& F, double r, double rho, double alpha, int l, Scratch& s,
                     double* const* P) {
   const Tables& T = tables();
   const int D = deg[0] + l, np = D + 1;
-  const double x = 2.0 * alpha * d * r, dphi = 2.0 * kPi / np, rho = r - d;
+  const double x = 2.0 * alpha * d * r, dphi = 2.0 * kPi / np;
   const std::size_t nmp = pad_even(2 * static_cast<std::size_t>(l) + 1);
   const std::size_t rows = RowGroups<NG>(deg).rows;
   std::vector<double>& buf = s.v[6];
@@ -678,18 +690,29 @@ void project_groups(const int* deg, double d, const Frame& F, double r, double a
 
 // One shell (lowered: also degree lsh - 2 into lower).
 template <bool lowered = false>
-void project_cached(int lsh, double d, const Frame& F, double r, double alpha, int l, Scratch& s, double* P,
-                    double* lower = nullptr) {
+void project_cached(int lsh, double d, const Frame& F, double r, double rho, double alpha, int l, Scratch& s,
+                    double* P, double* lower = nullptr) {
   if constexpr (lowered) {
     const int deg[2] = {lsh, lsh - 2};
     double* const out[2] = {P, lower};
-    project_groups<2>(deg, d, F, r, alpha, l, s, out);
+    project_groups<2>(deg, d, F, r, rho, alpha, l, s, out);
   } else {
     const int deg[1] = {lsh};
     double* const out[1] = {P};
-    project_groups<1>(deg, d, F, r, alpha, l, s, out);
+    project_groups<1>(deg, d, F, r, rho, alpha, l, s, out);
   }
 }
+
+// A radial node r = mid + h of a rule on [mid - half, mid + half] (h = half x_i). Offsets from a point c near the
+// node (an envelope centre, a shell's distance from the ECP centre) are formed as (mid - c) + h, with a rounding
+// error of eps (|mid - c| + |r - c|), instead of r - c with eps r: for a tight function a few bohr from the ECP
+// centre (exponent p, envelope width 1/sqrt(p) << r) the integrand amplifies the error of r - c by p |r - c| (the
+// envelope) and by M / |r - c| (the polynomial), so r - c made every rule noisy at eps r sqrt(2 p) of the absolute
+// contributions (I54: up to 1e-12, while successive rules agreed by chance to the 1e-13 test).
+struct Node {
+  double r, mid, h;
+  double offset(double c) const { return (mid - c) + h; }
+};
 
 // One term c r^npow exp(E0 - p (r - r0)^2) of a radial weight (ECP term times the Gaussian factors of a, b).
 struct RTerm {
@@ -721,7 +744,8 @@ struct RTerm {
 }
 
 // Radial integral over [0, inf) of  sum_t c_t r^npow_t exp(E0_t - p_t (r - r0_t)^2) v(r)  for a vector v of nval
-// values; eval(r, f, fa, acc, absacc) adds f v(r) to acc and fa times a bound of |v(r)| to absacc (fa >= |f|). M
+// values; eval(node, f, fa, acc, absacc) adds f v(r) to acc and fa times a bound of |v(r)| to absacc (fa >= |f|),
+// r = node.r, offsets r - c as node.offset(c). M
 // bounds the polynomial degree of v. The interval is the union of the intervals where r^(M+npow) exp(-p (r-r0)^2)
 // exceeds exp(-60) of its maximum; Gauss-Legendre rules of 32, 64, ... (at most 32 << (levels-1)) points until two
 // agree to kRadTol of the largest absolute contribution plus atol (plateau: at the last level also if the last two
@@ -799,12 +823,12 @@ bool radial(const RTerm* terms, std::size_t nt, int M, int lower, double dext, s
     const std::size_t nx = X.size();  // 32 << lev, a multiple of the SIMD width
     double rr[32 << (kRadLevels - 1)], ff[32 << (kRadLevels - 1)], fa[32 << (kRadLevels - 1)];
     for (std::size_t i = 0; i < nx; i += static_cast<std::size_t>(simd::width)) {
-      const simd::vd r = simd::set1(mid) + simd::set1(half) * simd::load(X.data() + i);
+      const simd::vd h = simd::set1(half) * simd::load(X.data() + i), r = simd::set1(mid) + h;
       simd::vd f = simd::set1(0.0), af = simd::set1(0.0);
       for (std::size_t k = 0; k < nt; ++k) {
         const RTerm& t = terms[k];
         if (t.E0 < -1000.0 || t.coef == 0.0) continue;
-        const simd::vd d = r - simd::set1(t.r0);
+        const simd::vd d = simd::set1(mid - t.r0) + h;  // r - r0 without cancellation (Node)
         // exp(E0 - p d^2) = exp(-(p d^2 - E0)), E0 <= 0
         simd::vd e = simd::set1(t.coef) * kernel::exp_neg(simd::set1(t.p) * d * d - simd::set1(t.E0));
         if (t.npow == 1) e = e * r;
@@ -818,7 +842,7 @@ bool radial(const RTerm* terms, std::size_t nt, int M, int lower, double dext, s
     }
     for (std::size_t i = 0; i < nx; ++i) {
       if (fa[i] == 0.0) continue;
-      eval(rr[i], half * W[i] * ff[i], half * W[i] * fa[i], cur.data(), absv.data());
+      eval(Node{rr[i], mid, half * X[i]}, half * W[i] * ff[i], half * W[i] * fa[i], cur.data(), absv.data());
     }
     double floor_rel = 0.0;  // rounding floor relative to the absolute contributions (floor_level only)
     if (floor_level) *rfloor = floor_rel = rounding_floor(terms, nt, M, rr, fa, W.data(), nx);
@@ -1086,10 +1110,11 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         FQ.set(Qp, dQ);
         std::vector<double>& nd = s.v[4];  // angular integral at one radial node, then its absolute version
         nd.assign(2 * nval, 0.0);
-        auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
+        auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
+          const double r = node.r;
           rule.build(la + lb, 2.0 * q * dQ * r);
           std::fill(nd.begin(), nd.end(), 0.0);
-          const double rho = r - dQ;
+          const double rho = node.offset(dQ);
           for (std::size_t g = 0; g < rule.wt.size(); ++g) {
             const double X = rule.X[g], Y = rule.Y[g], z = rho - r * rule.W[g];
             double va[3], vb[3];
@@ -1139,20 +1164,21 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         Pa.assign(2 * nam, 0.0);
         Pb.assign(2 * nbm, 0.0);
         if constexpr (fused) Pl.resize(2 * nlm);
-        auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
+        auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
+          const double r = node.r;
           if (dA == 0.0) {
             const double rl = std::pow(r, la);
             const std::vector<double>& o = one_a[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nam; ++i) Pa[i] = rl * o[i];
           } else {
-            project_cached<side == 0>(la, dA, FA, r, al, l, s, Pa.data(), Pl.data());
+            project_cached<side == 0>(la, dA, FA, r, node.offset(dA), al, l, s, Pa.data(), Pl.data());
           }
           if (dB == 0.0) {
             const double rl = std::pow(r, lb);
             const std::vector<double>& o = one_b[static_cast<std::size_t>(l)];
             for (std::size_t i = 0; i < 2 * nbm; ++i) Pb[i] = rl * o[i];
           } else {
-            project_cached<side == 1>(lb, dB, FB, r, be, l, s, Pb.data(), Pl.data());
+            project_cached<side == 1>(lb, dB, FB, r, node.offset(dB), be, l, s, Pb.data(), Pl.data());
           }
           const auto add_product = [&](const double* pa_val, const double* pb_val, int nca, int ncb,
                                                   std::size_t off) {
@@ -1281,17 +1307,19 @@ void cart_block_deriv_impl(const ShellView& a, const ShellView& b, const ShellVi
         Vbp.resize(2 * static_cast<std::size_t>(nbp) * nm);
         Vb.resize(2 * static_cast<std::size_t>(nb) * nm);
         Vbm.resize(2 * nm * static_cast<std::size_t>(std::max(nbm, 1)));
-        auto eval = [&](double r, double f, double fa, double* acc, double* absacc) {
+        auto eval = [&](const Node& node, double f, double fa, double* acc, double* absacc) {
+          const double r = node.r;
           const auto project3 = [&](int lsh, double d, const Frame& F, double alpha, double* P1, double* P0,
                                     double* Pm) {
+            const double rho = node.offset(d);
             if (lsh > 0) {
               const int deg[3] = {lsh + 1, lsh, lsh - 1};
               double* const o[3] = {P1, P0, Pm};
-              project_groups<3>(deg, d, F, r, alpha, l, s, o);
+              project_groups<3>(deg, d, F, r, rho, alpha, l, s, o);
             } else {
               const int deg[2] = {1, 0};
               double* const o[2] = {P1, P0};
-              project_groups<2>(deg, d, F, r, alpha, l, s, o);
+              project_groups<2>(deg, d, F, r, rho, alpha, l, s, o);
             }
           };
           project3(la, dA, FA, al, Vap.data(), Va.data(), Vam.data());
