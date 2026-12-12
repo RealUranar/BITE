@@ -5,8 +5,13 @@
 //   d_x chi  = S_x R0 + S x R1
 //   d_xy chi = S_xy R0 + (S_x y + S_y x) R1 + S x y R2
 //   d_xx chi = S_xx R0 + 2 S_x x R1 + S (R1 + x^2 R2)
-// The polynomial and its derivatives are transformed to spherical once per point and shell; the
-// contractions then only differ in R0, R1, R2.
+// Third derivatives (deriv 3) also use R3 = sum_p c_p (-8 a_p^3) e_p; for axes i, j, k (u = x, y, z, d = Kronecker):
+//   d_ijk chi = S_ijk R0 + (S_ij u_k + S_ik u_j + S_jk u_i + S_i d_jk + S_j d_ik + S_k d_ij) R1
+//             + (S_i u_j u_k + S_j u_i u_k + S_k u_i u_j + S (d_ij u_k + d_ik u_j + d_jk u_i)) R2 + S u_i u_j u_k R3
+// (d3_out below). The polynomial and its derivatives are transformed to spherical once per point and shell; the
+// contractions then only differ in R0 .. R3. Orders 0 to 2 are compiled without any of the deriv-3 code
+// (if constexpr; the radial sums keep three entries per contraction there), so their results and code are
+// those of before deriv 3 existed.
 //
 // Vectorised over points: batches of simd::width points in the outer loop (the output rows of a batch are
 // written front to back), shells inner, exp by the vector exp of simd_exp.hpp. Every output element is the
@@ -37,6 +42,9 @@
 // cartesian polynomial 3 / 4 %.
 // shortcut: l > 6 (k functions and up) keeps the runtime-l loop; cart->sph at deriv 2 (about 5 %) is not
 // specialised further (no skipping of the known-zero cartesian derivative components).
+// shortcut: deriv 3 (third derivatives, 2026-12-12, for a GGA XC Hessian) shares the d0-d2 machinery and had no
+// speed pass of its own: known-zero cartesian third derivatives (l < 3) are multiplied out, cart->sph runs over all
+// 20 components, d3_out recomputes the Kronecker sums per function.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -143,6 +151,43 @@ constexpr Ijk cart_ijk(int l, int idx) {
   return {0, 0, 0};
 }
 
+/// 1D factors of a monomial for deriv 3: f[n] = d^n/dx^n x^I = I!/(I-n)! x^(I-n), n = 0..3, zero vector for n > I.
+/// fac1d_rt is the same with I known only at run time (same operations, so the same bits).
+template <int I>
+BITE_SIMD_INLINE void fac1d(const vd* p, vd* f) {
+  const vd zero = simd::set1(0.0);
+  f[0] = p[I];
+  if constexpr (I > 0) f[1] = simd::set1(I) * p[I - 1];
+  else f[1] = zero;
+  if constexpr (I > 1) f[2] = simd::set1(I * (I - 1)) * p[I - 2];
+  else f[2] = zero;
+  if constexpr (I > 2) f[3] = simd::set1(I * (I - 1) * (I - 2)) * p[I - 3];
+  else f[3] = zero;
+}
+BITE_SIMD_INLINE void fac1d_rt(int i, const vd* p, vd* f) {
+  const vd zero = simd::set1(0.0);
+  f[0] = p[i];
+  f[1] = i > 0 ? simd::set1(i) * p[i - 1] : zero;
+  f[2] = i > 1 ? simd::set1(i * (i - 1)) * p[i - 2] : zero;
+  f[3] = i > 2 ? simd::set1(i * (i - 1) * (i - 2)) * p[i - 3] : zero;
+}
+
+/// Third derivatives of cartesian component idx (components 10..19: xxx xxy xxz xyy xyz xzz yyy yyz yzz zzz) from
+/// the 1D factors of fac1d. Shared by both angular paths.
+template <int NC>
+BITE_SIMD_INLINE void cart_d3(const vd* fx, const vd* fy, const vd* fz, vd (*cart)[NC], int idx) {
+  cart[10][idx] = fx[3] * fy[0] * fz[0];
+  cart[11][idx] = fx[2] * fy[1] * fz[0];
+  cart[12][idx] = fx[2] * fy[0] * fz[1];
+  cart[13][idx] = fx[1] * fy[2] * fz[0];
+  cart[14][idx] = fx[1] * fy[1] * fz[1];
+  cart[15][idx] = fx[1] * fy[0] * fz[2];
+  cart[16][idx] = fx[0] * fy[3] * fz[0];
+  cart[17][idx] = fx[0] * fy[2] * fz[1];
+  cart[18][idx] = fx[0] * fy[1] * fz[2];
+  cart[19][idx] = fx[0] * fy[0] * fz[3];
+}
+
 /// Component Idx of the cartesian polynomial and its derivatives up to D: the operations of shell_ang_rt
 /// with i, j, k fixed.
 template <int D, int L, int NC, int Idx>
@@ -169,6 +214,13 @@ inline void cart_one(const vd* px, const vd* py, const vd* pz, vd (*cart)[NC]) {
       cart[8][Idx] = px[i] * dy * dz;
       if constexpr (k > 1) cart[9][Idx] = px[i] * py[j] * simd::set1(k) * simd::set1(k - 1) * pz[k - 2];
       else cart[9][Idx] = zero;
+      if constexpr (D >= 3) {
+        vd fx[4], fy[4], fz[4];
+        fac1d<i>(px, fx);
+        fac1d<j>(py, fy);
+        fac1d<k>(pz, fz);
+        cart_d3<NC>(fx, fy, fz, cart, Idx);
+      }
     }
   }
 }
@@ -177,18 +229,56 @@ inline void cart_all(const vd* px, const vd* py, const vd* pz, vd (*cart)[NC], s
   (cart_one<D, L, NC, static_cast<int>(I)>(px, py, pz, cart), ...);
 }
 
+/// Number of radial sums per contraction: R0, R1, R2 (and R3 for deriv 3).
+template <int D>
+inline constexpr int kNr = D >= 3 ? 4 : 3;
+
+/// Component index of the second derivative along axes a and b (4 + xx xy xz yy yz zz).
+constexpr int i2(int a, int b) { return a > b ? i2(b, a) : 4 + (a == 0 ? b : a == 1 ? 2 + b : 5); }
+
+/// Third derivative along axes A <= B <= C of function m (the formula of the file header, Kronecker terms resolved
+/// at compile time). S: angular part [comp][m], component S3 its third derivative; u = x, y, z; u2[i2(a, b) - 4] =
+/// u_a u_b; u3 = u_A u_B u_C.
+template <int A, int B, int C, int S3, int LD>
+BITE_SIMD_INLINE vd d3_out(const vd (*S)[LD], int m, const vd* u, const vd* u2, vd u3, vd R0, vd R1, vd R2, vd R3) {
+  static_assert(A <= B && B <= C);
+  const vd s0 = S[0][m];
+  vd t1 = S[i2(A, B)][m] * u[C] + S[i2(A, C)][m] * u[B] + S[i2(B, C)][m] * u[A];
+  vd t2 = S[1 + A][m] * u2[i2(B, C) - 4] + S[1 + B][m] * u2[i2(A, C) - 4] + S[1 + C][m] * u2[i2(A, B) - 4];
+  if constexpr (A == C) {  // xxx: 3 S_x (R1) and 3 S x (R2)
+    t1 += simd::set1(3.0) * S[1 + A][m];
+    t2 += simd::set1(3.0) * s0 * u[A];
+  } else if constexpr (A == B) {  // xxy: S_y and S y
+    t1 += S[1 + C][m];
+    t2 += s0 * u[C];
+  } else if constexpr (B == C) {  // xyy: S_x and S x
+    t1 += S[1 + A][m];
+    t2 += s0 * u[A];
+  }
+  return S[S3][m] * R0 + t1 * R1 + t2 * R2 + s0 * u3 * R3;
+}
+
 /// Value and derivatives of the contracted functions of one shell from the angular part S[comp][m]
-/// (nf functions per contraction) and the radial sums R (R0, R1, R2 per contraction), written to the batch
-/// buffer obuf[comp][column] at column col.
+/// (nf functions per contraction) and the radial sums R (kNr<D> per contraction: R0, R1, R2, R3), written to the
+/// batch buffer obuf[comp][column] at column col.
 template <int D, int LD>
 inline void shell_out(const vd (*S)[LD], int nf, vd x, vd y, vd z, const vd* R, int ncontr, vd* obuf, std::size_t nbf_out,
                       std::size_t col) {
-  constexpr int nc = ao_ncomp(D);
+  constexpr int nc = ao_ncomp(D), nr = kNr<D>;
+  [[maybe_unused]] vd u[3], u2[6], u3[10];
+  if constexpr (D >= 3) {
+    u[0] = x, u[1] = y, u[2] = z;
+    u2[0] = x * x, u2[1] = x * y, u2[2] = x * z, u2[3] = y * y, u2[4] = y * z, u2[5] = z * z;
+    u3[0] = u2[0] * x, u3[1] = u2[0] * y, u3[2] = u2[0] * z, u3[3] = u2[3] * x, u3[4] = u2[1] * z;
+    u3[5] = u2[5] * x, u3[6] = u2[3] * y, u3[7] = u2[3] * z, u3[8] = u2[5] * y, u3[9] = u2[5] * z;
+  }
   for (int k = 0; k < ncontr; ++k) {
     const std::size_t ck = col + static_cast<std::size_t>(k) * static_cast<std::size_t>(nf);
     vd* op[nc];  // writes straight into the batch buffer
     for (int c = 0; c < nc; ++c) op[c] = obuf + c * nbf_out + ck;
-    const vd R0 = R[3 * k], R1 = R[3 * k + 1], R2 = R[3 * k + 2];
+    const vd R0 = R[nr * k], R1 = R[nr * k + 1], R2 = R[nr * k + 2];
+    [[maybe_unused]] vd R3;
+    if constexpr (D >= 3) R3 = R[nr * k + 3];
     for (int m = 0; m < nf; ++m) {
       const vd s0 = S[0][m];
       op[0][m] = s0 * R0;
@@ -205,6 +295,18 @@ inline void shell_out(const vd (*S)[LD], int nf, vd x, vd y, vd z, const vd* R, 
           op[7][m] = S[7][m] * R0 + two * sy * y * R1 + s0 * (R1 + y * y * R2);
           op[8][m] = S[8][m] * R0 + (sy * z + sz * y) * R1 + s0 * y * z * R2;
           op[9][m] = S[9][m] * R0 + two * sz * z * R1 + s0 * (R1 + z * z * R2);
+          if constexpr (D >= 3) {
+            op[10][m] = d3_out<0, 0, 0, 10>(S, m, u, u2, u3[0], R0, R1, R2, R3);
+            op[11][m] = d3_out<0, 0, 1, 11>(S, m, u, u2, u3[1], R0, R1, R2, R3);
+            op[12][m] = d3_out<0, 0, 2, 12>(S, m, u, u2, u3[2], R0, R1, R2, R3);
+            op[13][m] = d3_out<0, 1, 1, 13>(S, m, u, u2, u3[3], R0, R1, R2, R3);
+            op[14][m] = d3_out<0, 1, 2, 14>(S, m, u, u2, u3[4], R0, R1, R2, R3);
+            op[15][m] = d3_out<0, 2, 2, 15>(S, m, u, u2, u3[5], R0, R1, R2, R3);
+            op[16][m] = d3_out<1, 1, 1, 16>(S, m, u, u2, u3[6], R0, R1, R2, R3);
+            op[17][m] = d3_out<1, 1, 2, 17>(S, m, u, u2, u3[7], R0, R1, R2, R3);
+            op[18][m] = d3_out<1, 2, 2, 18>(S, m, u, u2, u3[8], R0, R1, R2, R3);
+            op[19][m] = d3_out<2, 2, 2, 19>(S, m, u, u2, u3[9], R0, R1, R2, R3);
+          }
         }
       }
     }
@@ -269,6 +371,13 @@ BITE_SIMD_INLINE void shell_ang_rt(int l, bool sph, vd x, vd y, vd z, const vd* 
           cart[7][idx] = j > 1 ? px[i] * simd::set1(j) * simd::set1(j - 1) * py[j - 2] * pz[k] : zero;
           cart[8][idx] = px[i] * dy * dz;
           cart[9][idx] = k > 1 ? px[i] * py[j] * simd::set1(k) * simd::set1(k - 1) * pz[k - 2] : zero;
+          if constexpr (D >= 3) {
+            vd fx[4], fy[4], fz[4];
+            fac1d_rt(i, px, fx);
+            fac1d_rt(j, py, fy);
+            fac1d_rt(k, pz, fz);
+            cart_d3<kMaxCart>(fx, fy, fz, cart, idx);
+          }
         }
       }
     }
@@ -370,7 +479,7 @@ BITE_SIMD_INLINE void batch_loop(const Basis& basis, const std::size_t* shells, 
   constexpr int nc = ao_ncomp(D);
   const bool sph = basis.angular() == Angular::Spherical;
   const std::size_t plane = npts * nbf_out;
-  std::vector<vd>& radial = work.radial;  // R0, R1, R2 per contraction
+  std::vector<vd>& radial = work.radial;  // R0, R1, R2 (R3) per contraction
   std::vector<vd>& obuf = work.obuf;      // [comp][column] of one batch
   const int* const eplan = work.eplan.data();
   const unsigned char* const sreuse = work.sreuse.data();
@@ -402,13 +511,22 @@ BITE_SIMD_INLINE void batch_loop(const Basis& basis, const std::size_t* shells, 
 
       // radial sums; exp_of(p, a) gives exp(-a r^2) of primitive p, computed or taken from ecache
       vd* R = radial.data();
-      std::fill(R, R + 3 * sh.ncontr, zero);
+      std::fill(R, R + kNr<D> * sh.ncontr, zero);
       const auto radial_sums = [&](auto exp_of) BITE_LAMBDA_INLINE {
         for (int p = 0; p < sh.nprim; ++p) {
           const double a = sh.exps[p];
           const vd e = exp_of(p, a);
           if constexpr (D == 0) {
             for (int k = 0; k < sh.ncontr; ++k) R[3 * k] += simd::set1(sh.coefs[k * sh.nprim + p]) * e;
+          } else if constexpr (D >= 3) {
+            const vd e1 = simd::set1(-2.0 * a) * e, e2 = simd::set1(4.0 * a * a) * e, e3 = simd::set1(-8.0 * a * a * a) * e;
+            for (int k = 0; k < sh.ncontr; ++k) {
+              const vd c = simd::set1(sh.coefs[k * sh.nprim + p]);
+              R[4 * k] += c * e;
+              R[4 * k + 1] += c * e1;
+              R[4 * k + 2] += c * e2;
+              R[4 * k + 3] += c * e3;
+            }
           } else {
             const vd e1 = simd::set1(-2.0 * a) * e, e2 = simd::set1(4.0 * a * a) * e;
             for (int k = 0; k < sh.ncontr; ++k) {
@@ -471,7 +589,7 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
   drv::ThreadState& st = lease.get();
   if (!st.ao) st.ao = std::make_unique<AoWork>();
   AoWork& work = static_cast<AoWork&>(*st.ao);
-  work.radial.resize(3 * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
+  work.radial.resize(kNr<D> * static_cast<std::size_t>(std::max(1, basis.max_ncontr())));
   work.obuf.resize(nc * nbf_out);
   const std::size_t nslot = plan_exp(basis, shells, nsh, work);
   if (nslot > 0) {
@@ -488,7 +606,8 @@ void eval(const Basis& basis, const std::size_t* shells, std::size_t nsh, std::s
     case 0: return eval<0>(basis, shells, nsh, nbf_out, npts, pts, out);
     case 1: return eval<1>(basis, shells, nsh, nbf_out, npts, pts, out);
     case 2: return eval<2>(basis, shells, nsh, nbf_out, npts, pts, out);
-    default: throw std::invalid_argument("bite::ao_values: deriv must be 0, 1 or 2");
+    case 3: return eval<3>(basis, shells, nsh, nbf_out, npts, pts, out);
+    default: throw std::invalid_argument("bite::ao_values: deriv must be 0, 1, 2 or 3");
   }
 }
 
@@ -519,10 +638,12 @@ void ao_values(const Basis& basis, std::span<const std::size_t> shells, std::siz
 // has a coefficient of at most l!/(l-k)! and is at most r^(l-k); Cabs = 1 cartesian, the largest row sum of |C| of
 // the cart->sph table spherical), and q_m bounds every |d^gamma G / G|, |gamma| = m, with |x_i| <= r: the
 // derivative of exp(-a x^2) is (-sqrt a)^k H_k(sqrt a x) G, and |H_k| is below the polynomial with absolute
-// coefficients, giving q_0 = 1, q_1 = 2 a r, q_2 = 4 a^2 r^2 + 2 a. All terms are c a^j r^m G_p, which decrease
-// beyond sqrt(m / 2a) <= sqrt((l + deriv) / 2 amin), and are at most c a^j (m/2a)^(m/2) e^(-m/2) everywhere.
+// coefficients, giving q_0 = 1, q_1 = 2 a r, q_2 = 4 a^2 r^2 + 2 a, q_3 = 8 a^3 r^3 + 12 a^2 r (H_3 = 8t^3 - 12t; the
+// mixed orders give products of lower ones, (4 a^2 r^2 + 2 a) 2 a r and (2 a r)^3, both below q_3). All terms are
+// c a^j r^m G_p, which decrease beyond sqrt(m / 2a) <= sqrt((l + deriv) / 2 amin), and are at most
+// c a^j (m/2a)^(m/2) e^(-m/2) everywhere. The terms of orders 0..2 are those of before deriv 3 (same radii).
 std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int deriv) {
-  if (deriv < 0 || deriv > 2) throw std::invalid_argument("bite::ao_shell_radii: deriv must be 0, 1 or 2");
+  if (deriv < 0 || deriv > 3) throw std::invalid_argument("bite::ao_shell_radii: deriv must be 0, 1, 2 or 3");
   // the outward search below only ends once the bound drops under threshold
   if (!(threshold > 0.0) || !std::isfinite(threshold))
     throw std::invalid_argument("bite::ao_shell_radii: threshold must be finite and > 0");
@@ -533,7 +654,7 @@ std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int der
   };
   std::vector<double> radii(basis.nshell());
   std::vector<double> cmax;
-  std::vector<Term> terms[3];
+  std::vector<Term> terms[4];
   for (std::size_t s = 0; s < basis.nshell(); ++s) {
     const ShellView sh = basis.shell(s);
     cmax.assign(static_cast<std::size_t>(sh.nprim), 0.0);
@@ -567,17 +688,20 @@ std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int der
         const int mq = n - k;  // order of the Gaussian derivative
         if (mq == 0) terms[n].push_back({binom * sk, 0, sh.l - k});
         else if (mq == 1) terms[n].push_back({binom * sk * 2.0, 1, sh.l - k + 1});
-        else {
+        else if (mq == 2) {
           terms[n].push_back({binom * sk * 4.0, 2, sh.l - k + 2});
           terms[n].push_back({binom * sk * 2.0, 1, sh.l - k});
+        } else {
+          terms[n].push_back({binom * sk * 8.0, 3, sh.l - k + 3});
+          terms[n].push_back({binom * sk * 12.0, 2, sh.l - k + 1});
         }
       }
     }
     const auto bound = [&](double r) {
-      double V[3] = {0.0, 0.0, 0.0};  // sum_p cmax a^j exp(-a r^2)
+      double V[4] = {0.0, 0.0, 0.0, 0.0};  // sum_p cmax a^j exp(-a r^2)
       for (int p = 0; p < sh.nprim; ++p) {
-        const double e = std::exp(-sh.exps[p] * r * r), a = sh.exps[p], pa[3] = {1.0, a, a * a};
-        for (int j = 0; j <= 2; ++j) V[j] += cmax[p] * pa[j] * e;
+        const double e = std::exp(-sh.exps[p] * r * r), a = sh.exps[p], pa[4] = {1.0, a, a * a, a * a * a};
+        for (int j = 0; j <= 3; ++j) V[j] += cmax[p] * pa[j] * e;
       }
       double best = 0.0;
       for (int n = 0; n <= deriv; ++n) {
@@ -597,7 +721,7 @@ std::vector<double> ao_shell_radii(const Basis& basis, double threshold, int der
         for (const Term& t : terms[n]) {
           double v = 0.0;
           for (int p = 0; p < sh.nprim; ++p) {
-            const double a = sh.exps[p], pa[3] = {1.0, a, a * a};
+            const double a = sh.exps[p], pa[4] = {1.0, a, a * a, a * a * a};
             v += cmax[p] * pa[t.j] * std::pow(std::sqrt(t.m / (2.0 * a)), t.m) * std::exp(-0.5 * t.m);
           }
           acc += t.coef * v;

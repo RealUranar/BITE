@@ -27,17 +27,19 @@ using namespace bite::testing;
 
 namespace {
 
-constexpr int kDx[10] = {0, 1, 0, 0, 2, 1, 1, 0, 0, 0};
-constexpr int kDy[10] = {0, 0, 1, 0, 0, 1, 0, 2, 1, 0};
-constexpr int kDz[10] = {0, 0, 0, 1, 0, 0, 1, 0, 1, 2};
+constexpr int kDx[20] = {0, 1, 0, 0, 2, 1, 1, 0, 0, 0, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0};
+constexpr int kDy[20] = {0, 0, 1, 0, 0, 1, 0, 2, 1, 0, 0, 1, 0, 2, 1, 0, 3, 2, 1, 0};
+constexpr int kDz[20] = {0, 0, 0, 1, 0, 0, 1, 0, 1, 2, 0, 0, 1, 0, 1, 2, 0, 1, 2, 3};
 
-// d^o/dx^o [ x^i exp(-a x^2) ], o = 0..2
+// d^o/dx^o [ x^i exp(-a x^2) ], o = 0..3
 double f1d(int i, double a, double x, int o) {
   const double e = std::exp(-a * x * x);
   auto pw = [&](int n) { return n < 0 ? 0.0 : std::pow(x, n); };
   if (o == 0) return pw(i) * e;
   if (o == 1) return (i * pw(i - 1) - 2 * a * pw(i + 1)) * e;
-  return (i * (i - 1.0) * pw(i - 2) - 2 * a * (2 * i + 1.0) * pw(i) + 4 * a * a * pw(i + 2)) * e;
+  if (o == 2) return (i * (i - 1.0) * pw(i - 2) - 2 * a * (2 * i + 1.0) * pw(i) + 4 * a * a * pw(i + 2)) * e;
+  return (i * (i - 1.0) * (i - 2.0) * pw(i - 3) - 6 * a * i * i * pw(i - 1) + 12 * a * a * (i + 1.0) * pw(i + 1) -
+          8 * a * a * a * pw(i + 3)) * e;
 }
 
 struct RefShell {
@@ -175,7 +177,7 @@ void check_basis(const std::string& what, const Basis& b, std::uint64_t seed) {
   const std::vector<double> pt = points_around(b, rng, 300);
   const std::size_t np = pt.size() / 3, nbf = b.nbf();
   const ref::CintEnv ce({&b});
-  for (int deriv = 0; deriv <= 2; ++deriv) {
+  for (int deriv = 0; deriv <= 3; ++deriv) {
     std::vector<double> ours(static_cast<std::size_t>(ao_ncomp(deriv)) * np * nbf, -7.0);
     ao_values(b, np, pt.data(), deriv, ours.data());
     compare_ao(what, ours, ref_ao(ce, {}, np, pt, deriv), np, nbf, deriv);
@@ -185,9 +187,9 @@ void check_basis(const std::string& what, const Basis& b, std::uint64_t seed) {
   for (std::size_t s = b.nshell(); s-- > 0;) if (s % 3 != 1) list.push_back(s);
   list.push_back(0);
   const std::size_t ncol = ao_nbf(b, list);
-  std::vector<double> ours(static_cast<std::size_t>(ao_ncomp(2)) * np * ncol, -7.0);
-  ao_values(b, list, np, pt.data(), 2, ours.data());
-  compare_ao(what + " shell list", ours, ref_ao(ce, list, np, pt, 2), np, ncol, 2);
+  std::vector<double> ours(static_cast<std::size_t>(ao_ncomp(3)) * np * ncol, -7.0);
+  ao_values(b, list, np, pt.data(), 3, ours.data());
+  compare_ao(what + " shell list", ours, ref_ao(ce, list, np, pt, 3), np, ncol, 3);
 }
 
 void molecule(const std::string& name, const std::vector<Atom>& atoms, const char* basis, bool cart_too = true) {
@@ -292,7 +294,7 @@ TEST_CASE("ao_shell_radii: reference values outside the radius are below the thr
     const ref::CintEnv ce({&b});
     std::mt19937_64 rng(77);
     bite::testing::uniform_real_distribution<double> u(-1.0, 1.0), ulog(-6.0, 1.0);
-    for (int deriv = 0; deriv <= 2; ++deriv)
+    for (int deriv = 0; deriv <= 3; ++deriv)
       for (double thr : {1e-4, 1e-8, 1e-12}) {
         const std::vector<double> R = ao_shell_radii(b, thr, deriv);
         REQUIRE(R.size() == b.nshell());
