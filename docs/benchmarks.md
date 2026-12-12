@@ -2020,3 +2020,59 @@ lists 0.980 to 0.986 (faster), water18 `buf @1t` 1.021 [1.007, 1.035] at 1 threa
 (def2-TZVP d2 lists 1.024 [1.018, 1.031]), so these are code placement on Skylake-SP, not the change.
 Raw rounds: `bench/20261212-031744-s614-ab2-t1`, `bench/20261212-031745-s614-ab2-t8`,
 `bench/20261212-034018-s614-placebo-t1`, first version `bench/20261212-024145-s614-ab-t1`, `-024753-s614-ab-t8`.
+
+## AKL007, 2026-12-12: `StoredJK::contract` row kernels in vector lanes, AVX-512 clones (i63, backlog row 13)
+
+Question (`audit/PROF_W15.md`, candidate 1): the dot kernels of `row_one` take 39 % of the NoSpherA2 XCW P1_test
+profile; can they run faster without changing the results? The disassembly of the I46 kernels showed mostly scalar
+FMAs and heavy stack traffic (16 vector registers for up to 36 accumulators). A line-level gperftools profile of a
+first version with the K updates in lanes (P1_test J + K, 1 thread; `scratch-i63/prof_lines.py`: the leaf pc mapped
+to the first non-helper line of `stored_jk.cpp`) put about 20 % of the contraction samples in the per-ket screening
+test and ket load, 33 % in J (dot product, its reduction, the `Jb` update), 30 % in the K arithmetic and 13 % in the
+K scatter; the J reduction and the screening branch were changed next.
+
+Change (`row_one` only: one symmetric density, values in memory): every accumulator keeps its operations and their
+order, but independent accumulators share four-double vectors (GNU vector extension, a plain array elsewhere):
+J's four dot-product partial sums with four bra rows reduced at a time (their `(s0 + s1) + (s2 + s3)` in lanes)
+and one vector add to `Jb`; the tail of the dot product enters lane 0 with zeros in lanes 1-3 (adds +-0 to sums that
+are never -0); J column sums over c d; K[a][d], K[b][d] over d (block rows), K[a][c], K[b][c] over c (block columns
+gathered). The screening test runs over all kets of the row first and writes the survivors to a list (no
+data-dependent branch per ket). Whole-vector loads at the end of a block read up to 3 doubles past it: the value
+store has 3 doubles of zero padding. On x86-64 (clang / GCC) an x86-64-v4 clone of `row_one` (`target` attribute;
+clang's x86-64-v4 tuning keeps 256-bit vectors, GCC gets `prefer-vector-width=256`) is chosen once by CPUID + XCR0;
+same source and operations, so bit-identical. A first clone with plain `avx512f,...` features used 512-bit FMAs:
+1.04 faster at 1 thread but 1.13 slower at 8 threads (clock license). CMake option `BITE_AVX512_DISPATCH` (default
+`ON`) removes the clone. GCC 11.5 compiles the file with and without `-march=x86-64-v3` (clones present, no
+warnings).
+
+Results: all 110 outputs of the I41 comparison set (water cc-pVTZ, benzene / decane / P1_test def2-SVP, ethane
+def2-TZVP; J, K, J + K, screening off, difference density, two non-symmetric densities; 1 and 8 threads) are
+bit-identical to integration-w14 (3b7be6d), for the default build (AVX-512 clone on this CPU) and for a build
+with `BITE_AVX512_DISPATCH=OFF`; 1 and 8 threads bit-identical. NoSpherA2 P1_test output files (fchk, wfn, tscb,
+log) byte-identical to the base build.
+
+Quick runs (AKL008 shared, n = 4-5, P1_test J + K, minimum, against the I46 kernels compiled for x86-64-v3):
+AVX-512 clone alone 0.94-0.95 (1 and 8 threads, core and difference density); vector lanes and screening list
+alone 0.82-0.87; both 0.80-0.83. Tried and not kept:
+J summed per bra row over all kets in four lanes and reduced once per row (not bit-identical, worst 2.0e-15
+relative): 0.98 of the kept version, i.e. the bit-identical version has 92 % of its speed-up.
+
+`ab.sh`, AKL011 exclusive node, n = 10, old = integration-w14 3b7be6d, `bench/20261212-104112-i63-sjk`; new / old
+with 95 % interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| J + K P1_test def2-SVP | 0.850 [0.847, 0.854] (0.961 -> 0.816 s) | 0.846 [0.839, 0.853] (0.134 -> 0.113 s) |
+| J + K dD 1e-6 P1_test def2-SVP | 0.809 [0.806, 0.813] (0.498 -> 0.402 s) | 0.815 [0.811, 0.820] (0.0715 -> 0.0581 s) |
+| J + K benzene def2-SVP | 0.855 [0.846, 0.864] | 0.885 [0.881, 0.890] |
+| J + K water cc-pVTZ | 0.871 [0.864, 0.878] | 0.935 [0.901, 0.969] |
+| K only benzene / water | 0.898 / 0.869 | 0.924 / 0.963 (no difference) |
+| J only benzene / water | 0.982 / 0.932 | 0.965 / 1.025 (no difference) |
+| `nonsymmetric_k`, symmetric D, benzene / water | 0.881 / 0.871 | 0.917 / 0.936 |
+| `nonsymmetric_k`, two non-symmetric D (unchanged path) | 0.992-0.996, no difference | 0.990-0.996, no difference |
+
+18 of 24 rows faster, 6 no difference, none slower.
+
+NoSpherA2 XCW P1_test (def2-SVP, 8 threads, `-cpus 8`), prof recipe of `audit/PROF_W15.md` without the profiler
+(Release `-g`, BITE copied into the consumer source), base = integration-w14, one Slurm job on AKL008 (shared, 16
+cpus), n = 5 interleaved: wall 12.97 s (12.85-13.16) -> 12.11 s (12.05-12.21), paired ratio 0.934 [0.919, 0.949].
