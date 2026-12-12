@@ -252,7 +252,8 @@ BITE_API int bite_ecp_hessian(const bite_basis* basis, const bite_ecp_centers* c
 /* Per-atom ECP derivative matrices for CPHF right-hand sides (bite::ecp_deriv_atoms): out[k][x][mu][nu] =
  * dU_mn/dR_{atoms[k],x} (functions and ECP centres of the atom move), row-major, nout >= 3*natoms_list*nbf^2,
  * exactly symmetric in mu, nu. shell_atom and natom as bite_ecp_gradient; atoms[natoms_list] in [0, natom), any
- * order, repeats allowed. No screening. Shells must have l <= 10. */
+ * order, repeats allowed; every shell atom and ECP centre atom must be < natom (checked, as bite_ecp_gradient).
+ * No screening. Shells must have l <= 10. */
 BITE_API int bite_ecp_deriv_atoms(const bite_basis* basis, const bite_ecp_centers* centers,
                                  const int64_t* shell_atom, int64_t natom, const int64_t* atoms,
                                  int64_t natoms_list, double* out, int64_t nout, const bite_exec_options* opts);
