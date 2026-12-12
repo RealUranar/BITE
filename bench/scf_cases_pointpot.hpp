@@ -65,6 +65,19 @@ void scf_cases_pointpot(Ctx& c) {
                  for (std::size_t g = 0; g < np; g += k)
                    contract_point_potential(plan, k, P.data() + 3 * g, F.data() + g * n, G + g * n, opt_nt(nt));
                }, {});
+    // PointPotentialPlan budget_bytes: half of the pair data (the other half is rebuilt per call) against all of them
+    {
+      const PointPotentialPlan full(b), none(b, false, {}, 0);
+      const PointPotentialPlan half(b, false, {}, (full.memory_bytes() - none.memory_bytes()) / 2);
+      for (std::size_t k : {8, 64})
+        for (const auto& [label, pl] : {std::pair<const char*, const PointPotentialPlan*>{"unlimited", &full},
+                                        {"half budget", &half}})
+          scf_case(c, std::string("pointpot plan budget contract benzene/def2-SVP 512pt in ") + std::to_string(k) + "pt, " + label,
+                   np * n, static_cast<double>(np), "pt", {1, 8}, [&, pl = pl](int nt, double* G) {
+                     for (std::size_t g = 0; g < np; g += k)
+                       contract_point_potential(*pl, k, P.data() + 3 * g, F.data() + g * n, G + g * n, opt_nt(nt));
+                   }, {});
+    }
     for (std::size_t k : {8, 64})
       scf_case(c, "pointpot small calls gradient benzene/def2-SVP 512pt in " + std::to_string(k) + "pt", 3 * np,
                static_cast<double>(np), "pt", {1, 8}, [&](int nt, double* out) {

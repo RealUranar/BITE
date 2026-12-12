@@ -40,6 +40,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -111,12 +112,26 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
 /// stay per call (ExecOptions of each call). Immutable after construction: one plan may be used by several threads
 /// at once. Move-only; a moved-from plan is empty (valid() false): its accessors basis() and the overloads below
 /// throw std::invalid_argument, has_gradient() is false and memory_bytes() 0. Assign a new plan to reuse it.
-/// C ABI: bite_point_potential_plan_* (bite.h), without the gradient data. There is no memory cap option.
+/// C ABI: bite_point_potential_plan_* (bite.h), without the gradient data; _create_with_budget takes budget_bytes.
+///
+/// MEMORY. What the plan holds is dominated by the pair data: per shell pair the Hermite -> AO matrix E
+/// (nprim_a * nprim_b * nherm(la + lb) * nrows doubles, nrows padded to 4) with the primitive-pair arrays and 1-D
+/// tables beside it (and Eu for general contractions); the gradient data add several times more. The pair
+/// envelopes (a few doubles per pair) and the basis copy are small. budget_bytes (name and type of
+/// StoredJK::create) caps the bytes of the pair data: the plan keeps those of the FIRST pairs of the packed order
+/// (i >= j, i-major, the order of the calls' own pair loop) that fit, and every call builds the remaining pairs on
+/// the fly exactly like the overloads without a plan. Both ways use the same builder, so results are
+/// BIT-IDENTICAL to the unlimited plan and to the calls without a plan for every budget, thread count, omega and
+/// screening; only the time grows with the share of rebuilt pairs (budget 0: about the time of the calls without a
+/// plan). The budget covers the pair data and their views, i.e. memory_bytes() minus the always kept pair
+/// envelopes; the kept prefix never exceeds it and does not depend on opt.nthreads. Default: unlimited.
 class PointPotentialPlan {
  public:
   /// with_gradient: also build the derivative pair data for contract_point_potential_gradient (then every shell
-  /// l must be <= 9, else std::invalid_argument). opt.nthreads is used for the construction only.
-  explicit PointPotentialPlan(const Basis& basis, bool with_gradient = false, const ExecOptions& opt = {});
+  /// l must be <= 9, else std::invalid_argument; the budget covers both kinds, kept for the same prefix of
+  /// pairs). opt.nthreads is used for the construction only.
+  explicit PointPotentialPlan(const Basis& basis, bool with_gradient = false, const ExecOptions& opt = {},
+                              std::size_t budget_bytes = std::numeric_limits<std::size_t>::max());
   ~PointPotentialPlan();
   PointPotentialPlan(PointPotentialPlan&&) noexcept;
   PointPotentialPlan& operator=(PointPotentialPlan&&) noexcept;
@@ -128,9 +143,14 @@ class PointPotentialPlan {
   /// std::invalid_argument for a moved-from plan.
   const Basis& basis() const;
   bool has_gradient() const noexcept;
-  /// Bytes held by the pair data (about the sum of the per-call chunks of the overloads without a plan; the
-  /// gradient data add several times more).
-  std::size_t memory_bytes() const noexcept;  ///< 0 for a moved-from plan
+  /// Bytes actually held: the allocated pair data and their views plus the pair envelopes (about the sum of the
+  /// per-call chunks of the overloads without a plan for the full plan; the gradient data add several times
+  /// more). Without a budget all pairs are held. 0 for a moved-from plan.
+  std::size_t memory_bytes() const noexcept;
+  /// Number of shell pairs (i >= j) and how many of them (the first ones) the plan holds pair data for; 0 for a
+  /// moved-from plan. cached_pairs() == num_pairs() without a budget.
+  std::size_t num_pairs() const noexcept;
+  std::size_t cached_pairs() const noexcept;
 
   struct Impl;  ///< implementation detail (opaque)
 

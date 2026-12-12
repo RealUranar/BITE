@@ -878,6 +878,53 @@ TEST_CASE("capi: fit info carries the note; a single error channel") {
   CHECK(std::string(bite_last_error()).find("basis") != std::string::npos);
 }
 
+TEST_CASE("capi: point-potential plan with a budget is bit-identical to the unlimited plan; memory_bytes is the size held") {
+  const BasisSet svp = load("def2-svp");
+  const Basis basis = make_basis(water(), svp, Angular::Spherical);
+  const std::size_t nbf = basis.nbf();
+  const Vec xyz = {0.0, 0.1, 0.0, 1.3, 0.2, 0.3, 0.5, -0.5, 0.8};
+  constexpr int64_t npts = 3;
+  Vec F(npts * nbf);
+  for (std::size_t i = 0; i < F.size(); ++i) F[i] = static_cast<double>(i % 13) / 5.0 - 0.7;
+  CBasis cb;
+  REQUIRE(create_basis(cb, basis) == BITE_OK);
+  const auto make = [&](int64_t budget) {
+    bite_point_potential_plan* raw = nullptr;
+    const int rc = budget < -1 ? bite_point_potential_plan_create(&raw, cb.h, nullptr)
+                               : bite_point_potential_plan_create_with_budget(&raw, cb.h, budget, nullptr);
+    REQUIRE(rc == BITE_OK);
+    return std::unique_ptr<bite_point_potential_plan, decltype(&bite_point_potential_plan_destroy)>(
+        raw, bite_point_potential_plan_destroy);
+  };
+  const auto bytes_of = [](const bite_point_potential_plan* p) {
+    int64_t b = -1;
+    REQUIRE(bite_point_potential_plan_memory_bytes(p, &b) == BITE_OK);
+    return b;
+  };
+  const auto full = make(-2), none = make(0);
+  const int64_t data = bytes_of(full.get()) - bytes_of(none.get());
+  REQUIRE(data > 0);
+  CHECK(bytes_of(make(INT64_MAX).get()) == bytes_of(full.get()));
+  Vec G0(npts * nbf), A0(npts * nbf * nbf);
+  REQUIRE(bite_point_potential_plan_contract(full.get(), npts, xyz.data(), F.data(), len(F), G0.data(), len(G0), nullptr) == BITE_OK);
+  REQUIRE(bite_point_potential_plan_evaluate(full.get(), npts, xyz.data(), A0.data(), len(A0), nullptr) == BITE_OK);
+  for (int64_t budget : {int64_t{0}, int64_t{1000}, data / 2, data - 1}) {
+    CAPTURE(budget);
+    const auto p = make(budget);
+    CHECK(bytes_of(p.get()) - bytes_of(none.get()) <= budget);
+    CHECK(bytes_of(p.get()) <= bytes_of(full.get()));
+    Vec G(G0.size()), A(A0.size());
+    REQUIRE(bite_point_potential_plan_contract(p.get(), npts, xyz.data(), F.data(), len(F), G.data(), len(G), nullptr) == BITE_OK);
+    REQUIRE(bite_point_potential_plan_evaluate(p.get(), npts, xyz.data(), A.data(), len(A), nullptr) == BITE_OK);
+    CHECK(std::memcmp(G.data(), G0.data(), G.size() * sizeof(double)) == 0);
+    CHECK(std::memcmp(A.data(), A0.data(), A.size() * sizeof(double)) == 0);
+  }
+  bite_point_potential_plan* raw = reinterpret_cast<bite_point_potential_plan*>(0x1);
+  CHECK(bite_point_potential_plan_create_with_budget(&raw, cb.h, -1, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(raw == nullptr);
+  CHECK(bite_point_potential_plan_create_with_budget(nullptr, cb.h, 0, nullptr) == BITE_ERR_INVALID_ARGUMENT);
+}
+
 TEST_CASE("capi: point-potential plan equals the C++ plan and the basis calls bit for bit; error paths") {
   const BasisSet svp = load("def2-svp");
   const Basis basis = make_basis(water(), svp, Angular::Spherical);

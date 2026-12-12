@@ -233,12 +233,18 @@ BITE_API int bite_contract_point_potential(const bite_basis* basis, int64_t npts
  * basis (the bite_basis may be destroyed afterwards) and is immutable: one plan may be used by several threads at
  * once. opts of create: only nthreads is used (construction); omega and screening stay per call (opts of every
  * evaluate / contract). Results are BIT-IDENTICAL to bite_point_potential / bite_contract_point_potential with the
- * plan's basis, for every omega, screening and thread count. The plan holds the pair data of every shell pair and
- * has no memory cap (the C++ plan has no memory option); bite_point_potential_plan_memory_bytes reports the bytes.
+ * plan's basis, for every omega, screening and thread count. bite_point_potential_plan_create holds the pair data
+ * of every shell pair; _create_with_budget caps the bytes of the pair data at budget_bytes (>= 0, as in
+ * bite_stored_jk_create): the plan keeps the pair data of the first shell pairs that fit and every call builds the
+ * rest on the fly, with BIT-IDENTICAL results for every budget (only slower; 0 keeps none). The pair envelopes are
+ * always kept. bite_point_potential_plan_memory_bytes reports the bytes actually held (never more than
+ * budget_bytes plus the envelopes).
  * Calling any function with a destroyed plan is undefined behaviour (not detectable); destroy(NULL) is a no-op. */
 typedef struct bite_point_potential_plan bite_point_potential_plan; /* opaque, immutable */
 BITE_API int bite_point_potential_plan_create(bite_point_potential_plan** out, const bite_basis* basis,
                                               const bite_exec_options* opts);
+BITE_API int bite_point_potential_plan_create_with_budget(bite_point_potential_plan** out, const bite_basis* basis,
+                                                          int64_t budget_bytes, const bite_exec_options* opts);
 BITE_API int bite_point_potential_plan_destroy(bite_point_potential_plan* plan);
 /* nbf of the plan's basis, and the bytes held by its pair data (per-thread arenas: depends on the nthreads of
  * create). */

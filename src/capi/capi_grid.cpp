@@ -120,15 +120,33 @@ int bite_contract_point_potential(const bite_basis* basis, int64_t npts, const d
   });
 }
 
+namespace {
+int plan_create(bite_point_potential_plan** out, const bite_basis* basis, const bite_exec_options* opts,
+                std::size_t budget) {
+  const bite::Basis& b = B(basis);
+  const bite::ExecOptions op = exec_of(opts);
+  require(op.nthreads <= bite::max_nthreads, "nthreads exceeds bite::max_nthreads");
+  *out = new bite_point_potential_plan{bite::PointPotentialPlan(b, false, op, budget)};
+  return BITE_OK;
+}
+}  // namespace
+
 int bite_point_potential_plan_create(bite_point_potential_plan** out, const bite_basis* basis,
                                      const bite_exec_options* opts) {
   if (out) *out = nullptr;
   return guard([&] {
     require(out != nullptr, "out is NULL");
-    const bite::Basis& b = B(basis);
-    const bite::ExecOptions op = exec_of(opts);
-    require(op.nthreads <= bite::max_nthreads, "nthreads exceeds bite::max_nthreads");
-    *out = new bite_point_potential_plan{bite::PointPotentialPlan(b, false, op)};
+    plan_create(out, basis, opts, std::numeric_limits<std::size_t>::max());
+  });
+}
+
+int bite_point_potential_plan_create_with_budget(bite_point_potential_plan** out, const bite_basis* basis,
+                                                 int64_t budget_bytes, const bite_exec_options* opts) {
+  if (out) *out = nullptr;
+  return guard([&] {
+    require(out != nullptr, "out is NULL");
+    require(budget_bytes >= 0, "budget_bytes is negative");
+    plan_create(out, basis, opts, static_cast<std::size_t>(budget_bytes));
   });
 }
 
