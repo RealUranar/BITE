@@ -124,7 +124,8 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
 /// BIT-IDENTICAL to the unlimited plan and to the calls without a plan for every budget, thread count, omega and
 /// screening; only the time grows with the share of rebuilt pairs (budget 0: about the time of the calls without a
 /// plan). The budget covers the pair data and their views, i.e. memory_bytes() minus the always kept pair
-/// envelopes; the kept prefix never exceeds it and does not depend on opt.nthreads. Default: unlimited.
+/// envelopes; the kept prefix never exceeds it and does not depend on opt.nthreads. Default: unlimited, where the
+/// pair data are built into one arena per build thread as before (their size then depends on opt.nthreads).
 class PointPotentialPlan {
  public:
   /// with_gradient: also build the derivative pair data for contract_point_potential_gradient (then every shell

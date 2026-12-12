@@ -427,7 +427,10 @@ TEST_CASE("PointPotentialPlan budget_bytes: bit-identical to the unlimited plan 
     CHECK(full.cached_pairs() == full.num_pairs());
     CHECK(none.cached_pairs() == 0);
     CHECK(none.memory_bytes() < full.memory_bytes());
-    const std::size_t data = full.memory_bytes() - none.memory_bytes();  // pair data and views of every pair
+    // pair data and views of every pair, held per pair as under any finite budget
+    const PointPotentialPlan big(b, true, {}, ~std::size_t{0} - 1);
+    CHECK(big.cached_pairs() == big.num_pairs());
+    const std::size_t data = big.memory_bytes() - none.memory_bytes();
     std::vector<std::size_t> limits{0, 1000, data / 8, data / 2, data - 1, data, ~std::size_t{0}};
     std::size_t prev_cached = 0;
     for (std::size_t limit : limits) {
@@ -469,7 +472,8 @@ TEST_CASE("PointPotentialPlan budget_bytes: partial plan equals the calls withou
   } chunk_reset;
   drv::set_point_potential_chunk_doubles(4096);
   const PointPotentialPlan full(b), none(b, false, {}, 0);
-  const PointPotentialPlan half(b, false, {}, (full.memory_bytes() - none.memory_bytes()) / 2);
+  const PointPotentialPlan big(b, false, {}, ~std::size_t{0} - 1);
+  const PointPotentialPlan half(b, false, {}, (big.memory_bytes() - none.memory_bytes()) / 2);
   CHECK(half.cached_pairs() > 0);
   CHECK(half.cached_pairs() < half.num_pairs());
   const Vec pts{0.3, -0.2, 0.9, 1.5, 0.4, -1.1};

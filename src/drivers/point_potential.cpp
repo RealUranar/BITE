@@ -43,8 +43,8 @@ struct PointPotentialPlan::Impl {
   Basis basis;
   drv::ctr::Shells S;  // views into basis (Impl is never moved: it lives behind a unique_ptr)
   std::vector<drv::PairEnvelope> env;
-  // The pair data of the first pd.size() packed pairs (all of them without a budget), each pair in a workspace of
-  // its own sized to the pair (store[k]); the other pairs are built per call like the calls without a plan.
+  // The pair data of the first pd.size() packed pairs (all of them without a budget); the other pairs are built per
+  // call like the calls without a plan. Storage: per-thread arenas (no budget) or one workspace per pair (budget).
   std::vector<kernel::Workspace> store;
   std::vector<kernel::ShellPairData> pd;
   std::vector<kernel::ShellPairData> deriv;  // empty unless built with_gradient, else same length as pd
@@ -589,13 +589,15 @@ PointPotentialPlan::Impl::Impl(const Basis& b, bool with_gradient, const ExecOpt
       ++ncache;
     }
   }
-  store.resize(ncache);
+  // Unlimited: one growing arena per build thread, as before the budget existed (consecutive pairs adjacent in
+  // memory, no estimate slack). With a budget: one workspace per pair, so that the size held is known per pair.
+  store.resize(capped ? ncache : static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
   pd.resize(ncache);
   deriv.resize(with_gradient ? ncache : 0);
-  drv::parallel_for(ncache, opt.nthreads, [&](size_t k, ThreadState&) {
+  drv::parallel_for(ncache, opt.nthreads, [&](size_t k, ThreadState& st) {
     const size_t i = row[k], j = k - packed(i, 0);
-    store[k] = Workspace(est_doubles(k));
-    Workspace& ws = store[k];
+    if (capped) store[k] = Workspace(est_doubles(k));
+    Workspace& ws = store[capped ? k : static_cast<size_t>(st.tid)];
     pd[k] = kernel::make_shell_pair_data(S.v[i], S.v[j], S.ang, ws);
     if (with_gradient) {
       deriv[k] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang, kGradNeed, ws).dab;

@@ -902,9 +902,8 @@ TEST_CASE("capi: point-potential plan with a budget is bit-identical to the unli
     return b;
   };
   const auto full = make(-2), none = make(0);
-  const int64_t data = bytes_of(full.get()) - bytes_of(none.get());
+  const int64_t data = bytes_of(make(INT64_MAX).get()) - bytes_of(none.get());  // every pair, held per pair
   REQUIRE(data > 0);
-  CHECK(bytes_of(make(INT64_MAX).get()) == bytes_of(full.get()));
   Vec G0(npts * nbf), A0(npts * nbf * nbf);
   REQUIRE(bite_point_potential_plan_contract(full.get(), npts, xyz.data(), F.data(), len(F), G0.data(), len(G0), nullptr) == BITE_OK);
   REQUIRE(bite_point_potential_plan_evaluate(full.get(), npts, xyz.data(), A0.data(), len(A0), nullptr) == BITE_OK);
@@ -912,7 +911,6 @@ TEST_CASE("capi: point-potential plan with a budget is bit-identical to the unli
     CAPTURE(budget);
     const auto p = make(budget);
     CHECK(bytes_of(p.get()) - bytes_of(none.get()) <= budget);
-    CHECK(bytes_of(p.get()) <= bytes_of(full.get()));
     Vec G(G0.size()), A(A0.size());
     REQUIRE(bite_point_potential_plan_contract(p.get(), npts, xyz.data(), F.data(), len(F), G.data(), len(G), nullptr) == BITE_OK);
     REQUIRE(bite_point_potential_plan_evaluate(p.get(), npts, xyz.data(), A.data(), len(A), nullptr) == BITE_OK);
