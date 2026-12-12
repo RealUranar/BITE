@@ -199,8 +199,9 @@ BITE_API int bite_pnucp(const bite_basis* basis, int64_t ncharge, const double* 
                        double* out, int64_t nout, const bite_exec_options* opts);
 
 /* ---- basis functions and potentials on grid points ------------------------------------------- */
-/* Points are xyz[3*npts], in bohr. AO output is [component][point][function] with 1, 4 or 10
- * components for deriv 0, 1 or 2 (value, x/y/z, then xx/xy/xz/yy/yz/zz). The subset form packs
+/* Points are xyz[3*npts], in bohr. AO output is [component][point][function] with 1, 4, 10 or 20
+ * components for deriv 0, 1, 2 or 3 (value, x/y/z, then xx/xy/xz/yy/yz/zz, then
+ * xxx/xxy/xxz/xyy/xyz/xzz/yyy/yyz/yzz/zzz). The subset form packs
  * columns in the order of shells[nshell]; repeats are allowed. The AO drivers are serial. */
 BITE_API int bite_ao_values(const bite_basis* basis, int64_t npts, const double* xyz, int deriv,
                             double* out, int64_t nout, const bite_exec_options* opts);

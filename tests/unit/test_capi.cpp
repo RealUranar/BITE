@@ -103,7 +103,15 @@ TEST_CASE("capi: AO grid, point potentials and pnucp match C++ bit for bit") {
   REQUIRE(bite_ao_values(cb.h, npts, xyz.data(), 2, actual.data(), len(actual), nullptr) == BITE_OK);
   CHECK(same(expected, actual));
   CHECK(bite_ao_values(cb.h, 0, nullptr, 0, nullptr, 0, nullptr) == BITE_OK);
-  CHECK(bite_ao_values(cb.h, npts, xyz.data(), 3, actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_ao_values(cb.h, npts, xyz.data(), 4, actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(bite_ao_values(cb.h, npts, xyz.data(), -1, actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
+  // deriv 3: 20 components
+  CHECK(bite_ao_values(cb.h, npts, xyz.data(), 3, actual.data(), len(actual), nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  expected.resize(20 * npts * basis.nbf());
+  actual.resize(expected.size());
+  ao_values(basis, npts, xyz.data(), 3, expected.data());
+  REQUIRE(bite_ao_values(cb.h, npts, xyz.data(), 3, actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
 
   const std::size_t shell_list[] = {1, 0, 1};
   const int64_t c_shell_list[] = {1, 0, 1};
@@ -120,6 +128,10 @@ TEST_CASE("capi: AO grid, point potentials and pnucp match C++ bit for bit") {
   actual.resize(expected.size());
   REQUIRE(bite_ao_shell_radii(cb.h, 1e-10, 2, actual.data(), len(actual), nullptr) == BITE_OK);
   CHECK(same(expected, actual));
+  expected = ao_shell_radii(basis, 1e-10, 3);
+  REQUIRE(bite_ao_shell_radii(cb.h, 1e-10, 3, actual.data(), len(actual), nullptr) == BITE_OK);
+  CHECK(same(expected, actual));
+  CHECK(bite_ao_shell_radii(cb.h, 1e-10, 4, actual.data(), len(actual), nullptr) == BITE_ERR_INVALID_ARGUMENT);
 
   ExecOptions opt;
   opt.omega = -0.5;

@@ -1956,3 +1956,47 @@ End to end, NoSpherA2 run B of `audit/E2E_W10.md` (malbac RI fit + ECP gbw, `-ac
 built against 432bbe4 (old) and this change (new), `build/e2e-i56-runs`), 10 rounds alternating order,
 AKL008 exclusive: median 0.797 s old, 0.793 s new, paired ratio 0.995 [0.984, 1.006] (no difference resolvable; the 2c
 loop is about 5 % of that run).
+
+## AKL007, 2026-12-12: `ao_values` third derivatives (S6-14)
+
+`ao_values(deriv = 3)` (20 components, for a GGA XC Hessian) against `deriv = 2` in the same binary, new cases
+`scf/ao_d3 <system> <all|list> @<N>t vs d2` (the 256-point blocks of part 1, OpenMP over the blocks, schedule(dynamic,
+1), 4 passes per run, minimum of 7 runs, the two orders interleaved). `ab.sh` with the same tree on both sides (3
+rounds each, so 6 runs per case), AKL011 exclusive, `bench/20261212-034019-s614-d3-timing2`; time per point and
+function (minimum over the 6 runs) and the range of the per-run ratio:
+
+| case | d3 ns/(pt*bf) | d2 ns/(pt*bf) | d3/d2 |
+|---|---:|---:|---|
+| benzene def2-TZVP, all functions, 1 thread | 29.1 | 13.4 | 2.17 to 2.33 |
+| benzene def2-TZVP, shell lists, 1 thread | 29.9 | 13.1 | 2.26 to 2.32 |
+| benzene def2-TZVP, all functions, 8 threads | 4.65 | 1.86 | 2.47 to 2.58 |
+| benzene def2-TZVP, shell lists, 8 threads | 4.61 | 1.83 | 2.50 to 2.57 |
+| benzene cc-pVQZ, all functions, 1 thread | 29.8 | 13.1 | 1.92 to 2.34 |
+| benzene cc-pVQZ, shell lists, 1 thread | 30.6 | 13.4 | 2.25 to 2.34 |
+| benzene cc-pVQZ, all functions, 8 threads | 5.15 | 2.06 | 2.45 to 2.55 |
+| benzene cc-pVQZ, shell lists, 8 threads | 5.46 | 2.11 | 2.50 to 2.60 |
+
+Order 3 writes twice the output of order 2 (20 against 10 components) and costs about 2.3 times as much at 1 thread,
+2.5 to 2.6 times at 8 threads (more store traffic per thread). No speed pass of its own (backlog row 1, `shortcut:` in
+`src/core/ao_grid.cpp`). The first ten components of every block at order 3 equal order 2 bit for bit (memcmp in the
+bench, all blocks).
+
+Orders 0 to 2 unchanged. `ab.sh`, suite `scf`, filter `ao_values` (the 30 pinned single-thread cases of part 1 and the
+10 water18 thread cases), n = 10, exclusive nodes:
+
+| A/B | 1 thread (AKL008) | 8 threads (AKL011) |
+|---|---|---|
+| first version (d3 inside `ao_grid.cpp`) against 2c29e4f with its own bench | geomean 1.013; 4 faster / 18 slower / 18 no difference, up to 1.03 | geomean 1.006; 3 / 13 / 24 |
+| final (d3 in `ao_grid_d3.cpp`) against 2c29e4f with the S6-14 bench | geomean 1.002; 3 / 7 / 30 | geomean 1.001; 4 / 5 / 31 |
+| placebo: 2c29e4f with the S6-14 bench against 2c29e4f with its own bench (identical library code) | geomean 1.002; 2 / 10 / 28, up to 1.024 | - |
+
+Every d0-d2 function of the first version had the instructions of 2c29e4f except the dispatcher (its inlined d0/d1
+loops changed block layout), but the d3 code sat between them and moved them by 15.7 KB; final: the d0-d2 object code
+of `ao_grid.cpp` is the instruction sequence of 2c29e4f (disassembly diff empty for the dispatcher, `eval<2>`,
+`plan_exp`, `batch_loop_reuse<0..2>`), at the same addresses modulo 32 bytes in the bench binary. Outside the
+intervals in the final runs: water cc-pV6Z 1.009 to 1.026 (all six cases, both thread counts), benzene cc-pVQZ d1/d2
+lists 0.980 to 0.986 (faster), water18 `buf @1t` 1.021 [1.007, 1.035] at 1 thread but 0.990 [0.983, 0.997] at 8,
+`fresh @8t` 1.031 [1.009, 1.054] (8). The placebo, whose library code is identical, moves cases by the same amounts
+(def2-TZVP d2 lists 1.024 [1.018, 1.031]), so these are code placement on Skylake-SP, not the change.
+Raw rounds: `bench/20261212-031744-s614-ab2-t1`, `bench/20261212-031745-s614-ab2-t8`,
+`bench/20261212-034018-s614-placebo-t1`, first version `bench/20261212-024145-s614-ab-t1`, `-024753-s614-ab-t8`.

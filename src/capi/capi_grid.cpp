@@ -13,7 +13,7 @@ std::size_t grid_size(int64_t npts, const double* xyz) {
 }
 
 std::size_t grid_components(int deriv) {
-  require(deriv >= 0 && deriv <= 2, "deriv must be in [0, 2]");
+  require(deriv >= 0 && deriv <= 3, "deriv must be in [0, 3]");
   return static_cast<std::size_t>(bite::ao_ncomp(deriv));
 }
 

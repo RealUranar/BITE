@@ -162,7 +162,7 @@ element unless said otherwise.
 | `contract_point_potential_hessian` (same operators and bases) | Plain contraction with an AO density after assembling the Hessian from the same libcint integrals | `ref.test_ref_point_potential` | 1e-11 absolute + 1e-10 relative per component |
 | `contract_point_potential_gradient` (Coulomb, erf, erfc; Cartesian and spherical) | libcint `int1e_iprinv` and translational invariance. A moving-grid COSX assembly also checks AO-value and weight response against finite differences. | `ref.test_ref_point_potential`, `properties.test_point_potential` | 1e-11 absolute + 1e-10 relative against libcint, 3e-10 absolute against finite differences |
 | `pnucp` | libcint `int1e_pnucp` and 50-digit nuclear-attraction differences | `ref.test_pnucp`, `properties.test_pnucp_high_l` | sampled Cartesian elements of the (6,6) and (9,8) blocks agree to 1e-11 relative |
-| `ao_values` (derivative order 0-2, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii`, `ao_shells_in_block` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`) | `ref.test_ref_ao_values` | 1.9e-14 of the column maximum. Values and derivatives of skipped shells are below the cutoff. |
+| `ao_values` (derivative order 0-3, spherical and Cartesian, l up to 7, general contraction), `ao_shell_radii` (order 0-3), `ao_shells_in_block` | plain-loop evaluation from the libcint environment arrays with libcint's cart->sph (`CINTc2s_ket_sph`); order 3 also 5-point differences of order 2 and closed forms (see below) | `ref.test_ref_ao_values`, `properties.test_ao_grid` | 3.9e-14 (orders 0-2) and 1.0e-13 (order 3) of the column maximum. Values and derivatives of skipped shells are below the cutoff. |
 | Fourier shell blocks, density contraction and real adjoint | Closed form for 100,000 Gaussian reflections, real-space quadrature at nonzero wave vectors, libcint overlap at zero frequency | `properties.test_fourier`, `ref.test_ref_mo_fourier` | up to 2e-15 absolute per reflection in the large-batch test |
 | `ecp`, `ecp_gradient` | PySCF 2.15.1 (stored values, `data/pyscf/pyscf_ecp.txt`, written on the cluster by `tools/pyscf_ecp_ref.py`): HI, RbSr, AuHCl, channels s to f plus the local part, orbital functions up to g on and off the ECP centre, spherical and Cartesian. Also a brute-force quadrature written for the test and finite differences (`properties.test_ecp`). libcint has no ECP integrals; a comparison with libecpint (agent branch, not merged) showed deviations of 1e-3 and more for off-centre d, f, g functions, where BITE matches the quadrature to 2e-13 (`docs/STATUS.md`) | `golden.test_golden_pyscf_ecp`, `properties.test_ecp` | matrix 1.4e-14 to 2.3e-14, gradient up to 1.5e-13; AuHCl 5.9e-13 and up to 7.4e-10 because PySCF returns exactly 0 for three small blocks (see below), without them 1.0e-14 and 1.55e-11 |
 | `ecp`, `ecp_gradient` kernel blocks for functions near and on the ECP centre (distance 0 and 1e-16 to 1e-3 bohr, exponents 1e3 to 1e5, l up to 4, def2 iodine ECP and a synthetic potential with powers 0 and 1, partners on the same point, on the centre and on another atom) | power series about the centre in quad precision with exact angular and closed-form radial integrals (`tools/ecp_nearcentre_ref.cpp`, stored in `tests/unit/data/ecp_nearcentre_ref.txt`) | `unit.test_ecp_nearcentre` | 3.4e-16 (test set), 2.6e-15 (3700 blocks, see below), relative to sqrt(max\|U_ii\| max\|U_jj\|) of the block's two shells |
@@ -174,7 +174,34 @@ element unless said otherwise.
 Not covered by an independent reference inside `ref.test_ref_fitting`: `conserve_charge` and the `charges`
 argument of `solve`, the eigen path with dropped eigenvectors, a range-separated metric, Cartesian orbital
 bases. `ao_shell_radii` is tight, not generous: the largest reference value outside a reported radius was
-0.999998 of the threshold for values, 0.997 for first and 0.90-0.97 for second derivatives.
+0.999998 of the threshold for values, 0.997 for first, 0.90-0.97 for second and 0.77-0.89 for third derivatives.
+
+### `ao_values` third derivatives (AKL007, 2026-12-12)
+
+Order 3 appends the ten unique third derivatives (xxx xxy xxz xyy xyz xzz yyy yyz yzz zzz) after the ten components of
+order 2. Checks (`properties.test_ao_grid`, `ref.test_ref_ao_values`, `unit.test_capi`):
+
+- libcint-convention reference (product of closed-form 1D derivatives of x^i exp(-a x^2) up to order 3, libcint
+  cart->sph), water def2-SVP / cc-pVTZ / cc-pVQZ, ammonia def2-TZVP, methane cc-pVDZ, random shells l = 0..7 (l = 7:
+  runtime-l path), spherical and Cartesian, full and shell-list form: at most 1.0e-13 of the column maximum
+  (criterion 1e-12).
+- 5-point central differences of order 2 (h = 5e-4, 2.5e-4, 1e-4), random shells l = 0..8, 1-3 primitives, general
+  contraction: every (second-derivative component, direction) pair, so each mixed component is compared with the
+  difference of each of its parents (symmetry of the third-derivative tensor; xyz from d_z xy, d_y xz and d_x yz).
+  Criterion 1e-8 of the largest analytic value of the component; measured 5.6e-10 (h = 5e-4), 3.5e-11 (2.5e-4),
+  6.4e-12 (1e-4). At h = 1e-3 the h^4 truncation error reached 9.0e-9 (exponents up to 60), so that step is not used.
+- Closed forms for single s, p and d primitives (Raw normalisation; monomials, and the solid harmonics y z x and
+  xy, yz, 2z^2-x^2-y^2, xz, x^2-y^2 with the normalisation fitted from the values), all 20 components: 1.5e-15 of the
+  component maximum (criterion 1e-13); the s function also against d_xxx, d_xxy, d_xyz of exp(-a r^2) written out.
+- Orders 0-2 are bit-identical prefixes of order 3 (memcmp), also in the shell-list form. Order 3 is evaluated in its
+  own translation unit (`src/core/ao_grid_d3.cpp`); every d0-d2 function of `ao_grid.cpp` has the instructions of
+  2c29e4f (disassembly diff empty). Blocks evaluated from 1 and from 8 OpenMP threads equal the serial result bit
+  for bit (memcmp, orders 0-3, 29-point blocks with tail batches). Orders 0-2 against the library before the change (2c29e4f, `claude/integration-w12`), through the C API
+  of both shared builds: benzene def2-TZVP and cc-pVQZ, water cc-pV6Z, random shells l = 0..10, spherical and
+  Cartesian, 517 points, full and shell-list form and `ao_shell_radii` (1e-6, 1e-12): 277,783,896 bytes identical
+  (`cmp`).
+- `ao_shell_radii(deriv = 3)` (Hermite bound q_3 = 8 a^3 r^3 + 12 a^2 r): largest reference value outside the
+  radius 0.77-0.89 of the threshold; radii for orders 0-2 unchanged.
 
 PySCF's ECP code drops small blocks: in AuHCl it returns exactly 0 for three shell-pair blocks (H f with Cl p,
 H g with Cl s and with Cl p, about 6.8 bohr from Au) where BITE gives 5.6e-11 to 1.4e-10 and gradient
