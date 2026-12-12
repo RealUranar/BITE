@@ -2,7 +2,8 @@
 //
 // Build: Schwarz factors of all shell pairs (PairTable), kept pairs sorted by decreasing Q, bra row p
 // stores the ket prefix 0 .. nq[p]-1 (Q_p Q_q >= tau_b); block (p, q) lives at rowoff[p] + f_p cum[q]
-// (layout of coulomb_4c's packed buffer) and holds deg * (ab|cd), deg the orbit size factor of build_jk.
+// (layout of coulomb_4c's packed buffer) and holds deg * (ab|cd), deg the orbit size factor of build_jk (the
+// kernel's output scale: a power of two, so exactly the product).
 // Contraction: build_jk's quartet update over the stored blocks, chunks = fixed ranges of bra rows (from the
 // stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count. Only the parts
 // of a chunk buffer the chunk can write (J of its bra pairs and ket prefixes, K rows of its bra shells) are folded,
@@ -315,14 +316,12 @@ uint64_t write_file(const std::filesystem::path& path, const StoredJK::Impl& m, 
 
 }  // namespace
 
-/// Block (p, q) = deg * (ab|cd) into dst.
+/// Block (p, q) = deg * (ab|cd) into dst (deg, a power of two, is the kernel's output scale: exact).
 static void compute_block(const StoredJK::Impl& c, const PairTable& tab, const std::vector<std::uint32_t>& orig,
                           size_t p, size_t q, kernel::Workspace& ws, double* dst) {
-  kernel::coulomb_4c(tab.d[orig[p]], tab.d[orig[q]], c.omega, ws, dst);
   const PairIJ bra = c.pairs[p], ket = c.pairs[q];
   const double deg = (bra.i != bra.j ? 2.0 : 1.0) * (ket.i != ket.j ? 2.0 : 1.0) * (p != q ? 2.0 : 1.0);
-  if (deg != 1.0)
-    for (size_t e = 0, nel = c.block(p, q); e < nel; ++e) dst[e] *= deg;
+  kernel::coulomb_4c(tab.d[orig[p]], tab.d[orig[q]], c.omega, ws, dst, kernel::kQuartetThreshold, deg);
 }
 
 StoredJK::StoredJK(std::unique_ptr<Impl> p) : p_(std::move(p)) {}

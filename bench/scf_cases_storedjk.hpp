@@ -1,7 +1,7 @@
 // StoredJK::contract; J only, K only, J+K (no second side), a symmetric density with nonsymmetric_k on against
 // off, and two non-symmetric densities with nonsymmetric_k (J+K) against off; water cc-pVTZ and benzene def2-SVP,
 // 1 and 8 threads. J+K on the 23-atom molecule of NoSpherA2's P1_test (def2-SVP), 1 and 8 threads, with the
-// core density and with a difference-like density of 1e-6 relative size.
+// core density and with a difference-like density of 1e-6 relative size; StoredJK::create on the same molecule.
 // Included by suite_scf.hpp (inside bench/main.cpp's anonymous namespace).
 
 void scf_cases_storedjk(Ctx& c) {
@@ -59,6 +59,7 @@ void scf_cases_storedjk(Ctx& c) {
   // CIF's fractional ones; threshold 1e-12 at storage and contraction as in DUSK; one symmetric density, J + K.
   if (!c.opt.filter.empty() && std::string("scf/StoredJK contract J+K P1_test").find(c.opt.filter) == std::string::npos &&
       std::string("scf/StoredJK contract J+K dD 1e-6 P1_test").find(c.opt.filter) == std::string::npos &&
+      std::string("scf/StoredJK create P1_test").find(c.opt.filter) == std::string::npos &&
       c.opt.filter.find("StoredJK") == std::string::npos)
     return;
   using testing::detail::atom_ang;
@@ -77,6 +78,15 @@ void scf_cases_storedjk(Ctx& c) {
   ExecOptions bo;
   bo.nthreads = 8;
   bo.screening.threshold = 1e-12;
+  // The build itself (the integral side, StoredJK::create): out[0] = stored bytes (results: tests, save() files)
+  scf_case(c, "StoredJK create P1_test/def2-SVP", 1, 1.0, "call", {1, 8},
+           [&](int nt, double* out) {
+             ExecOptions e = bo;
+             e.nthreads = nt;
+             const auto s = StoredJK::create(o, e, std::size_t{1} << 34);
+             out[0] = s ? static_cast<double>(s->bytes()) : -1.0;
+           },
+           {});
   auto st = StoredJK::create(o, bo, std::size_t{1} << 34);
   if (!st) return;
   scf_case(c, "StoredJK contract J+K P1_test/def2-SVP", 2 * nb2, 1.0, "call", {1, 8},

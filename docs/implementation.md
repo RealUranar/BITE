@@ -555,7 +555,7 @@ $$W_k[h][r_Y] = (-1)^{|h|}\sum_{l}\sum_{h'}\tilde R_{kl}[h + h']\,E_Y[l][h'][r_Y
 
 with $\tilde R_{kl}$ the $R$ table of quartet $(k,l)$ scaled by $2\pi^{5/2}/(p_kq_l\sqrt{p_k+q_l})$. $R$ is evaluated at $\mathbf P_Y - \mathbf P_X$; then $R_{h+h'}(\mathbf P_Y - \mathbf P_X) = (-1)^{|h|+|h'|}R_{h+h'}(\mathbf P_X - \mathbf P_Y)$, so the ket sign reduces to $(-1)^{|h|}$ on the outer index for either orientation. The inner pair is contracted over $l$ inside $W_k$ before the outer $E$ product. That product therefore runs once per outer primitive pair, not once per quartet. Both $E$ matrices are already contracted and spherical.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 620–625
+Source: `src/integrals/coulomb_4c.cpp` lines 656–661
 ```cpp
   auto cost = [](const ShellPairData& X, const ShellPairData& Y) {
     const double nX = X.nprim, nY = Y.nprim, hX = X.nherm, hY = Y.nherm;
@@ -567,7 +567,7 @@ Source: `src/integrals/coulomb_4c.cpp` lines 620–625
 
 The orientation is the one with the smaller flop model: inner product $n_Xn_Yh_Xh_Y(n_{rY}+2)$ plus outer product $n_Xh_Xn_{rX}n_{rY}$.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 782–903
+Source: `src/integrals/coulomb_4c.cpp` lines 818–939
 ```cpp
         if (ys1) {
           for (int h = 0; h < nhX; ++h) {
@@ -585,9 +585,9 @@ Source: `src/integrals/coulomb_4c.cpp` lines 782–903
         gemm_seg(nrX, nrYp, ns, seg2, 1, sz(nrXp), sz(nrYp), C, sz(nrYp), !first);
 ```
 
-Three forms of the inner step exist. (i) `ys1`: an $s$-type inner pair with one row; its $E$ value is folded into the lane scale and $W_k$ is a plain sum over lanes. (ii) Small blocks: `gemm1`, a register-tiled kernel that reads $\tilde R$ through the cached index plan directly. (iii) Large blocks ($h_Xh_Y \ge 700$): an explicit gathered matrix $T_k[h][(l,h')]$ followed by a dense segmented product; for generally contracted inner pairs it runs over the coefficient-free `Eu` and applies the weights afterwards (`gcY`). The outer product is one segmented GEMM (general matrix–matrix multiply) over all outer primitives of a batch. Consecutive primitives merge into one segment, and skipped primitives cost nothing.
+Three forms of the inner step exist. (i) `ys1`: an $s$-type inner pair with one row; its $E$ value is folded into the lane scale and $W_k$ is a plain sum over lanes. (ii) Small blocks: `gemm1`, a register-tiled kernel that reads $\tilde R$ through the cached index plan directly. Its tiles, and those of the segmented GEMM below, take rows in near-equal blocks of at most 5 (8-column tiles) or 10 (4-column tiles): every accumulator is one FMA chain, and blocks of 4 plus a 1–3 row remainder left the 4-column tiles latency-bound (2026-12-12, i65; each element keeps its operations, so results are unchanged). (iii) Large blocks ($h_Xh_Y \ge 700$): an explicit gathered matrix $T_k[h][(l,h')]$ followed by a dense segmented product; for generally contracted inner pairs it runs over the coefficient-free `Eu` and applies the weights afterwards (`gcY`). The outer product is one segmented GEMM (general matrix–matrix multiply) over all outer primitives of a batch. Consecutive primitives merge into one segment, and skipped primitives cost nothing.
 
-**Quartet screening.** Quartet $(k,l)$ is skipped if $B_kB_l\sqrt{\alpha_{kl}} < \tau_4\max_{kl}(\ldots)$, $\tau_4$ = `kQuartetThreshold` = 1e-18 (`kernels.hpp` line 135). An $O(n_X + n_Y)$ pre-test with the extreme bounds and exponents skips the per-quartet test when nothing can be removed (`screening_needed`). No separate accuracy measurement of $\tau_4$ is recorded; the 4c rows of the `verification.md` table (at most 7e-13) include it.
+**Quartet screening.** Quartet $(k,l)$ is skipped if $B_kB_l\sqrt{\alpha_{kl}} < \tau_4\max_{kl}(\ldots)$, $\tau_4$ = `kQuartetThreshold` = 1e-18 (`kernels.hpp` line 164). An $O(n_X + n_Y)$ pre-test with the extreme bounds and exponents skips the per-quartet test when nothing can be removed (`screening_needed`); the two-centre pair builder stores these extremes (`ShellPairData::ext_*`, used while the arrays and count they were taken from are unchanged). No separate accuracy measurement of $\tau_4$ is recorded; the 4c rows of the `verification.md` table (at most 7e-13) include it.
 
 **Error.** Early contraction is exact reordering. Rounding differs from a primitive-level evaluation only in summation order.
 
@@ -727,7 +727,7 @@ $$W_k[h][r] = (-1)^{|h|}\sum_{l\ge k}\sum_{h'}w_{kl}\tilde R_{kl}[h+h']\,E[l][h'
 
 The second (outer) product of the full block becomes an elementwise product. No primitive-quartet screening is applied.
 
-Source: `src/integrals/coulomb_4c.cpp` lines 526–549
+Source: `src/integrals/coulomb_4c.cpp` lines 558–581
 ```cpp
     for (int k = k0; k < k1; ++k) {
       const double pk = ab.p[k], xk = ab.Px[k], yk = ab.Py[k], zk = ab.Pz[k];

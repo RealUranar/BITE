@@ -29,8 +29,11 @@
 //   4. C[r_X][r_Y] += sum_{k, h} E_X[k][h][r_X] W_k[h][r_Y]   (one segmented GEMM over all outer
 //      primitives of a batch, vectorised over r_Y or, transposed, over r_X; generally contracted large
 //      outer pairs again through Eu_X and the weights).
-//   The GEMMs use one register-tiled kernel (4 x 8 tiles, math/simd.hpp vectors) that runs over a list
-//   of (A, B) segments, so skipped primitives cost nothing and consecutive ones merge.
+//   The GEMMs use one register-tiled kernel (CW rows x 8 or 4 columns, math/simd.hpp vectors) that runs over
+//   a list of (A, B) segments, so skipped primitives cost nothing and consecutive ones merge. Rows go in
+//   near-equal blocks of up to 5 (8 columns) or 10 (4 columns) so that a tile has enough independent FMA chains.
+//   The pre-test of step 1 reads the extremes the pair builder stored; StoredJK's orbit factor is applied
+//   as the output scale when the block is written out.
 //   Classes with L = 0 ((ss|ss), any contraction) use a direct path (Boys F_0 only, batched).
 // Note: hot loops keep bounds in locals and use __restrict (clang-cl compiles with -fno-strict-aliasing).
 #include <algorithm>
@@ -41,6 +44,7 @@
 #include <mutex>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "integrals/kernels.hpp"
@@ -141,24 +145,53 @@ void gemm_tile(int nseg, const Seg* __restrict seg, std::size_t ais, std::size_t
     BITE_UNROLL_FULL for (int r = 0; r < RW; ++r) t4_store(C + (i0 + sz(x)) * ldc + j0 + 4 * sz(r), c[x][r]);
 }
 
-template <int CW>
-void gemm_rows(int N, int nseg, const Seg* seg, std::size_t ais, std::size_t aks, std::size_t ldb, std::size_t i0,
-               double* C, std::size_t ldc, bool acc) noexcept {
-  int j0 = 0;
-  for (; j0 + 8 <= N; j0 += 8) gemm_tile<CW, 2>(nseg, seg, ais, aks, ldb, i0, sz(j0), C, ldc, acc);
-  if (j0 < N) gemm_tile<CW, 1>(nseg, seg, ais, aks, ldb, i0, sz(j0), C, ldc, acc);
+// Row blocking of the register tiles. Each accumulator is one FMA chain (4 cycles latency on current x86), so a tile
+// keeps the FMA units busy only with about 8 of them, and the loads (CW broadcasts + RW vectors per step) must not
+// exceed what the step issues. Rows go in near-equal blocks of at most 10 (4-column tiles, RW = 1) or 5 (8-column
+// tiles, RW = 2) instead of blocks of 4 plus a 1-3 row remainder (1-3 chains). Each C element keeps its own FMA
+// sequence, so the blocking does not change any result.
+template <int RW>
+constexpr int kRowCap = RW == 1 ? 10 : 5;
+/// f(std::integral_constant<int, CW>, i0) for the row blocks of M rows
+template <int RW, class F>
+BITE_SIMD_INLINE void row_blocks(int M, F&& f) {
+  constexpr int cap = kRowCap<RW>;
+  const int nb = (M + cap - 1) / cap;
+  for (int b = 0, i0 = 0; b < nb; ++b) {
+    const int h = (M - i0 + (nb - b) - 1) / (nb - b);
+    switch (h) {
+      case 1: f(std::integral_constant<int, 1>{}, i0); break;
+      case 2: f(std::integral_constant<int, 2>{}, i0); break;
+      case 3: f(std::integral_constant<int, 3>{}, i0); break;
+      case 4: f(std::integral_constant<int, 4>{}, i0); break;
+      case 5: f(std::integral_constant<int, 5>{}, i0); break;
+      default:
+        if constexpr (cap > 5) {
+          switch (h) {
+            case 6: f(std::integral_constant<int, 6>{}, i0); break;
+            case 7: f(std::integral_constant<int, 7>{}, i0); break;
+            case 8: f(std::integral_constant<int, 8>{}, i0); break;
+            case 9: f(std::integral_constant<int, 9>{}, i0); break;
+            default: f(std::integral_constant<int, 10>{}, i0); break;
+          }
+        }
+        break;
+    }
+    i0 += h;
+  }
 }
 
 void gemm_seg(int M, int N, int nseg, const Seg* seg, std::size_t ais, std::size_t aks, std::size_t ldb, double* C,
               std::size_t ldc, bool acc) noexcept {
-  int i0 = 0;
-  for (; i0 + 4 <= M; i0 += 4) gemm_rows<4>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc);
-  switch (M - i0) {
-    case 3: gemm_rows<3>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc); break;
-    case 2: gemm_rows<2>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc); break;
-    case 1: gemm_rows<1>(N, nseg, seg, ais, aks, ldb, sz(i0), C, ldc, acc); break;
-    default: break;
-  }
+  const int N8 = N & ~7;
+  for (int j0 = 0; j0 < N8; j0 += 8)
+    row_blocks<2>(M, [&](auto cw, int i0) {
+      gemm_tile<decltype(cw)::value, 2>(nseg, seg, ais, aks, ldb, sz(i0), sz(j0), C, ldc, acc);
+    });
+  if (N8 < N)
+    row_blocks<1>(M, [&](auto cw, int i0) {
+      gemm_tile<decltype(cw)::value, 1>(nseg, seg, ais, aks, ldb, sz(i0), sz(N8), C, ldc, acc);
+    });
 }
 
 // ---- gather plans ---------------------------------------------------------------------------------
@@ -223,6 +256,13 @@ void check_pairs(const ShellPairData& ab, const ShellPairData& cd) {
 bool screening_needed(const ShellPairData& X, const ShellPairData& Y, double thr) noexcept {
   if (!(thr > 0.0) || sz(X.nprim) * sz(Y.nprim) <= 1) return false;
   auto ext = [](const ShellPairData& D, double& bmin, double& bmax, double& pmin, double& pmax) {
+    if (D.ext_n == D.nprim && D.ext_p == D.p && D.ext_bound == D.bound) {  // stored by the pair builder
+      bmin = D.ext_bmin;
+      bmax = D.ext_bmax;
+      pmin = D.ext_pmin;
+      pmax = D.ext_pmax;
+      return;
+    }
     bmin = bmax = D.bound[0];
     pmin = pmax = D.p[0];
     for (int k = 1; k < D.nprim; ++k) {
@@ -421,25 +461,17 @@ void gemm1_tile(int nl, const double* __restrict R, std::size_t ldr, const int* 
   }
 }
 
-template <int CW>
-void gemm1_rows(int nl, const double* R, std::size_t ldr, const int* ls, const double* EY, std::size_t estride,
-                const int* idx, int nhy, const double* sgn, int nrp, int h0, double* Wt) noexcept {
-  int j0 = 0;
-  for (; j0 + 8 <= nrp; j0 += 8)
-    gemm1_tile<CW, 2>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, sz(nrp), h0, sz(j0), Wt);
-  if (j0 < nrp) gemm1_tile<CW, 1>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, sz(nrp), h0, sz(j0), Wt);
-}
-
 void gemm1(int nhx, int nl, const double* R, std::size_t ldr, const int* ls, const double* EY, std::size_t estride,
            const int* idx, int nhy, const double* sgn, int nrp, double* Wt) noexcept {
-  int h0 = 0;
-  for (; h0 + 4 <= nhx; h0 += 4) gemm1_rows<4>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt);
-  switch (nhx - h0) {
-    case 3: gemm1_rows<3>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt); break;
-    case 2: gemm1_rows<2>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt); break;
-    case 1: gemm1_rows<1>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, nrp, h0, Wt); break;
-    default: break;
-  }
+  const int n8 = nrp & ~7;
+  for (int j0 = 0; j0 < n8; j0 += 8)
+    row_blocks<2>(nhx, [&](auto cw, int h0) {
+      gemm1_tile<decltype(cw)::value, 2>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, sz(nrp), h0, sz(j0), Wt);
+    });
+  if (n8 < nrp)
+    row_blocks<1>(nhx, [&](auto cw, int h0) {
+      gemm1_tile<decltype(cw)::value, 1>(nl, R, ldr, ls, EY, estride, idx, nhy, sgn, sz(nrp), h0, sz(n8), Wt);
+    });
 }
 
 // Scaled Hermite integrals of a batch of nl lanes (alpha, PC, scale; the arrays hold r8(nl) entries):
@@ -601,8 +633,10 @@ void reduce_deriv_block2(const double* C, int ld, int nab, int ncd, const double
 }
 
 // ncomp2 > 0: both pairs component-expanded (ncomp bra components, ncomp2 ket components; reduce_deriv_block2)
+// oscale: factor of the plain block output (weights == nullptr), applied when the block is written out
 void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double omega, double thr, Workspace& ws,
-                     double* out, const double* weights = nullptr, int ncomp = 0, bool bra = false, int ncomp2 = 0) {
+                     double* out, const double* weights = nullptr, int ncomp = 0, bool bra = false, int ncomp2 = 0,
+                     double oscale = 1.0) {
   check_pairs(ab, cd);
   const int nab = ab.nrows, ncd = cd.nrows;
   const std::size_t out_size = weights ? sz(ncomp) * sz(ncomp2 > 0 ? ncomp2 : 1) : sz(nab) * sz(ncd);
@@ -613,6 +647,8 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
   const int L = ab.L + cd.L;
   if (L == 0 && !weights) {
     coulomb_4c_ssss(ab, cd, omega, thr, ws, out);
+    if (oscale != 1.0)
+      for (std::size_t e = 0; e < out_size; ++e) out[e] *= oscale;
     return;
   }
 
@@ -924,10 +960,18 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
     else
       reduce_deriv_block<false>(C, ld, nab, ncd, weights, ncomp, bra, out);
   } else if (!transposed) {  // row copies
-    for (int r = 0; r < nr; ++r) std::memcpy(out + sz(r) * sz(nc), C + sz(r) * sz(ld), sz(nc) * sizeof(double));
-  } else {  // transpose
+    if (oscale == 1.0) {
+      for (int r = 0; r < nr; ++r) std::memcpy(out + sz(r) * sz(nc), C + sz(r) * sz(ld), sz(nc) * sizeof(double));
+    } else {
+      for (int r = 0; r < nr; ++r) {
+        const double* __restrict c = C + sz(r) * sz(ld);
+        double* __restrict o = out + sz(r) * sz(nc);
+        for (int j = 0; j < nc; ++j) o[j] = c[j] * oscale;
+      }
+    }
+  } else {  // transpose (x * 1.0 == x)
     for (int r = 0; r < nr; ++r)
-      for (int j = 0; j < nc; ++j) out[sz(j) * sz(nr) + sz(r)] = C[sz(r) * sz(ld) + sz(j)];
+      for (int j = 0; j < nc; ++j) out[sz(j) * sz(nr) + sz(r)] = C[sz(r) * sz(ld) + sz(j)] * oscale;
   }
 }
 
@@ -939,8 +983,8 @@ void check_l(const ShellView& s) {
 }  // namespace
 
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
-                double threshold) {
-  coulomb_4c_core(ab, cd, omega, threshold, ws, out);
+                double threshold, double scale) {
+  coulomb_4c_core(ab, cd, omega, threshold, ws, out, nullptr, 0, false, 0, scale);
 }
 
 void contract_coulomb_4c_deriv(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,

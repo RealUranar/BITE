@@ -748,6 +748,22 @@ ShellPairData build_pair(const ShellView& a, const ShellView& b, Angular ang, Wo
   d.prim_a = pa;
   d.prim_b = pb;
   d.E1 = E1;
+  if (m > 0) {
+    double b0 = bound[0], b1 = bound[0], p0 = p[0], p1 = p[0];
+    for (int k = 1; k < m; ++k) {
+      b0 = std::min(b0, bound[k]);
+      b1 = std::max(b1, bound[k]);
+      p0 = std::min(p0, p[k]);
+      p1 = std::max(p1, p[k]);
+    }
+    d.ext_bmin = b0;
+    d.ext_bmax = b1;
+    d.ext_pmin = p0;
+    d.ext_pmax = p1;
+    d.ext_p = p;
+    d.ext_bound = bound;
+    d.ext_n = m;
+  }
   if (!with_e) return d;  // E, Eu, wc stay null
 
   // Hermite -> AO matrix with coefficients and cart->sph folded in
