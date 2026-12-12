@@ -279,6 +279,30 @@ unscreened gradients (it screens nothing). A 5-point finite difference needs 12 
 thread). Same job, `coulomb_2c_hessian` 1.34 / 1.36 gradients. `properties.test_hessian_coulomb_3c` "timing" case
 (`--no-skip`).
 
+### `coulomb_3c_hessian` screening (S6-8, AKL007, 2026-12-12)
+
+`ab.sh` scf `--filter hess3c`, n = 10 paired rounds, exclusive Xeon Platinum 8160 node (AKL011); old = 3b5a79f with
+the bench cases only (b46a1e1), new = c8c0205. Core-Hamiltonian density and its Coulomb-metric fit coefficients,
+def2-SVP + def2-universal-jkfit, default screening (1e-14); minimum times, ratio = geometric mean over the rounds
+with 95 % interval (`bench/20261212-004909-s68-hess3c`):
+
+| case | threads | old (s) | new (s) | new / old | triples skipped |
+|---|---|---|---|---|---|
+| decane (32 atoms) | 1 | 2.115 | 1.729 | 0.820 [0.818, 0.822] | 19.8 % of 3.05 M |
+| decane | 8 | 0.294 | 0.241 | 0.819 [0.812, 0.826] | 19.8 % |
+| eicosane (62 atoms) | 1 | 13.97 | 7.72 | 0.557 [0.555, 0.559] | 49.5 % of 22.8 M |
+| eicosane | 8 | 1.933 | 1.071 | 0.554 [0.551, 0.556] | 49.5 % |
+| decane, `Screening::off()` | 1 | 2.103 | 2.114 | 1.003 [1.001, 1.006] | none |
+| decane, `Screening::off()` | 8 | 0.295 | 0.295 | 1.010 [1.002, 1.017] | none |
+
+With screening off both sides give the same result bits (FNV-1a hash of the Hessian printed by the case: one value in
+all 40 runs); the 0.3 / 1 % are the screening branches and counter hooks the off path passes. Against the screened
+`coulomb_3c_gradient` (skipped test case "measure:" of `properties.test_hessian_3c_screening`, one Slurm job on a
+shared node, AKL008, best of 2 / 3): decane 1738 / 276 ms against 1023 / 142 ms = 1.70 / 1.95 gradients at 1 / 8
+threads, eicosane 7735 / 1230 ms against 4503 / 620 ms = 1.72 / 1.99; with the random D and c of the S6-4 run
+(decane) 14.2 % of the triples are skipped, 1860 / 297 ms = 1.69 / 1.94 gradients (before: 1.91 / 1.98). The
+Hessian speeds up 6.3 times from 1 to 8 threads, the gradient 7.2 times (backlog row 28).
+
 ### Per-atom nuclear-attraction derivative matrices against the gradient (AKL007, 2026-12-11)
 
 `nuclear_deriv_atoms` (nuclei as charges, spherical) against `nuclear_gradient` (random non-symmetric density),

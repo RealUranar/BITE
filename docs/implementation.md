@@ -46,7 +46,7 @@ evaluation.
 | Primitive-triple threshold | three-centre overlap ⟨abc⟩ | relative threshold | 1e-20 | internal constant |
 | Rigorous Schwarz screening | `coulomb_2c`, `coulomb_3c*`, `overlap_3c*`, `coulomb_4c` and the 3c/4c derivative drivers | absolute threshold per output element, with a proven bound | default 1e-14; every element differs from the unscreened one by less than the threshold | `Screening::threshold`, `Screening::off()` |
 | Estimate mode | `coulomb_3c*` only, and only if requested | distance-dependent estimate, not a bound | measured at most 1 × threshold; the test allows 10 × threshold | off by default (`Screening::Mode::Estimate`) |
-| Density-weighted screening | `contract_3c_*`, `DensityFitter`, `coulomb_matrix_ri`, `build_jk`, `coulomb_3c_gradient`, `ri_jk_gradient`; opt-in for a caller's `DerivEngine::coulomb` loop: `coulomb_3c_deriv_bounds` (section 5.4) | absolute threshold on integral bound × density weight | each skipped block changes a result element by at most (functions in the block) × threshold × max(1, density weight); for `build_jk` the factor is (functions)² (part 2, section 5) | same `Screening` options |
+| Density-weighted screening | `contract_3c_*`, `DensityFitter`, `coulomb_matrix_ri`, `build_jk`, `coulomb_3c_gradient`, `ri_jk_gradient`, `coulomb_3c_hessian` (section 5.5); opt-in for a caller's `DerivEngine::coulomb` loop: `coulomb_3c_deriv_bounds` (section 5.4) | absolute threshold on integral bound × density weight | each skipped block changes a result element by at most (functions in the block) × threshold × max(1, density weight); for `build_jk` the factor is (functions)² (part 2, section 5) | same `Screening` options |
 | Fast Boys variant in batched kernels | batched 1/r Coulomb kernels with total angular momentum of 6 or more | rounding level | within the Boys accuracy above; not bit-identical to the scalar route | none needed |
 | Pseudo-inverse fallback | `DensityFitter`, when the Cholesky factorisation of the metric fails or its condition estimate exceeds `max_condition` (default 1e12) | discards small eigenvalues of the metric | method, condition and dropped vectors are reported in `FitInfo` | `Solver` option (part 2, section 9) |
 
@@ -1388,6 +1388,52 @@ A triple adds to a gradient element one block contracted with $\Gamma$, or (two 
 **Error.** Rigorous up to rounding and underflow (a pair whose $(ab|ab)$ underflows gets $Q = 0$, hence $B = 0$, while its elements can be nonzero below about $10^{-160}$, e.g. s/s with exponent 1 at 30 bohr). Below $\tau$ per skipped triple and gradient element; the gradient changes by at most (skipped triples) $\times\,\tau$. Measured (`tests/unit/test_deriv_3c_bounds.cpp`): $\max|\text{element}|/B$ = 0.9975 to 0.999999 (water def2-SVP / jkfit, spherical and cartesian, $\omega$ = 0, $\pm 0.3$); propane def2-SVP / jkfit with the weight $u_\mu u_\nu v_P$: worst skipped triple 0.13 $\tau$ / 0.83 $\tau$, gradient error 0.13 $\tau$ / 1.39 $\tau$ at $\tau = 10^{-9}$ / $10^{-6}$. DUSK n-octane / def2-TZVP B3LYP gradient with the test in its RI-K loop (scratch copy, $\tau$ = DUSK's `integral_threshold` $10^{-12}$): 13.0 % of the triples skipped, max gradient difference 9.7e-12 (the same comparison between two unscreened runs: 2.3e-15).
 
 **Cost.** One diagonal $(ab|ab)$ evaluation of the plain and the derivative pair per listed pair and one $(P|P)$ per auxiliary shell: 0.21 s at 1 thread, 0.03 s at 8 threads for n-octane (10 707 pairs, 308 auxiliary shells), about 3 % of that RI-K gradient.
+
+#### 5.5 `coulomb_3c_hessian`
+
+**Problem.** The RI-J three-index Hessian term $\sum D_{\mu\nu} c_P\, \partial^2(\mu\nu|P)$ visits every (orbital shell pair, auxiliary shell) triple; without screening its cost grows with the number of shell pairs ($N^3$ triples) instead of the significant ones ($N^2$).
+
+**Mathematics.** For $f_i = x_A^i e^{-a x_A^2}$, $\partial_{A_x} f_i = 2a f_{i+1} - i f_{i-1}$, hence for a cartesian function
+
+$$ \partial^2_{A_x A_x} f = f^{++} - (2i+1) f^{+-} + i(i-1) f^{--}, \qquad \partial^2_{A_x A_y} f = f^{++} - j f^{+-} - i f^{-+} + ij\, f^{--} \ (x \ne y), $$
+
+with the cartesian shells $P_{++}$ ($l+2$, coefficients $4a^2 c$), $P_{+-}$ ($l$, $2a\,c$) and $P_{--}$ ($l-2$, $c$), i.e. `kernel::make_deriv_shell` applied twice. Since $i + j \le l$ and $ij \le l^2/4 \le l(l-1)$ for $l \ge 2$ ($ij = 0$ for $l = 1$), every second derivative of every function of the shell is bounded componentwise by $r_s\big(|P_{++}| + (2l+1)|P_{+-}| + l(l-1)|P_{--}|\big)$, and every bound used is linear in the function. With section 4's first-derivative factors this gives
+
+$$ Q^{dd}_{ab} = r_s\big(\lVert P_{++} b\rVert + (2l+1)\lVert P_{+-} b\rVert + l(l-1)\lVert P_{--} b\rVert\big) \ (\text{envelopes, } a = \text{shell } i), \qquad Q^{dd}_P = r_s\big(Q(P_{++}) + (2l+1)Q(P_{+-}) + l(l-1) Q(P_{--})\big)\ (\text{exact}), $$
+
+and by Cauchy-Schwarz every element of the computed centre blocks obeys $|AA| \le Q^{dd}_{ab}Q_P$, $|AC| \le Q^d_{ab}Q^d_P$, $|CC| \le Q_{ab}Q^{dd}_P$; the others follow by translational invariance, the largest being $BB = AA + AC + AC^T + CC$. A triple adds to a Hessian element one block, or (two centres on one atom) a sum of blocks that equals another block (e.g. $A = B$: $(\partial_A + \partial_B)^2 = \partial_C^2$), so its contribution to any element is at most
+
+$$ B_{abP} = \big(Q^{dd}_{ab} Q_P + 2\,Q^d_{ab} Q^d_P + Q_{ab} Q^{dd}_P\big)\ \sum_r |w_r|\ \sum_{f\in P}|c_f|, $$
+
+and the triple is skipped if $B_{abP} < \tau$ ($w$: symmetrised density of the pair block, as in section 5.3).
+
+**Code.** Per auxiliary shell the three factors $Q_P|c|_1$, $2Q^d_P|c|_1$, $Q^{dd}_P|c|_1$ and their maxima over all shells are formed once; per orbital shell the envelopes of the shell and of its $P_{\pm}$, $P_{++}$, $P_{+-}$, $P_{--}$ shells. A pair is dropped before its bra is built when the bound with the three maxima is below $\tau$ (every per-triple test would skip, so the decisions are those of the per-triple test):
+
+Source: `src/drivers/hessians_3c.cpp` lines 262–278
+```cpp
+          // symmetrised density weights of the pair block; an all-zero block contributes nothing
+          const double wsum = pair_weights(i, j, st.w);
+          if (wsum == 0.0) continue;
+          PairQ q{0.0, 0.0, 0.0};
+          if (tau > 0.0) {
+            q = pair_q(i, j);
+            if (!pair_kept(q, wsum)) continue;
+          }
+          kernel::Workspace::Scope scope(st.pair_ws);
+          const kernel::ShellPairData base =
+              kernel::make_shell_pair_data(sa, sb, ang, st.pair_ws, kernel::kPairThreshold, false);
+          const kernel::ContractedHessBra cb = kernel::contract_hess_bra(base, sa, sb, st.w.data(), st.pair_ws);
+          for (size_t k = 0; k < nx; ++k) {
+            const int C = vx[k].atom;
+            if (A == B && B == C) continue;  // all centres on one atom: zero by translational invariance
+            if (tau > 0.0 && wsum * (q.q2 * f0[k] + q.q1 * f1[k] + q.q0 * f2[k]) < tau) continue;
+```
+
+The accumulator's fixed chunks (section 6) are cut by the row costs; with screening a row counts only its kept pairs (a pass over the pairs before the main loop), without screening the cost model is the unscreened one, so `Screening::off()`, `enabled = false` and a threshold $\le 0$ or not finite give the result of the code before screening existed bit for bit. Pair factors are envelope bounds and not exact Schwarz factors: on decane / eicosane def2-SVP with the core density, exact $Q_{ab}$, $Q^d_{ab}$, $Q^{dd}_{ab}$ (from the derivative views of the pair) would skip 22.6 % / 51.9 % of the triples against 19.8 % / 49.5 % with the envelopes, for a diagonal $(ab|ab)$ evaluation of three views per pair; the exact contribution per triple below $\tau$ (ideal) is 28.1 % / 57.8 %. Also bounding $AC$ and $CC$ by the pair's own derivatives ($AC = -(AA + AB)$, $CC = AA + AB + BA + BB$, no $Q^{dd}_P$ of tight auxiliary shells) adds 0.2 points. Neither is used.
+
+**Error.** Rigorous up to rounding and underflow (section 5.4): below $\tau$ per skipped triple and Hessian element; the Hessian changes by at most (skipped triples) $\times\,\tau$. Measured (`tests/properties/test_hessian_3c_screening.cpp`): butane def2-SVP + jkfit, core density, random $c$, spherical / cartesian, $\omega$ = 0 / $-0.3$: 0.5 % / 1.1 % / 3.1 % / 8.5 % of the triples skipped at $\tau$ = 1e-14 / 1e-10 / 1e-7 / 1e-4, max $|H - H_{\text{off}}|$ = 0.002 to 1.9 $\tau$ (max $|H|$ 21 to 57); single random triples (shells $l \le 4$ / auxiliary $l \le 6$, three atoms or the pair on one atom, $\omega$ = 0, $\pm 0.3$): max $|H|/B_{abP}$ between 5e-21 and 1.9e-5 (far, tight shells make the envelope and Schwarz bounds loose). Decane / eicosane def2-SVP + def2-universal-jkfit at the default $10^{-14}$ (core density, fitted $c$): 19.8 % / 49.5 % of the triples skipped, max $|H - H_{\text{off}}|$ = 1.4e-14 / 4.1e-13 against max $|H|$ = 73 / 97; for eicosane the summation order alone (chunks cut by the screened cost model, $\tau = 10^{-300}$) gives 4.2e-13. Random $D$ and $c$ on decane: 14.2 %, 1.4e-14.
+
+**Cost.** Per auxiliary shell up to six one-centre $(P|P)$-type evaluations, per orbital shell six envelopes, per pair seven envelope Schwarz bounds (twice: cost pass and main loop), all negligible against the triples.
 
 ### 6. Task scheduling and bit-identical results
 
