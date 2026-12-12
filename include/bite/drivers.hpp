@@ -135,6 +135,9 @@ struct ExecOptions {
   /// build_jk: cap (bytes) on its per-chunk accumulation buffers alive at a time (each 8 x ndens x nbf^2 per
   /// requested J / K; at least one is always allowed). Fewer buffers than threads idle some threads; the
   /// results do not depend on it (bit-identical). Default 4 GiB.
+  /// coulomb_4c_hessian: cap (bytes) on its derivative pair views. If the views of all kept shell pairs exceed it,
+  /// they are built in phases over blocks of ket tiles instead of once (slower; threads wait while the cap admits no
+  /// further work; one tile of 32 ket pairs and one bra pair are always allowed); the results do not depend on it.
   std::size_t buffer_bytes = std::size_t{4} << 30;
   /// build_jk: false (default) builds K from (D + D^T)/2. true: K[mu][nu] = sum (mu la|nu si) D[la][si] for D
   /// exactly as passed. Each nonsymmetric density adds one antisymmetric K contraction. The integrals are

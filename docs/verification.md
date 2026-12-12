@@ -466,6 +466,13 @@ max|H|. Against the plain-loop contraction of `kernel::coulomb_4c_hess` (all 78 
 quartet, no symmetry or invariance) on a synthetic l <= 2 system: <= 1.1e-14 (acceptance 1e-11).
 Ammonia def2-SVP: 1, 3 and 8 threads bit-identical, pointer and vector overloads identical, D and D^T give the same
 H, row sums <= 1.5e-15 max|H|; C ABI identical to the C++ call.
+`ExecOptions::buffer_bytes` (S6-15b): with the views capped below their total (streamed mode: per chunk and ket tile,
+bra views of oversize chunks rebuilt per tile) the Hessian is bit-identical to the resident one, the same quartets
+are computed and the planned view sizes equal the built ones: water dimer def2-SVP default screening (caps 0.999,
+0.5, 0.25, 0.05 and 0 of the views; 1, 3, 8 threads), screening off (0.25, 0; 1, 8 threads), synthetic Cartesian
+l <= 3 with coincident atoms, erfc, threshold 1e-10 (cap 0, 3 threads); the views held at a time stay within
+max(cap, one ket tile + one bra pair). Against 5bbcf91 (before the cap) on decane def2-SVP and water def2-TZVP, 1
+and 8 threads, default and 32 MiB: identical result hashes (`benchmarks.md`).
 
 Blocks (78 components of d^2(ab|cd), random contracted shells, four centres / A = B / C = D / A = C (half also
 B = D), omega cycling over 0 / 0.3 / -0.3). Against libcint for every class la, lb, lc, ld <= 3, spherical and

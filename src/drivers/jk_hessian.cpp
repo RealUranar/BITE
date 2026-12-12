@@ -16,6 +16,16 @@
 // Accumulation: drv::HessianAccumulator, items = rows p of the quartet triangle (bra pair with every ket r <= p),
 // fixed chunks of the estimated cost, ket pairs in tiles of kTile within a chunk: bit-identical for every thread
 // count, exactly symmetric.
+// Memory (ExecOptions::buffer_bytes): if all views of the kept pairs (plain, d/dA, d2/dA2, d1, d2; E arrays) fit in
+// buffer_bytes they are built once and held for the whole call (resident mode). Otherwise (streamed mode) the ket
+// tiles are taken in phases: blocks of consecutive tiles whose ket views (plain, d/dA, d2/dA2, d2; on one atom plain,
+// d2) take at most half of buffer_bytes (at least one tile) are built once and shared; in a phase, groups of
+// consecutive chunks build the bra views (plain, d1, d2; on one atom plain) of their rows that meet the block and run
+// its tiles, a group starting only while the bra views of the running groups fit next to the block; a chunk that
+// does not fit alone runs alone and builds its bra views per tile in blocks of rows. The quartets, their order within
+// each chunk (tiles ascending, then rows, then kets), the chunks and the views (each built independently from the
+// plain pair data) are those of the resident mode, so the result is bit-identical for every buffer_bytes. Extra
+// cost: the bra views are rebuilt once per phase, those of split chunks once per tile.
 //
 // Screening (opt.screening as coulomb_4c_gradient; Estimate is treated as Rigorous; docs/implementation.md part 2,
 // section 5.6): pair factors Q (exact: sqrt of the largest (ab|ab)), Qd >= the Coulomb norm of every first
@@ -31,8 +41,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -51,6 +63,7 @@
 #include "integrals/hess_3c.hpp"
 #include "integrals/hess_4c.hpp"
 #include "integrals/kernels.hpp"
+#include "md/hermite.hpp"
 
 namespace bite {
 namespace {
@@ -154,6 +167,7 @@ void hessian_impl(const Basis& orb, size_t nterm, const double* Da, const double
     for (std::uint32_t j = 0; j <= i; ++j) all.push_back({i, j});
   const size_t np = all.size();
   std::vector<double> q(scr ? np : 0), qd(scr ? np : 0), qdd(scr ? np : 0);
+  std::vector<int> npr(scr ? np : 0);  // primitive pairs of the plain pair data (for the view sizes)
   double qmax = 0.0, qdmax = 0.0, qddmax = 0.0;
   if (scr) {
     std::vector<drv::Envelope> env(ns);
@@ -167,7 +181,9 @@ void hessian_impl(const Basis& orb, size_t nterm, const double* Da, const double
       const size_t i = all[p].i, j = all[p].j;
       {
         Workspace::Scope sc(st.ws);
-        q[p] = view_schwarz(kernel::make_shell_pair_data(O.v[i], O.v[j], ang, st.ws), opt.omega, st.ws);
+        const kernel::ShellPairData base = kernel::make_shell_pair_data(O.v[i], O.v[j], ang, st.ws);
+        npr[p] = base.nprim;
+        q[p] = view_schwarz(base, opt.omega, st.ws);
       }
       const drv::hbound::DerivEnv2 &a = denv[i], &b = denv[j];
       // first derivatives: d/dA (shell i) and d/dB (shell j)
@@ -197,14 +213,61 @@ void hessian_impl(const Basis& orb, size_t nterm, const double* Da, const double
     if (!scr || !(32.0 * std::max({qdd[p] * qmax, qd[p] * qdmax, q[p] * qddmax}) * wglob < tau))
       kept.push_back(static_cast<std::uint32_t>(p));
   const size_t K_ = kept.size();
-  // second-derivative views of the kept pairs (hp[k] for kept[k])
-  std::vector<kernel::HessPair> hp(K_);
-  std::vector<drv::PooledArena> arena(std::min<size_t>(K_, 64));
-  constexpr unsigned kNeed = kernel::kHessNeedA | kernel::kHessNeedAA | kernel::kHessNeedD1 | kernel::kHessNeedD2;
-  drv::parallel_tasks(arena.size(), nt, [&](size_t c, drv::ThreadState&) {
-    for (size_t k = c; k < K_; k += arena.size())
-      hp[k] = kernel::make_hess_pair(O.v[all[kept[k]].i], O.v[all[kept[k]].j], ang, kNeed, *arena[c]);
-  });
+  auto on_one_atom = [&](size_t k) { return O.v[all[kept[k]].i].atom == O.v[all[kept[k]].j].atom; };
+  // view doubles (E arrays, as view_doubles) of kept pair k: every view (resident mode) and those of the bra and of
+  // the ket role (streamed mode; see the header). Primitive pairs: exact with screening (from the Q pass), else
+  // first the product bound and, if that exceeds the cap, exact from the plain pair data.
+  struct VSize {
+    size_t full = 0, bra = 0, ket = 0;
+  };
+  std::vector<VSize> vs(K_);
+  auto vsize = [&](size_t k, size_t npp) {
+    const size_t i = all[kept[k]].i, j = all[kept[k]].j;
+    const int L = O.v[i].l + O.v[j].l;
+    const size_t nr = O.dim[i] * O.dim[j];
+    auto v = [&](int ncomp, int order) {
+      return npp * static_cast<size_t>(md::nherm(L + order)) * ((static_cast<size_t>(ncomp) * nr + 3) & ~size_t{3});
+    };
+    const size_t b0 = v(1, 0), a1 = v(3, 1), a2 = v(6, 2), d1 = v(6, 1), d2 = v(21, 2);
+    const bool one = on_one_atom(k);
+    return VSize{b0 + a1 + a2 + d1 + d2, one ? b0 : b0 + d1 + d2, one ? b0 + d2 : b0 + a1 + a2 + d2};
+  };
+  auto plan_sizes = [&](const std::vector<int>& nk) {
+    size_t s = 0;
+    for (size_t k = 0; k < K_; ++k) {
+      const size_t i = all[kept[k]].i, j = all[kept[k]].j;
+      vs[k] = vsize(k, nk.empty() ? static_cast<size_t>(O.v[i].nprim) * static_cast<size_t>(O.v[j].nprim)
+                                  : static_cast<size_t>(nk[k]));
+      s += vs[k].full;
+    }
+    return s;
+  };
+  const size_t cap = opt.buffer_bytes / sizeof(double);
+  std::vector<int> nk;
+  if (scr) {
+    nk.resize(K_);
+    for (size_t k = 0; k < K_; ++k) nk[k] = npr[kept[k]];
+  }
+  size_t total = plan_sizes(nk);
+  if (!scr && total > cap) {
+    nk.resize(K_);
+    drv::parallel_for(K_, nt, [&](size_t k, drv::ThreadState& st) {
+      Workspace::Scope sc(st.ws);
+      nk[k] = kernel::make_shell_pair_data(O.v[all[kept[k]].i], O.v[all[kept[k]].j], ang, st.ws).nprim;
+    });
+    total = plan_sizes(nk);
+  }
+  const bool resident = total <= cap;
+  // resident mode: second-derivative views of all kept pairs (hp[k] for kept[k]) for the whole call
+  std::vector<kernel::HessPair> hp(resident ? K_ : 0);
+  std::vector<drv::PooledArena> arena(resident ? std::min<size_t>(K_, 64) : 0);
+  if (resident) {
+    constexpr unsigned kNeed = kernel::kHessNeedA | kernel::kHessNeedAA | kernel::kHessNeedD1 | kernel::kHessNeedD2;
+    drv::parallel_tasks(arena.size(), nt, [&](size_t c, drv::ThreadState&) {
+      for (size_t k = c; k < K_; k += arena.size())
+        hp[k] = kernel::make_hess_pair(O.v[all[kept[k]].i], O.v[all[kept[k]].j], ang, kNeed, *arena[c]);
+    });
+  }
   if (count) {
     // unique quartets over all pairs minus those on one atom
     std::vector<size_t> on1(static_cast<size_t>(natom), 0);
@@ -214,12 +277,29 @@ void hessian_impl(const Basis& orb, size_t nterm, const double* Da, const double
     for (size_t m : on1) v -= m * (m + 1) / 2;
     count->visited = v;
     for (size_t k = 0; k < K_; ++k) {
+      if (!resident) {
+        count->pair_doubles += vs[k].full;
+        continue;
+      }
       const kernel::HessPair& h = hp[k];
       count->pair_doubles += view_doubles(h.base) + view_doubles(h.da) + view_doubles(h.daa) +
                              view_doubles(h.d1) + view_doubles(h.d2);
     }
+    if (resident) count->held_doubles = count->pair_doubles;
+    count->streamed = !resident;
   }
   if (K_ == 0) return;
+  // streamed mode: largest ket tile (tmax) and bra pair (bmax)
+  size_t tmax = 0, bmax = 0;
+  if (!resident) {
+    std::vector<size_t> tile((K_ + kTile - 1) / kTile, 0);
+    for (size_t k = 0; k < K_; ++k) {
+      tile[k / kTile] += vs[k].ket;
+      bmax = std::max(bmax, vs[k].bra);
+    }
+    tmax = *std::max_element(tile.begin(), tile.end());
+    if (count) count->floor_doubles = tmax + bmax;
+  }
 
   // per-quartet bound of the contribution to one element (see header)
   auto wsum = [&](const PairIJ& b, const PairIJ& k) {
@@ -262,130 +342,272 @@ void hessian_impl(const Basis& orb, size_t nterm, const double* Da, const double
   drv::HessianAccumulator acc(natom, rowcost);
   std::vector<size_t> ncomp_chunk(count ? acc.nchunk() : 0, 0);
 
-  drv::parallel_tasks(acc.nchunk(), nt, [&](size_t ch, drv::ThreadState& st) {
-    double* slot = acc.slot(ch);
-    size_t computed = 0;
-    auto quartet = [&](size_t p, size_t r) {
-      if (one_atom(p, r) || skip(p, r)) return;
-      ++computed;
-      const PairIJ bra = all[kept[p]], ket = all[kept[r]];
-      const kernel::HessPair& ab = hp[p];
-      const kernel::HessPair& cd = hp[r];
-      const size_t I = bra.i, Jn = bra.j, Kn = ket.i, Ln = ket.j;
-      const size_t di = O.dim[I], dj = O.dim[Jn], dk = O.dim[Kn], dl = O.dim[Ln];
-      const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, ok = O.v[Kn].offset, ol = O.v[Ln].offset;
-      const size_t skl = dk * dl, nel = di * dj * skl;
-      const double deg = degen(p, r);
-      const int at[4] = {O.v[I].atom, O.v[Jn].atom, O.v[Kn].atom, O.v[Ln].atom};
-      // image-averaged weights W[ab][cd] (the loop of coulomb_4c_gradient)
-      st.w.assign(nel, 0.0);
-      double* W = st.w.data();
-      for (size_t t = 0; t < nterm; ++t) {
-        const double cJ = hj[t], cK = hk[t];
-        if (cJ == 0.0 && cK == 0.0) continue;
-        const double* At = A.data() + t * n2;
-        const double* Bt = B.data() + t * n2;
-        for (size_t a = 0; a < di; ++a) {
-          const double* Aa = At + (oi + a) * n;
-          const double* Ba = Bt + (oi + a) * n;
-          for (size_t b = 0; b < dj; ++b) {
-            const double* Ab = At + (oj + b) * n;
-            const double* Bb = Bt + (oj + b) * n;
-            const double aab = Aa[oj + b], bab = Ba[oj + b];
-            double* Wr = W + (a * dj + b) * skl;
-            for (size_t c = 0; c < dk; ++c) {
-              const size_t kc = ok + c;
-              const double* Acd = At + kc * n + ol;
-              const double* Bcd = Bt + kc * n + ol;
-              const double aac = Aa[kc], bac = Ba[kc], abc = Ab[kc], bbc = Bb[kc];
-              double* Wc = Wr + c * dl;
-              for (size_t d = 0; d < dl; ++d) {
-                const size_t ld = ol + d;
-                Wc[d] += cJ * (aab * Bcd[d] + Acd[d] * bab) +
-                         cK * (aac * Bb[ld] + abc * Ba[ld] + Aa[ld] * bbc + Ab[ld] * bac);
-              }
+  const size_t nch = acc.nchunk();
+  // one unique quartet (p, r) of a chunk with views ab (bra p) and cd (ket r), added to the chunk's slot
+  auto quartet = [&](drv::ThreadState& st, double* slot, size_t& computed, size_t p, size_t r,
+                     const kernel::HessPair& ab, const kernel::HessPair& cd) {
+    if (one_atom(p, r) || skip(p, r)) return;
+    ++computed;
+    const PairIJ bra = all[kept[p]], ket = all[kept[r]];
+    const size_t I = bra.i, Jn = bra.j, Kn = ket.i, Ln = ket.j;
+    const size_t di = O.dim[I], dj = O.dim[Jn], dk = O.dim[Kn], dl = O.dim[Ln];
+    const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, ok = O.v[Kn].offset, ol = O.v[Ln].offset;
+    const size_t skl = dk * dl, nel = di * dj * skl;
+    const double deg = degen(p, r);
+    const int at[4] = {O.v[I].atom, O.v[Jn].atom, O.v[Kn].atom, O.v[Ln].atom};
+    // image-averaged weights W[ab][cd] (the loop of coulomb_4c_gradient)
+    st.w.assign(nel, 0.0);
+    double* W = st.w.data();
+    for (size_t t = 0; t < nterm; ++t) {
+      const double cJ = hj[t], cK = hk[t];
+      if (cJ == 0.0 && cK == 0.0) continue;
+      const double* At = A.data() + t * n2;
+      const double* Bt = B.data() + t * n2;
+      for (size_t a = 0; a < di; ++a) {
+        const double* Aa = At + (oi + a) * n;
+        const double* Ba = Bt + (oi + a) * n;
+        for (size_t b = 0; b < dj; ++b) {
+          const double* Ab = At + (oj + b) * n;
+          const double* Bb = Bt + (oj + b) * n;
+          const double aab = Aa[oj + b], bab = Ba[oj + b];
+          double* Wr = W + (a * dj + b) * skl;
+          for (size_t c = 0; c < dk; ++c) {
+            const size_t kc = ok + c;
+            const double* Acd = At + kc * n + ol;
+            const double* Bcd = Bt + kc * n + ol;
+            const double aac = Aa[kc], bac = Ba[kc], abc = Ab[kc], bbc = Bb[kc];
+            double* Wc = Wr + c * dl;
+            for (size_t d = 0; d < dl; ++d) {
+              const size_t ld = ol + d;
+              Wc[d] += cJ * (aab * Bcd[d] + Acd[d] * bab) +
+                       cK * (aac * Bb[ld] + abc * Ba[ld] + Aa[ld] * bbc + Ab[ld] * bac);
             }
           }
         }
       }
-      // G[i][j]: deg-weighted 3 x 3 blocks d2/dX_i dX_j of the computed centres (i <= j); the derived group k
-      // (the remaining centres, all on atom at_k) follows from invariance: G_ik = -sum_j G_ij, G_kk = -sum_i G_ik^T
-      double G[4][4][9];
-      int S[3], ns_ = 0, atk = 0;
-      Workspace::Scope sc(st.ws);
-      const bool bra1 = at[0] == at[1], ket1 = at[2] == at[3];
-      auto put21 = [&](const double* v, int c0) {  // [AA | AB | BB] of centres c0, c0 + 1
-        sym6(v, deg, G[c0][c0]);
-        for (int e = 0; e < 9; ++e) G[c0][c0 + 1][e] = deg * v[6 + e];
-        sym6(v + 15, deg, G[c0 + 1][c0 + 1]);
-      };
-      double v21[21];
-      if (bra1) {  // ket second derivatives; the bra (one atom) by invariance
-        kernel::contract_coulomb_4c_deriv(ab.base, cd.d2, opt.omega, st.ws, W, 21, false, v21);
-        put21(v21, 2);
-        S[0] = 2;
-        S[1] = 3;
-        ns_ = 2;
-        atk = at[0];
-      } else if (ket1) {  // bra second derivatives; the ket (one atom) by invariance
-        kernel::contract_coulomb_4c_deriv(ab.d2, cd.base, opt.omega, st.ws, W, 21, true, v21);
-        put21(v21, 0);
-        S[0] = 0;
-        S[1] = 1;
-        ns_ = 2;
-        atk = at[2];
-      } else {  // A, B, C computed; D by invariance
-        double v18[18], v6[6];
-        kernel::contract_coulomb_4c_deriv(ab.d2, cd.base, opt.omega, st.ws, W, 21, true, v21);
-        kernel::contract_coulomb_4c_deriv2(ab.d1, cd.da, opt.omega, st.ws, W, 6, 3, v18);
-        kernel::contract_coulomb_4c_deriv(ab.base, cd.daa, opt.omega, st.ws, W, 6, false, v6);
-        put21(v21, 0);
-        for (int e = 0; e < 9; ++e) {
-          G[0][2][e] = deg * v18[e];
-          G[1][2][e] = deg * v18[9 + e];
-        }
-        sym6(v6, deg, G[2][2]);
-        S[0] = 0;
-        S[1] = 1;
-        S[2] = 2;
-        ns_ = 3;
-        atk = at[3];
+    }
+    // G[i][j]: deg-weighted 3 x 3 blocks d2/dX_i dX_j of the computed centres (i <= j); the derived group k
+    // (the remaining centres, all on atom at_k) follows from invariance: G_ik = -sum_j G_ij, G_kk = -sum_i G_ik^T
+    double G[4][4][9];
+    int S[3], ns_ = 0, atk = 0;
+    Workspace::Scope sc(st.ws);
+    const bool bra1 = at[0] == at[1], ket1 = at[2] == at[3];
+    auto put21 = [&](const double* v, int c0) {  // [AA | AB | BB] of centres c0, c0 + 1
+      sym6(v, deg, G[c0][c0]);
+      for (int e = 0; e < 9; ++e) G[c0][c0 + 1][e] = deg * v[6 + e];
+      sym6(v + 15, deg, G[c0 + 1][c0 + 1]);
+    };
+    double v21[21];
+    if (bra1) {  // ket second derivatives; the bra (one atom) by invariance
+      kernel::contract_coulomb_4c_deriv(ab.base, cd.d2, opt.omega, st.ws, W, 21, false, v21);
+      put21(v21, 2);
+      S[0] = 2;
+      S[1] = 3;
+      ns_ = 2;
+      atk = at[0];
+    } else if (ket1) {  // bra second derivatives; the ket (one atom) by invariance
+      kernel::contract_coulomb_4c_deriv(ab.d2, cd.base, opt.omega, st.ws, W, 21, true, v21);
+      put21(v21, 0);
+      S[0] = 0;
+      S[1] = 1;
+      ns_ = 2;
+      atk = at[2];
+    } else {  // A, B, C computed; D by invariance
+      double v18[18], v6[6];
+      kernel::contract_coulomb_4c_deriv(ab.d2, cd.base, opt.omega, st.ws, W, 21, true, v21);
+      kernel::contract_coulomb_4c_deriv2(ab.d1, cd.da, opt.omega, st.ws, W, 6, 3, v18);
+      kernel::contract_coulomb_4c_deriv(ab.base, cd.daa, opt.omega, st.ws, W, 6, false, v6);
+      put21(v21, 0);
+      for (int e = 0; e < 9; ++e) {
+        G[0][2][e] = deg * v18[e];
+        G[1][2][e] = deg * v18[9 + e];
       }
-      // G_ij for i > j in S
-      auto blk = [&](int i, int j, int x, int y) { return i <= j ? G[i][j][3 * x + y] : G[j][i][3 * y + x]; };
-      double Gk[3][9], Gkk[9];
-      for (int a = 0; a < ns_; ++a)
-        for (int x = 0; x < 3; ++x)
-          for (int y = 0; y < 3; ++y) {
-            double s = 0.0;
-            for (int b = 0; b < ns_; ++b) s += blk(S[a], S[b], x, y);
-            Gk[a][3 * x + y] = -s;
-          }
+      sym6(v6, deg, G[2][2]);
+      S[0] = 0;
+      S[1] = 1;
+      S[2] = 2;
+      ns_ = 3;
+      atk = at[3];
+    }
+    // G_ij for i > j in S
+    auto blk = [&](int i, int j, int x, int y) { return i <= j ? G[i][j][3 * x + y] : G[j][i][3 * y + x]; };
+    double Gk[3][9], Gkk[9];
+    for (int a = 0; a < ns_; ++a)
       for (int x = 0; x < 3; ++x)
         for (int y = 0; y < 3; ++y) {
           double s = 0.0;
-          for (int a = 0; a < ns_; ++a) s += Gk[a][3 * y + x];
-          Gkk[3 * x + y] = -s;
+          for (int b = 0; b < ns_; ++b) s += blk(S[a], S[b], x, y);
+          Gk[a][3 * x + y] = -s;
         }
-      for (int a = 0; a < ns_; ++a) {
-        const int i = S[a];
-        acc.add_self(slot, at[i], G[i][i]);
-        for (int b = a + 1; b < ns_; ++b) acc.add_pair(slot, at[i], at[S[b]], G[i][S[b]]);
-        acc.add_pair(slot, at[i], atk, Gk[a]);
+    for (int x = 0; x < 3; ++x)
+      for (int y = 0; y < 3; ++y) {
+        double s = 0.0;
+        for (int a = 0; a < ns_; ++a) s += Gk[a][3 * y + x];
+        Gkk[3 * x + y] = -s;
       }
-      acc.add_self(slot, atk, Gkk);
+    for (int a = 0; a < ns_; ++a) {
+      const int i = S[a];
+      acc.add_self(slot, at[i], G[i][i]);
+      for (int b = a + 1; b < ns_; ++b) acc.add_pair(slot, at[i], at[S[b]], G[i][S[b]]);
+      acc.add_pair(slot, at[i], atk, Gk[a]);
+    }
+    acc.add_self(slot, atk, Gkk);
+  };
+  if (resident) {
+    drv::parallel_tasks(nch, nt, [&](size_t ch, drv::ThreadState& st) {
+      double* slot = acc.slot(ch);
+      size_t computed = 0;
+      const size_t p0 = acc.begin(ch), p1 = acc.end(ch);
+      for (size_t qb = 0; qb < p1; qb += kTile)
+        for (size_t p = std::max(p0, qb); p < p1; ++p) {
+          const size_t hi = std::min(qb + kTile, p + 1);
+          for (size_t r = qb; r < hi; ++r) quartet(st, slot, computed, p, r, hp[p], hp[r]);
+        }
+      if (count) ncomp_chunk[ch] = computed;
+    });
+  } else {
+    // streamed mode: phases over blocks of consecutive ket tiles (ket views of the block shared, at most half the
+    // cap or one tile); in a phase, groups of consecutive chunks hold the bra views of their rows that meet the block
+    // (at most what one thread could if the whole team ran at once, and at most nchunk / (4 threads) chunks) and run
+    // the block's tiles. A group starts only while the bra views of the running groups fit next to the ket block
+    // (or none runs); a single chunk that does not fit runs alone and builds its bra views per tile in blocks of rows.
+    // Every chunk still adds its quartets in its own order: tiles ascending (phases, then the tiles of a phase), rows
+    // ascending, kets ascending.
+    auto make = [&](size_t k, bool as_bra, Workspace& w) {
+      const bool one = on_one_atom(k);
+      const unsigned nd = as_bra ? (one ? 0u : kernel::kHessNeedD1 | kernel::kHessNeedD2)
+                                 : (one ? kernel::kHessNeedD2
+                                        : kernel::kHessNeedA | kernel::kHessNeedAA | kernel::kHessNeedD2);
+      return kernel::make_hess_pair(O.v[all[kept[k]].i], O.v[all[kept[k]].j], ang, nd, w);
     };
-    const size_t p0 = acc.begin(ch), p1 = acc.end(ch);
-    for (size_t qb = 0; qb < p1; qb += kTile)
-      for (size_t p = std::max(p0, qb); p < p1; ++p) {
-        const size_t hi = std::min(qb + kTile, p + 1);
-        for (size_t r = qb; r < hi; ++r) quartet(p, r);
+    const size_t ntile = (K_ + kTile - 1) / kTile;
+    std::vector<size_t> tk(ntile, 0);
+    for (size_t k = 0; k < K_; ++k) tk[k / kTile] += vs[k].ket;
+    const size_t team = static_cast<size_t>(drv::resolve_threads(nt));
+    const size_t maxg = team == 1 ? nch : std::max<size_t>(1, nch / (4 * team));
+    std::vector<double*> slots(nch);
+    std::vector<size_t> ncomp(nch, 0);
+    for (size_t c = 0; c < nch; ++c) slots[c] = acc.slot(c);
+    // views live in workspaces of their own (not the arena pool), freed after their phase or group: memory
+    // returned between groups and phases is not kept for the rest of the call
+    const size_t nka = std::min<size_t>(K_, 64);
+    std::vector<kernel::HessPair> kv;
+    size_t held = 0, nsplit = 0;
+    for (size_t t0 = 0; t0 < ntile;) {
+      size_t t1 = t0 + 1, kd = tk[t0];
+      while (t1 < ntile && kd + tk[t1] <= cap / 2) kd += tk[t1++];
+      const size_t r0 = t0 * kTile, r1 = std::min(t1 * kTile, K_);
+      std::vector<Workspace> kws(nka);
+      kv.assign(r1 - r0, kernel::HessPair{});
+      drv::parallel_tasks(nka, nt, [&](size_t a, drv::ThreadState&) {
+        for (size_t r = r0 + a; r < r1; r += nka) kv[r - r0] = make(r, false, kws[a]);
+      });
+      // groups of the chunks with rows >= r0 (a suffix of the chunks)
+      const size_t bcap = cap > kd ? cap - kd : 0, target = bcap / team;
+      std::vector<size_t> gb, gneed;
+      std::vector<char> gsplit;
+      size_t gbra = 0;
+      auto close = [&](size_t c) {
+        gb.push_back(c);
+        const bool split = gbra > bcap;
+        gsplit.push_back(split ? 1 : 0);
+        gneed.push_back(split ? std::max(bcap, bmax) : gbra);
+        gbra = 0;
+      };
+      for (size_t c = 0; c < nch; ++c) {
+        if (acc.end(c) <= r0) continue;
+        size_t cb = 0;
+        for (size_t p = std::max(acc.begin(c), r0); p < acc.end(c); ++p) cb += vs[p].bra;
+        if (gb.empty())
+          gb.push_back(c);
+        else if (c > gb.back() && (gbra + cb > target || c - gb.back() == maxg))
+          close(c);
+        gbra += cb;
       }
-    if (count) ncomp_chunk[ch] = computed;
-  });
+      close(nch);
+      const size_t ngroup = gb.size() - 1;
+      std::mutex wm;
+      std::condition_variable wcv;
+      size_t wused = 0, wpeak = 0;
+      bool aborted = false;
+      drv::parallel_tasks(ngroup, nt, [&](size_t g, drv::ThreadState& st) {
+        const size_t need = gneed[g];
+        {
+          std::unique_lock<std::mutex> lk(wm);
+          wcv.wait(lk, [&] { return aborted || wused == 0 || wused + need <= bcap; });
+          if (aborted) return;  // another group threw; parallel_tasks rethrows its exception
+          wused += need;
+          wpeak = std::max(wpeak, wused);
+        }
+        struct Release {
+          std::mutex& m;
+          std::condition_variable& cv;
+          size_t& used;
+          size_t n;
+          ~Release() {
+            {
+              std::lock_guard<std::mutex> lk(m);
+              used -= n;
+            }
+            cv.notify_all();
+          }
+        } release{wm, wcv, wused, need};
+        try {
+          const size_t c0 = gb[g], c1 = gb[g + 1];
+          const size_t B0 = std::max(acc.begin(c0), r0), B1 = acc.end(c1 - 1);
+          const bool hold = gsplit[g] == 0;
+          Workspace bws;
+          std::vector<kernel::HessPair> bv(B1 - B0);
+          if (hold)
+            for (size_t p = B0; p < B1; ++p) bv[p - B0] = make(p, true, bws);
+          for (size_t qb = r0; qb < r1; qb += kTile)
+            for (size_t c = c0; c < c1; ++c) {
+              const size_t p0 = acc.begin(c), p1 = acc.end(c);
+              if (qb >= p1) continue;
+              auto rows = [&](size_t a, size_t b) {
+                for (size_t p = a; p < b; ++p) {
+                  const size_t hi = std::min(qb + kTile, p + 1);
+                  for (size_t r = qb; r < hi; ++r) quartet(st, slots[c], ncomp[c], p, r, bv[p - B0], kv[r - r0]);
+                }
+              };
+              if (hold) {
+                rows(std::max(p0, qb), p1);
+                continue;
+              }
+              for (size_t a = std::max(p0, qb); a < p1;) {
+                Workspace::Scope bs(bws);
+                size_t b = a, used = 0;
+                for (; b < p1 && (b == a || used + vs[b].bra <= bcap); ++b) {
+                  bv[b - B0] = make(b, true, bws);
+                  used += vs[b].bra;
+                }
+                rows(a, b);
+                a = b;
+              }
+            }
+        } catch (...) {
+          {
+            std::lock_guard<std::mutex> lk(wm);
+            aborted = true;
+          }
+          wcv.notify_all();
+          throw;
+        }
+      });
+      held = std::max(held, kd + wpeak);
+      for (char x : gsplit) nsplit += static_cast<size_t>(x);
+      t0 = t1;
+    }
+    if (count) {
+      for (size_t c = 0; c < nch; ++c) ncomp_chunk[c] = ncomp[c];
+      count->held_doubles = held;
+      count->split_chunks = nsplit;
+    }
+  }
   acc.finish(out, nt);
-  if (count)
+  if (count) {
     for (size_t c : ncomp_chunk) count->computed += c;
+  }
 }
 
 }  // namespace

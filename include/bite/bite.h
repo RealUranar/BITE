@@ -131,7 +131,9 @@ typedef struct bite_exec_options {
   int screening;    /* bite_screening_mode */
   double threshold; /* finite absolute threshold (<= 0: off), ignored in BITE_SCREEN_OFF */
   int64_t buffer_bytes; /* bite_build_jk: cap (bytes, >= 0) on the per-chunk accumulation buffers alive at a
-                           time; at least one is always allowed; results do not depend on it */
+                           time; at least one is always allowed; bite_coulomb_4c_hessian: cap on its derivative
+                           pair views (built in phases over blocks of ket tiles if all do not fit; one tile and
+                           one bra pair always allowed); results do not depend on it */
 } bite_exec_options;
 
 /* nthreads = 0, omega = 0, screening = BITE_SCREEN_RIGOROUS, threshold = 1e-14,

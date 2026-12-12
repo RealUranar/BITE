@@ -323,6 +323,33 @@ the kept pairs (plain, d/dA, d2/dA2, d1, d2) take 23.6 MiB (water) and 451 MiB (
 the gradient's views (plain, d/dA, d/dB, d2/dAdB); peak resident memory of the job 0.99 GiB. Water def2-TZVP is
 small enough that pair building and the cost pass weigh more at 8 threads (4.15 against 2.83 gradients).
 
+### `coulomb_4c_hessian` with a memory cap (S6-15b, AKL008, 2026-12-12)
+
+`ExecOptions::buffer_bytes` now caps the pair views (implementation.md part 2, section 5.6). Bench cases
+`scf/hess4c <default|cap32MiB|cap4MiB> coulomb_4c_hessian <system> <n>t` (RHF term as above, default screening), one
+process per case so that `ru_maxrss` is that configuration's peak resident memory; Slurm jobs on a shared node
+(`-c 16`), decane once per job, water best of 3; 5bbcf91 = before the cap (it ignores `buffer_bytes`); ranges over
+three jobs.
+
+| system | threads | 5bbcf91 (s / peak RSS) | default (s / peak RSS) | 32 MiB (s / peak RSS) |
+|---|---|---|---|---|
+| decane def2-SVP (views 451 MiB) | 1 | 152.5 / 623 MiB | 150.8 to 154.2 / 625 to 639 MiB | 158.2 / 198 MiB |
+| decane def2-SVP | 8 | 22.7 / 610 MiB | 22.4 to 22.7 / 613 to 618 MiB | 32.2 / 278 MiB |
+| water def2-TZVP (views 24 MiB) | 1 | 0.217 / 206 MiB | 0.210 to 0.217 / 201 to 203 MiB | 0.208 / 199 MiB (resident); 4 MiB: 0.197 / 199 MiB |
+| water def2-TZVP | 8 | 0.033 / 208 MiB | 0.033 to 0.036 / 203 to 206 MiB | 0.031 / 203 MiB (resident); 4 MiB: 0.084 / 204 MiB |
+
+About 200 MiB of every process is the bench itself (water's views are 24 MiB). With 32 MiB, decane's peak drops by
+about 430 MiB at 1 thread and 340 MiB at 8 threads (the rest at 8 threads: memory that the per-thread allocator
+arenas keep after the groups' views are freed, and the thread workspaces). The time grows by 3 to 5 % at 1 thread
+(the bra views are rebuilt once per phase) and 1.42 times at 8 threads (in addition fewer groups fit at once,
+notably while the early chunks with many rows run, and every phase ends with a barrier). Water with 4 MiB (about one
+ket tile) is not slower at 1 thread and 2.5 times slower at 8 threads (few groups per phase). Every configuration
+gives the result hash of 5bbcf91 (decane aef4171c9d7ca4e9, water 29d34a4fe501af52) at 1 and 8 threads, default,
+32 MiB and 4 MiB.
+Default `buffer_bytes` against 5bbcf91 (`ab.sh`, n = 10 interleaved rounds, exclusive node AKL011, new/old with 95 %
+interval): decane 1 thread 1.004 (0.996 .. 1.011), 8 threads 1.003 (0.998 .. 1.009), water 1 thread 1.017
+(0.996 .. 1.038), 8 threads 1.004 (0.993 .. 1.014): no difference; identical result hashes in all 80 runs.
+
 ### Per-atom nuclear-attraction derivative matrices against the gradient (AKL007, 2026-12-11)
 
 `nuclear_deriv_atoms` (nuclei as charges, spherical) against `nuclear_gradient` (random non-symmetric density),

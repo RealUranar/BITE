@@ -104,8 +104,8 @@ inherits is C++20, the include directories and the OpenMP compile flag.
   `bite_<name>(handles, parameters, input arrays, double* out, int64_t nout, const bite_exec_options* opts)`.
   `opts = NULL` means the defaults (all threads, `omega = 0`, rigorous screening, threshold 1e-14); to change
   something call `bite_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`,
-  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `bite_build_jk`, default
-  4 GiB, must be >= 0). Always initialise with `bite_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`bite_fit_options_init`).
+  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `bite_build_jk` and on the
+  derivative pair views of `bite_coulomb_4c_hessian`, default 4 GiB, must be >= 0). Always initialise with `bite_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`bite_fit_options_init`).
   Shell-block engine functions have no options and take a plain `omega` where they have one.
 * **Lengths.** Outputs carry their capacity in doubles (`nout`, `nJ`, `nc`, ...): too small gives
   `BITE_ERR_BUFFER_TOO_SMALL`, nothing is written, and `out = NULL, nout = 0` is a size query. Inputs whose
@@ -487,7 +487,9 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
     `coulomb_4c_gradient` (J only: `ck = nullptr` or zeros; K only: `cj`; RHF: one term, `Da = Db = D`,
     `cj = 1/2`, `ck = -1/4`). Per unique quartet at most 45 density-contracted components (the rest by translational
     invariance). The second-derivative views of every kept shell pair stay in memory for the call (about 4 times the
-    gradient's: 451 MiB for decane def2-SVP). Screens quartets by `opt.screening` as the gradient does (rigorous: each
+    gradient's: 451 MiB for decane def2-SVP) if they fit in `opt.buffer_bytes` (default 4 GiB); otherwise they are
+    built within that cap in phases over blocks of ket pairs, the bra views once per phase (bit-identical, slower;
+    see `benchmarks.md`). Screens quartets by `opt.screening` as the gradient does (rigorous: each
     skipped quartet changes each element by less than the threshold): 42 % of the quartets of decane def2-SVP at the
     default 1e-14. About 4.8 screened `coulomb_4c_gradient` calls (decane def2-SVP, 1 and 8 threads), 2.8 to 4.2 for
     water def2-TZVP.
@@ -629,8 +631,8 @@ With 32 OpenMP threads this is at most about 2.8 GiB (in practice far less: the 
 the largest shell tuple needed). `bite::release_memory()` (`drivers.hpp`; C: `bite_release_memory()`)
 frees all of it (in MKL builds also MKL's idle per-thread work buffers, via `mkl_free_buffers()`), e.g. after the integral phase of a program; the next driver call allocates afresh. It is
 thread-safe, but call it while no driver is running (a buffer that a concurrent call is using is skipped and
-stays allocated). Per-call buffers (outputs, `build_jk` accumulators capped by `ExecOptions::buffer_bytes`,
-the contracted drivers' partial sums) are always freed before a driver returns.
+stays allocated). Per-call buffers (outputs, `build_jk` accumulators and `coulomb_4c_hessian` pair views capped
+by `ExecOptions::buffer_bytes`, the contracted drivers' partial sums) are always freed before a driver returns.
 
 ## 12. Accuracy
 
