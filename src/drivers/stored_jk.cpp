@@ -9,7 +9,11 @@
 // and the folder clears them (PartFold); new buffers are allocated outside the fold's lock.
 // Quartets whose four shells have 1, 3 or 5 functions (s, p, spherical d) run a kernel compiled for that
 // shape (81 instantiations: block sums in registers, one update of J / K per block, FMA where available);
-// the others the general per-element update. Kets stay in Schwarz order (grouping them by shape inside
+// the others the general per-element update.
+// With one symmetric density in memory a bra row runs in row_one: the same arithmetic with independent
+// accumulators in four-double vector lanes, the screening test first over the row's kets; on x86-64 CPUs with
+// AVX-512 an x86-64-v4 clone of it (chosen once by CPUID; bit-identical). The value store has 3 doubles of
+// padding for the whole-vector loads at block ends. Kets stay in Schwarz order (grouping them by shape inside
 // segments of 64 kets was 1.2 times slower: locality of the J / K / D accesses of consecutive kets).
 #include "bite/stored_jk.hpp"
 
@@ -34,6 +38,35 @@
 #include "drivers/options_check.hpp"
 #include "integrals/kernels.hpp"
 #include "math/simd.hpp"
+
+#if defined(__clang__) || defined(__GNUC__)
+#define BITE_SJK_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define BITE_SJK_ALWAYS_INLINE
+#endif
+// AVX-512 clones of the row kernels, chosen at run time by CPUID: x86-64 with GCC-compatible clang or GCC
+// (<cpuid.h>, target attributes, GNU inline asm), unless the whole build targets AVX-512 already or the CMake option
+// BITE_AVX512_DISPATCH is OFF (defines BITE_NO_AVX512_DISPATCH). MSVC and clang-cl (whose <intrin.h> clashes with
+// <cpuid.h>) and other targets take the portable path.
+#if !defined(BITE_SJK_AVX512)
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__)) && !defined(_MSC_VER) && \
+    !defined(__AVX512F__) && !defined(BITE_NO_AVX512_DISPATCH)
+#define BITE_SJK_AVX512 1
+#else
+#define BITE_SJK_AVX512 0
+#endif
+#endif
+#if BITE_SJK_AVX512
+#include <cpuid.h>
+// clang: x86-64-v4 with its tuning (256-bit vectors preferred); GCC inlines only between functions of one arch,
+// so it gets the same features instead
+#if defined(__clang__)
+#define BITE_SJK_TARGET_V4 __attribute__((target("arch=x86-64-v4")))
+#else
+#define BITE_SJK_TARGET_V4 \
+  __attribute__((target("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,prefer-vector-width=256")))
+#endif
+#endif
 
 namespace bite {
 
@@ -106,6 +139,17 @@ struct StoredJK::Impl {
     return index_bytes(pairs.size()) + (file.empty() ? static_cast<size_t>(nval) * sizeof(double) : 0);
   }
 };
+
+namespace {
+/// Doubles past the stored values that the row kernels may read (whole vectors of four; never used)
+constexpr size_t kValPad = 3;
+/// The value store: n doubles and kValPad zeros behind them
+std::unique_ptr<double[]> alloc_values(uint64_t n) {
+  auto v = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(n) + kValPad);
+  for (size_t i = 0; i < kValPad; ++i) v[static_cast<size_t>(n) + i] = 0.0;
+  return v;
+}
+}  // namespace
 
 namespace {
 double effective_omega(const ExecOptions& opt) { return opt.omega + 0.0; }  // -0.0 -> +0.0
@@ -329,7 +373,7 @@ std::optional<StoredJK> StoredJK::create(const Basis& orb, const ExecOptions& op
     return fail(reason, "stored integrals need " + std::to_string(m->bytes()) + " bytes, budget is " +
                             std::to_string(budget_bytes));
   }
-  m->val = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(m->nval));
+  m->val = alloc_values(m->nval);
   const Impl& c = *m;
   const size_t np = c.pairs.size();
   std::vector<double> pcost(np);
@@ -425,6 +469,62 @@ inline double dot4_madd(const double* x, const double* y) {
   }
 }
 
+/// Four doubles (GNU vector extension; a plain array elsewhere): the lanes of the row_one kernels. Every lane
+/// is an independent accumulator with the operation order of the scalar code, so results do not depend on it.
+#if defined(__clang__) || defined(__GNUC__)
+typedef double v4d __attribute__((vector_size(32)));
+BITE_SIMD_INLINE v4d v4_set1(double x) { return v4d{x, x, x, x}; }
+BITE_SIMD_INLINE v4d v4_madd(v4d a, v4d b, v4d c) {
+#if BITE_SIMD_HW_FMA
+#if BITE_SIMD_HAS_BUILTIN(__builtin_elementwise_fma)
+  return __builtin_elementwise_fma(a, b, c);
+#else
+  v4d r;
+  for (int l = 0; l < 4; ++l) r[l] = __builtin_fma(a[l], b[l], c[l]);
+  return r;
+#endif
+#else
+  return a * b + c;
+#endif
+}
+BITE_SIMD_INLINE v4d v4_add(v4d a, v4d b) { return a + b; }
+BITE_SIMD_INLINE v4d v4_mul(v4d a, v4d b) { return a * b; }
+BITE_SIMD_INLINE v4d v4_make(double a, double b, double c, double d) { return v4d{a, b, c, d}; }
+#else
+struct v4d {
+  double l[4];
+  double& operator[](size_t i) { return l[i]; }
+  double operator[](size_t i) const { return l[i]; }
+};
+inline v4d v4_set1(double x) { return v4d{{x, x, x, x}}; }
+inline v4d v4_madd(v4d a, v4d b, v4d c) {
+  for (int i = 0; i < 4; ++i) c.l[i] = madd(a.l[i], b.l[i], c.l[i]);
+  return c;
+}
+inline v4d v4_add(v4d a, v4d b) {
+  for (int i = 0; i < 4; ++i) a.l[i] += b.l[i];
+  return a;
+}
+inline v4d v4_make(double a, double b, double c, double d) { return v4d{{a, b, c, d}}; }
+inline v4d v4_mul(v4d a, v4d b) {
+  for (int i = 0; i < 4; ++i) a.l[i] *= b.l[i];
+  return a;
+}
+#endif
+/// Four consecutive doubles (may read up to three past the last one used: the value store is padded)
+BITE_SIMD_INLINE v4d v4_load(const double* p) {
+  v4d r;
+  std::memcpy(&r, p, sizeof r);
+  return r;
+}
+BITE_SIMD_INLINE void v4_store(double* p, v4d v) { std::memcpy(p, &v, sizeof v); }
+/// dot4_madd's final (s0 + s1) + (s2 + s3) of four rows, lane r from S_r
+BITE_SIMD_INLINE v4d v4_sum4(v4d S0, v4d S1, v4d S2, v4d S3) {
+  const v4d lo = v4_make(S0[0] + S0[1], S1[0] + S1[1], S2[0] + S2[1], S3[0] + S3[1]);
+  const v4d hi = v4_make(S0[2] + S0[3], S1[2] + S1[3], S2[2] + S2[3], S3[2] + S3[3]);
+  return v4_add(lo, hi);
+}
+
 /// Calls f.template operator()<FI, FJ, FK, FL>() for shape key = ((i * 3 + j) * 3 + k) * 3 + l, each index
 /// selecting a dimension 1, 3 or 5 (one jump table).
 template <class F>
@@ -464,15 +564,19 @@ struct RowCtx {
   const double* D;          // density (n x n)
   double* Kacc;             // K accumulator of the chunk (n x n)
   size_t n, oi, oj;         // nbf, first function of the bra shells
+  uint32_t* keep;           // scratch: the kets of the row that pass the screening test
 };
 
 /// Kets q, q+1, ... of one bra row of shape FI x FJ, up to `end` or the first ket whose shape is not compiled
 /// (kshape 255); returns where it stopped. kshape[q] = shape(rows) * 3 + shape(cols) of ket pair q. One symmetric
 /// density, values in memory. Exactly the arithmetic of contract_impl's compiled-shape quartet update for density 0
-/// (bit-identical); the row data is resolved once per row and the ket shape switch is a jump per quartet into
-/// kernels inlined here, instead of a call per run of equal shapes and reloads through the captures per quartet.
+/// (bit-identical): the same operations on every accumulator in the same order, with independent accumulators in
+/// the lanes of four-double vectors (J: the four partial sums of the dot product, four bra rows' sums at a time, the
+/// column sums over c d; K: K[a][d], K[b][d] over d, K[a][c], K[b][c] over c). The screening test runs over the
+/// whole ket range first (no branch per ket) and the kernels over the kets that pass. The row data is resolved once
+/// per row and the ket shape switch is a jump per quartet into kernels inlined here.
 template <size_t FI, size_t FJ>
-size_t row_one(const RowCtx& r, const unsigned char* kshape, size_t q, size_t end) {
+BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshape, size_t q, size_t end) {
   constexpr size_t FP = FI * FJ;
   const bool scr = r.scr, wantJ = r.wantJ, wantK = r.wantK;
   const double qp = r.qp, wb = r.wb, tau = r.tau;
@@ -481,29 +585,81 @@ size_t row_one(const RowCtx& r, const unsigned char* kshape, size_t q, size_t en
   double* const Jb = wantJ ? r.Jacc + r.cp : nullptr;
   const double* const Dd = r.D;
   double* const Ka = r.Kacc;
-  auto quartet = [&]<size_t FK, size_t FL>(size_t k) {
+  auto quartet = [&]<size_t FK, size_t FL>(size_t k) BITE_SJK_ALWAYS_INLINE {
     constexpr size_t SKL = FK * FL;
-    const PairIJ ket = r.pairs[k];
-    if (scr) {
-      double w = 0.0;
-      if (wantJ) w = std::max(wb, r.Dpair[k]);
-      if (wantK) w = std::max(std::max(w, r.Mp[ket.i]), r.Mp[ket.j]);
-      if (qp * r.qv[k] * std::min(1.0, w) < tau) return;
-    }
+    const PairIJ ket = r.pairs[k];  // screened by the caller
     const size_t ok = r.off[ket.i], ol = r.off[ket.j], cq = static_cast<size_t>(r.cum[k]);
     const double* v = r.v0 + FP * cq;
     if (wantJ) {
       const double* Dk = r.Dp + cq;
       double* Jk = r.Jacc + cq;
-      double tj[SKL] = {};
-      for (size_t ab = 0; ab < FP; ++ab) {
-        const double* row = v + ab * SKL;
-        const double dab = Db[ab];
-        const double s = dot4_madd<SKL>(row, Dk);
-        for (size_t cd = 0; cd < SKL; ++cd) tj[cd] = madd(row[cd], dab, tj[cd]);
-        Jb[ab] += s;
+      // J[a][b] += sum_cd (ab|cd) D[c][d] (dot4_madd's order) for four bra rows at a time, the row sums in lanes;
+      // J[c][d] += sum_ab (ab|cd) D[a][b] in order of ab, lanes over cd
+      constexpr size_t NF = SKL / 4, NT = (SKL + 3) / 4, TL = SKL - 4 * NF;
+      v4d dk[NF > 0 ? NF : 1], dkt[TL > 0 ? TL : 1];
+      for (size_t t = 0; t < NF; ++t) dk[t] = v4_load(Dk + 4 * t);
+      for (size_t i = 0; i < TL; ++i) dkt[i] = v4_make(Dk[4 * NF + i], 0.0, 0.0, 0.0);
+      // dot4_madd<SKL> (SKL >= 4) in the lanes of S: s0 .. s3 with the tail in s0 (x and D lanes 1-3 zero: adds
+      // 0 * 0 = +0 to partial sums that are never -0, so they are unchanged, also for a non-finite density)
+      auto dotv = [&](const double* row) BITE_SJK_ALWAYS_INLINE {
+        v4d S = v4_set1(0.0);
+        for (size_t t = 0; t < NF; ++t) S = v4_madd(v4_load(row + 4 * t), dk[t], S);
+        for (size_t i = 0; i < TL; ++i) S = v4_madd(v4_make(row[4 * NF + i], 0.0, 0.0, 0.0), dkt[i], S);
+        return S;
+      };
+      if constexpr (SKL == 1) {
+        double tj = 0.0;
+        const v4d d0 = v4_set1(Dk[0]);
+        size_t ab = 0;
+        for (; ab + 4 <= FP; ab += 4) {
+          v4_store(Jb + ab, v4_add(v4_load(Jb + ab), v4_mul(v4_load(v + ab), d0)));
+          for (size_t i = 0; i < 4; ++i) tj = madd(v[ab + i], Db[ab + i], tj);
+        }
+        for (; ab < FP; ++ab) {
+          Jb[ab] += v[ab] * Dk[0];
+          tj = madd(v[ab], Db[ab], tj);
+        }
+        Jk[0] += tj;
+      } else if constexpr (SKL < 4) {
+        v4d tj = v4_set1(0.0);
+        const v4d d0 = v4_set1(Dk[0]), d1 = v4_set1(Dk[1]), d2 = v4_set1(Dk[2]);
+        size_t ab = 0;
+        for (; ab + 4 <= FP; ab += 4) {
+          const double* x = v + ab * 3;
+          v4d s = v4_mul(v4_make(x[0], x[3], x[6], x[9]), d0);
+          s = v4_madd(v4_make(x[1], x[4], x[7], x[10]), d1, s);
+          s = v4_madd(v4_make(x[2], x[5], x[8], x[11]), d2, s);
+          v4_store(Jb + ab, v4_add(v4_load(Jb + ab), s));
+          for (size_t i = 0; i < 4; ++i) tj = v4_madd(v4_load(x + 3 * i), v4_set1(Db[ab + i]), tj);
+        }
+        for (; ab < FP; ++ab) {
+          const double* row = v + ab * 3;
+          Jb[ab] += dot4_madd<3>(row, Dk);
+          tj = v4_madd(v4_load(row), v4_set1(Db[ab]), tj);
+        }
+        for (size_t cd = 0; cd < 3; ++cd) Jk[cd] += tj[cd];
+      } else {
+        v4d tj[NT];
+        for (size_t t = 0; t < NT; ++t) tj[t] = v4_set1(0.0);
+        auto col = [&](const double* row, double dab) BITE_SJK_ALWAYS_INLINE {
+          const v4d d = v4_set1(dab);
+          for (size_t t = 0; t < NT; ++t) tj[t] = v4_madd(v4_load(row + 4 * t), d, tj[t]);
+        };
+        size_t ab = 0;
+        for (; ab + 4 <= FP; ab += 4) {
+          const double* row = v + ab * SKL;
+          const v4d S0 = dotv(row), S1 = dotv(row + SKL), S2 = dotv(row + 2 * SKL), S3 = dotv(row + 3 * SKL);
+          for (size_t i = 0; i < 4; ++i) col(row + i * SKL, Db[ab + i]);
+          v4_store(Jb + ab, v4_add(v4_load(Jb + ab), v4_sum4(S0, S1, S2, S3)));
+        }
+        for (; ab < FP; ++ab) {
+          const double* row = v + ab * SKL;
+          const v4d S = dotv(row);
+          col(row, Db[ab]);
+          Jb[ab] += (S[0] + S[1]) + (S[2] + S[3]);
+        }
+        for (size_t cd = 0; cd < SKL; ++cd) Jk[cd] += tj[cd / 4][cd % 4];
       }
-      for (size_t cd = 0; cd < SKL; ++cd) Jk[cd] += tj[cd];
     }
     if (!wantK) return;
     double dac[FI][FK], dad[FI][FL], dbc[FJ][FK], dbd[FJ][FL];
@@ -515,55 +671,155 @@ size_t row_one(const RowCtx& r, const unsigned char* kshape, size_t q, size_t en
       for (size_t cc = 0; cc < FK; ++cc) dbc[b][cc] = Dd[(oj + b) * n + ok + cc];
       for (size_t dd = 0; dd < FL; ++dd) dbd[b][dd] = Dd[(oj + b) * n + ol + dd];
     }
-    double kac[FI][FK] = {}, kad[FI][FL] = {}, kbc[FJ][FK] = {}, kbd[FJ][FL] = {};
+    constexpr size_t NL = (FL + 3) / 4, NK = (FK + 3) / 4;
+    // K[a][d], K[b][d]: lanes over d (FL > 1), scalar for FL = 1
+    v4d kadv[FI][NL], kbdv[FJ][NL];
+    double kad1[FI] = {}, kbd1[FJ] = {};
+    // K[a][c], K[b][c]: lanes over c (FK > 1), scalar for FK = 1
+    v4d kacv[FI][NK], kbcv[FJ][NK];
+    double kac1[FI] = {}, kbc1[FJ] = {};
+    for (size_t a = 0; a < FI; ++a)
+      for (size_t t = 0; t < NL; ++t) kadv[a][t] = v4_set1(0.0);
+    for (size_t b = 0; b < FJ; ++b)
+      for (size_t t = 0; t < NL; ++t) kbdv[b][t] = v4_set1(0.0);
+    for (size_t a = 0; a < FI; ++a)
+      for (size_t t = 0; t < NK; ++t) kacv[a][t] = v4_set1(0.0);
+    for (size_t b = 0; b < FJ; ++b)
+      for (size_t t = 0; t < NK; ++t) kbcv[b][t] = v4_set1(0.0);
     for (size_t a = 0; a < FI; ++a)
       for (size_t b = 0; b < FJ; ++b) {
         const double* vab = v + (a * FJ + b) * SKL;
         for (size_t cc = 0; cc < FK; ++cc) {
+          if constexpr (FL == 1) {
+            const double x = vab[cc];
+            kbd1[b] = madd(x, dac[a][cc], kbd1[b]);  // K[b][d] += (ab|cd) D[a][c]
+            kad1[a] = madd(x, dbc[b][cc], kad1[a]);  // K[a][d] += (ab|cd) D[b][c]
+          } else {
+            const v4d xac = v4_set1(dac[a][cc]), xbc = v4_set1(dbc[b][cc]);
+            for (size_t t = 0; t < NL; ++t) {
+              const v4d x = v4_load(vab + cc * FL + 4 * t);
+              kbdv[b][t] = v4_madd(x, xac, kbdv[b][t]);
+              kadv[a][t] = v4_madd(x, xbc, kadv[a][t]);
+            }
+          }
+        }
+        if constexpr (FK == 1) {
           double sac = 0.0, sbc = 0.0;
           for (size_t dd = 0; dd < FL; ++dd) {
-            const double x = vab[cc * FL + dd];
-            sac = madd(x, dbd[b][dd], sac);                // K[a][c] += (ab|cd) D[b][d]
-            sbc = madd(x, dad[a][dd], sbc);                // K[b][c] += (ab|cd) D[a][d]
-            kbd[b][dd] = madd(x, dac[a][cc], kbd[b][dd]);  // K[b][d] += (ab|cd) D[a][c]
-            kad[a][dd] = madd(x, dbc[b][cc], kad[a][dd]);  // K[a][d] += (ab|cd) D[b][c]
+            const double x = vab[dd];
+            sac = madd(x, dbd[b][dd], sac);  // K[a][c] += (ab|cd) D[b][d]
+            sbc = madd(x, dad[a][dd], sbc);  // K[b][c] += (ab|cd) D[a][d]
           }
-          kac[a][cc] += sac;
-          kbc[b][cc] += sbc;
+          kac1[a] += sac;
+          kbc1[b] += sbc;
+        } else {
+          for (size_t t = 0; t < NK; ++t) {
+            v4d sac = v4_set1(0.0), sbc = v4_set1(0.0);
+            for (size_t dd = 0; dd < FL; ++dd) {
+              v4d x;
+              for (size_t l = 0; l < 4; ++l) x[l] = 4 * t + l < FK ? vab[(4 * t + l) * FL + dd] : 0.0;
+              sac = v4_madd(x, v4_set1(dbd[b][dd]), sac);
+              sbc = v4_madd(x, v4_set1(dad[a][dd]), sbc);
+            }
+            kacv[a][t] = v4_add(kacv[a][t], sac);
+            kbcv[b][t] = v4_add(kbcv[b][t], sbc);
+          }
         }
       }
+    auto kac = [&](size_t a, size_t cc) { return FK == 1 ? kac1[a] : kacv[a][cc / 4][cc % 4]; };
+    auto kbc = [&](size_t b, size_t cc) { return FK == 1 ? kbc1[b] : kbcv[b][cc / 4][cc % 4]; };
+    auto kad = [&](size_t a, size_t dd) { return FL == 1 ? kad1[a] : kadv[a][dd / 4][dd % 4]; };
+    auto kbd = [&](size_t b, size_t dd) { return FL == 1 ? kbd1[b] : kbdv[b][dd / 4][dd % 4]; };
     for (size_t a = 0; a < FI; ++a) {
       double* Kr = Ka + (oi + a) * n;
-      for (size_t cc = 0; cc < FK; ++cc) Kr[ok + cc] += kac[a][cc];
-      for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kad[a][dd];
+      for (size_t cc = 0; cc < FK; ++cc) Kr[ok + cc] += kac(a, cc);
+      for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kad(a, dd);
     }
     for (size_t b = 0; b < FJ; ++b) {
       double* Kr = Ka + (oj + b) * n;
-      for (size_t cc = 0; cc < FK; ++cc) Kr[ok + cc] += kbc[b][cc];
-      for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kbd[b][dd];
+      for (size_t cc = 0; cc < FK; ++cc) Kr[ok + cc] += kbc(b, cc);
+      for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kbd(b, dd);
     }
   };
-  for (; q < end; ++q) {
-    switch (kshape[q]) {
-      case 0: quartet.template operator()<1, 1>(q); break;
-      case 1: quartet.template operator()<1, 3>(q); break;
-      case 2: quartet.template operator()<1, 5>(q); break;
-      case 3: quartet.template operator()<3, 1>(q); break;
-      case 4: quartet.template operator()<3, 3>(q); break;
-      case 5: quartet.template operator()<3, 5>(q); break;
-      case 6: quartet.template operator()<5, 1>(q); break;
-      case 7: quartet.template operator()<5, 3>(q); break;
-      case 8: quartet.template operator()<5, 5>(q); break;
-      default: return q;
+  auto one_ket = [&](size_t k) BITE_SJK_ALWAYS_INLINE {
+    switch (kshape[k]) {
+      case 0: quartet.template operator()<1, 1>(k); break;
+      case 1: quartet.template operator()<1, 3>(k); break;
+      case 2: quartet.template operator()<1, 5>(k); break;
+      case 3: quartet.template operator()<3, 1>(k); break;
+      case 4: quartet.template operator()<3, 3>(k); break;
+      case 5: quartet.template operator()<3, 5>(k); break;
+      case 6: quartet.template operator()<5, 1>(k); break;
+      case 7: quartet.template operator()<5, 3>(k); break;
+      case 8: quartet.template operator()<5, 5>(k); break;
+      default: break;
     }
+  };
+  size_t e = q;
+  if (!scr) {
+    for (; e < end && kshape[e] != 255; ++e) one_ket(e);
+    return e;
   }
-  return q;
+  // the screening test of the per-quartet path, for every ket first, then the kernels for the kets that pass
+  uint32_t* const keep = r.keep;
+  size_t nk = 0;
+  for (; e < end && kshape[e] != 255; ++e) {
+    const PairIJ ket = r.pairs[e];
+    double w = 0.0;
+    if (wantJ) w = std::max(wb, r.Dpair[e]);
+    if (wantK) w = std::max(std::max(w, r.Mp[ket.i]), r.Mp[ket.j]);
+    keep[nk] = static_cast<uint32_t>(e);
+    nk += qp * r.qv[e] * std::min(1.0, w) < tau ? 0 : 1;
+  }
+  for (size_t i = 0; i < nk; ++i) one_ket(keep[i]);
+  return e;
+}
+
+template <size_t FI, size_t FJ>
+size_t row_one(const RowCtx& r, const unsigned char* kshape, size_t q, size_t end) {
+  return row_one_body<FI, FJ>(r, kshape, q, end);
 }
 
 using RowOne = size_t (*)(const RowCtx&, const unsigned char*, size_t, size_t);
 /// row_one for bra shape key i * 3 + j (dimension 2 i + 1 by 2 j + 1)
 constexpr std::array<RowOne, 9> kRowOne = {&row_one<1, 1>, &row_one<1, 3>, &row_one<1, 5>, &row_one<3, 1>, &row_one<3, 3>,
                                            &row_one<3, 5>, &row_one<5, 1>, &row_one<5, 3>, &row_one<5, 5>};
+
+#if BITE_SJK_AVX512
+/// row_one compiled for AVX-512 (x86-64-v4): 32 vector registers, at most 256-bit vectors (no 512-bit clock
+/// penalty). The same source and operations, so the results are bit-identical to row_one.
+template <size_t FI, size_t FJ>
+BITE_SJK_TARGET_V4 size_t row_one_v4(const RowCtx& r, const unsigned char* kshape, size_t q, size_t end) {
+  return row_one_body<FI, FJ>(r, kshape, q, end);
+}
+constexpr std::array<RowOne, 9> kRowOneV4 = {&row_one_v4<1, 1>, &row_one_v4<1, 3>, &row_one_v4<1, 5>,
+                                             &row_one_v4<3, 1>, &row_one_v4<3, 3>, &row_one_v4<3, 5>,
+                                             &row_one_v4<5, 1>, &row_one_v4<5, 3>, &row_one_v4<5, 5>};
+
+/// AVX-512 F/CD/BW/DQ/VL (x86-64-v4) on this CPU with their register state enabled by the OS (CPUID leaf 7,
+/// XCR0 bits 1, 2, 5-7)
+bool cpu_x86_64_v4() {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & (1u << 27))) return false;  // OSXSAVE
+  unsigned lo = 0, hi = 0;
+  __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+  (void)hi;
+  if ((lo & 0xE6u) != 0xE6u) return false;
+  if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return false;
+  const unsigned need = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
+  return (b & need) == need;
+}
+#endif
+
+/// The row_one table for this CPU (the AVX-512 clones where the CPU has them; same results)
+const RowOne* row_one_table() {
+#if BITE_SJK_AVX512
+  static const bool v4 = cpu_x86_64_v4();
+  if (v4) return kRowOneV4.data();
+#endif
+  return kRowOne.data();
+}
+
 
 /// Streamed values of one contraction chunk: values lo .. hi-1 are in buf (counted in m.held while alive).
 struct ValueWindow {
@@ -698,6 +954,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
   // One symmetric density with the values in memory: rows of compiled shapes go through row_one (same arithmetic).
   // shortcut: several densities, non-symmetric ones and streamed values keep the per-run kernels below
   const bool one = m.file.empty() && ndens == 1 && ndk == 1;
+  const RowOne* const row_fns = one ? row_one_table() : nullptr;
   std::vector<size_t> shell_off(ns);
   for (size_t s = 0; s < ns; ++s) shell_off[s] = O.v[s].offset;
   std::vector<unsigned char> kshape(one ? m.pairs.size() : 0);
@@ -835,6 +1092,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     };
     double* buf = fold.acquire();
     std::vector<double> Mp(scr && wantK ? ns : 0);
+    std::vector<uint32_t> keep(one ? np : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
@@ -981,7 +1239,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       if (one && sb >= 0)
         row = RowCtx{m.val.get() + m.rowoff[p], m.cum.data(), m.pairs.data(), shell_off.data(), m.q.data(),
                      Dpair.data(), Mp.data(), m.q[p], wb, tau, scr, wantJ, wantK, Dp.data(), buf,
-                     static_cast<size_t>(m.cum[p]), Ds.data(), buf + lenJ, n, oi, oj};
+                     static_cast<size_t>(m.cum[p]), Ds.data(), buf + lenJ, n, oi, oj, keep.data()};
       size_t q = 0;
       for (const KetRun& run : ket_runs) {
         if (q == end) break;
@@ -992,7 +1250,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
         };
         const int sk = shape(run.rows) < 0 || shape(run.cols) < 0 ? -1 : shape(run.rows) * 3 + shape(run.cols);
         if (one && sb >= 0 && sk >= 0) {
-          q = kRowOne[static_cast<size_t>(sb)](row, kshape.data(), q, end);
+          q = row_fns[static_cast<size_t>(sb)](row, kshape.data(), q, end);
         } else if (sb >= 0 && sk >= 0) {
           dispatch_shape(static_cast<size_t>(sb * 9 + sk), sweep);
         } else {
@@ -1150,7 +1408,7 @@ std::optional<StoredJK> StoredJK::open_file(const std::filesystem::path& path, c
       done += n;
     }
   } else {
-    m->val = std::make_unique_for_overwrite<double[]>(static_cast<size_t>(nval));
+    m->val = alloc_values(nval);
     if (!rd(m->val.get(), nval * sizeof(double))) return fail(reason, "file truncated (payload)");
   }
   std::uint64_t stored = 0;
