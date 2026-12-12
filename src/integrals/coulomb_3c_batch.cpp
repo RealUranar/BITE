@@ -834,7 +834,20 @@ struct JCtx {
   double omega;
   double* out;        // gamma or Vh
   std::size_t ldout;  // ldg or ldh
+  // potential side with the coefficients folded once per call (fold_jcoef): value of group g of view shell t
+  // for vector d at fold[d*ldf + foff[t] + g]; nullptr: folded per chunk from in
+  const double* fold = nullptr;
+  std::size_t ldf = 0;
+  const std::size_t* foff = nullptr;
 };
+
+// Ket-table fold of one shell's coefficients ci for the entries [gb, ge): sum_e Int_e ci[f_e] in entry order
+// (the per-chunk fold of jpot_chunk / jpot_hobson and fold_jcoef share it, hence the same bits)
+inline double ket_fold(const KetTable& kt, int gb, int ge, const double* __restrict ci) noexcept {
+  double v = 0.0;
+  for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
+  return v;
+}
 
 // T4 products (no fused zero add)
 BITE_SIMD_INLINE T4 t4_mul(const T4& a, const T4& b) noexcept {
@@ -1270,7 +1283,9 @@ void jpot_hobson(const JCtx& cx, const PlanH& P, int lc, const int* shells, int 
     for (int l = 0; l < 8; ++l) Xb[l] = 1.0;
   for (std::size_t d = 0; d < cx.nd; ++d) {
     const double* cv = cx.in + d * cx.ldin;
-    // Ca[row][s] = a! sum_f Int[f][a] coef_i[f], replicated over the slots of shell i (rows without a group: 0)
+    const double* fv = cx.fold ? cx.fold + d * cx.ldf : nullptr;
+    // Ca[row][s] = a! sum_f Int[f][a] coef_i[f], replicated over the slots of shell i (rows without a group: 0);
+    // the sum from the call's fold if there is one (group gi of a Hobson ket = flat group index gi, j = 0 only)
     std::memset(Ca, 0, sz(na) * S8 * sizeof(double));
     for (int gi = 0; gi < ng; ++gi) {
       const int row = P.gmap[sz(gi)];
@@ -1278,9 +1293,7 @@ void jpot_hobson(const JCtx& cx, const PlanH& P, int lc, const int* shells, int 
       const double af = P.afac[sz(row)];
       double* __restrict cl = Ca + sz(row) * S8;
       for (int i = 0; i < nI; ++i) {
-        const double* __restrict ci = cv + ch.col[i];
-        double v = 0.0;
-        for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
+        double v = fv ? fv[cx.foff[shells[i]] + sz(gi)] : ket_fold(kt, gb, ge, cv + ch.col[i]);
         v *= af;
         for (int s = so[i]; s < so[i + 1]; ++s) cl[s] = v;
       }
@@ -1369,13 +1382,12 @@ void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws
   const int* idx = plan.idx.data();
   for (std::size_t d = 0; d < cx.nd; ++d) {
     const double* cv = cx.in + d * cx.ldin;
+    const double* fv = cx.fold ? cx.fold + d * cx.ldf : nullptr;
     for (int gi = 0; gi < ng; ++gi) {
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
       double* __restrict cl = Cl + sz(gi) * S8;
       for (int i = 0; i < nI; ++i) {
-        const double* ci = cv + ch.col[i];
-        double v = 0.0;
-        for (int e = gb; e < ge; ++e) v += kt.val[e] * ci[kt.f[e]];
+        double v = fv ? fv[cx.foff[shells[i]] + sz(gi)] : ket_fold(kt, gb, ge, cv + ch.col[i]);
         if (j > 0) v *= lt.qp[j * nI + i];
         for (int s = lt.so[i]; s < lt.so[i + 1]; ++s) cl[s] = v;
       }
@@ -1515,9 +1527,14 @@ void jdens_run(const ShellPairData& ab, std::size_t nd, const double* Dh, std::s
 
 void jpot_run(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxView& v,
               const std::uint32_t* sel, std::size_t n, double omega, Workspace& ws, double* Vh, std::size_t ldh,
-              double* Jrow) {
+              double* Jrow, const JCoefFold* fold = nullptr) {
   const int nrows = ab.nrows;
-  const JCtx cx{&ab, &v, nd, coef, ldc, omega, Vh, ldh};
+  JCtx cx{&ab, &v, nd, coef, ldc, omega, Vh, ldh};
+  if (fold) {
+    cx.fold = fold->v.data();
+    cx.ldf = fold->ld;
+    cx.foff = fold->off.data();
+  }
   for_jchunks(
       ab, v, sel, static_cast<int>(n), ws, [&](int lc, const int* shells, int nI) { jpot_chunk(cx, lc, shells, nI, ws); },
       [&](int t) {  // AO block, contracted with the coefficients
@@ -1707,6 +1724,47 @@ void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef
   if (ab.nprim == 0) return;
   if (set.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
   jpot_run(ab, nd, coef, ldc, set_view(set), sel.data(), sel.size(), omega, ws, Vh, ldh, Jrow);
+}
+
+JCoefFold fold_jcoef(const JAuxSet& set, std::size_t nd, const double* coef, std::size_t ldc) {
+  JCoefFold F;
+  const std::size_t n = set.size();
+  F.nd = nd;
+  F.off.assign(n + 1, 0);
+  std::size_t m = 0;
+  for (std::size_t t = 0; t < n; ++t) {
+    F.off[t] = m;
+    if (set.kind[t] != 1) continue;
+    const KetTable& kt = ket_table(set.l[t], set.ang);
+    for (int j = 0; j < 6; ++j) m += sz(kt.ngroups[j]);
+  }
+  F.off[n] = m;
+  F.ld = m;
+  F.v.resize(nd * m);
+  for (std::size_t d = 0; d < nd; ++d)
+    for (std::size_t t = 0; t < n; ++t) {
+      if (set.kind[t] != 1) continue;
+      const KetTable& kt = ket_table(set.l[t], set.ang);
+      const double* ci = coef + d * ldc + set.col[t];
+      double* fv = F.v.data() + d * m + F.off[t];
+      for (int j = 0; j < 6; ++j)  // the flat group order of plan3 (Hobson kets: j = 0 only)
+        for (int gi = 0; gi < kt.ngroups[j]; ++gi)
+          *fv++ = ket_fold(kt, kt.groups[j][gi].begin, kt.groups[j][gi].end, ci);
+    }
+  return F;
+}
+
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
+                     const JCoefFold& fold, std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh,
+                     std::size_t ldh, double* Jrow) {
+  if (sel.empty() || nd == 0) return;
+  if (ab.one_centre)
+    throw std::invalid_argument("bite::kernel::coulomb_3c_jpot: expects a two-centre pair and one-centre shells");
+  if (ab.nprim == 0) return;
+  if (set.ang != ab.ang) throw std::invalid_argument("bite::kernel: pair data built for different Angular types");
+  if (fold.nd < nd || fold.off.size() != set.size() + 1)
+    throw std::invalid_argument("bite::kernel::coulomb_3c_jpot: coefficient fold not built for this set and nd");
+  jpot_run(ab, nd, coef, ldc, set_view(set), sel.data(), sel.size(), omega, ws, Vh, ldh, Jrow, &fold);
 }
 
 void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc,

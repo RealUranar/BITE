@@ -79,7 +79,7 @@ Setup make_setup(Angular ang, std::uint64_t seed) {
 
 /// gamma (nd x naux) and J rows (nd x nrows) of one pair: reference (AO blocks) and J-engine
 struct PairResult {
-  Vec g_ref, g_je, j_ref, j_je, g_set, j_set;
+  Vec g_ref, g_je, j_ref, j_je, g_set, j_set, j_fold;
 };
 
 PairResult run_pair(const ShellPairData& ab, const std::vector<ShellPairData>& cd, const Basis& aux,
@@ -131,6 +131,12 @@ PairResult run_pair(const ShellPairData& ab, const std::vector<ShellPairData>& c
   r.j_set.assign(nd * nrows, 0.0);
   kernel::coulomb_3c_jpot(ab, nd, coef.data(), naux, set, sel, omega, ws, Vs.data(), ldh, r.j_set.data());
   kernel::hermite_apply(ab, nd, Vs.data(), ldh, r.j_set.data());
+  // coefficients folded once per set (driver route since I68): bit-identical to the per-chunk fold
+  const kernel::JCoefFold fold = kernel::fold_jcoef(set, nd, coef.data(), naux);
+  Vec Vf(nd * ldh + 1, 0.0);
+  r.j_fold.assign(nd * nrows, 0.0);
+  kernel::coulomb_3c_jpot(ab, nd, coef.data(), naux, set, fold, sel, omega, ws, Vf.data(), ldh, r.j_fold.data());
+  kernel::hermite_apply(ab, nd, Vf.data(), ldh, r.j_fold.data());
   return r;
 }
 
@@ -165,6 +171,7 @@ TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coin
           const PairResult r = run_pair(ab, cd, su.aux, order, nd, Dp, coef, omega, ws);
           CHECK(same_bits(r.g_set, r.g_je));
           CHECK(same_bits(r.j_set, r.j_je));
+          CHECK(same_bits(r.j_fold, r.j_je));
           for (std::size_t d = 0; d < nd; ++d) {
             const std::span<const double> gr(r.g_ref.data() + d * naux, naux), ge(r.g_je.data() + d * naux, naux);
             const std::span<const double> jr(r.j_ref.data() + d * nrows, nrows), je(r.j_je.data() + d * nrows, nrows);
@@ -188,12 +195,14 @@ TEST_CASE("J-engine kernels vs AO blocks: l_aux <= 8, general contractions, coin
           const PairResult rr = run_pair(ab, cd, su.aux, rev, nd, Dp, coef, omega, ws);
           CHECK(same_bits(rr.g_set, rr.g_je));  // unsorted selection: gathered chunks
           CHECK(same_bits(rr.j_set, rr.j_je));
+          CHECK(same_bits(rr.j_fold, rr.j_je));
           CHECK(std::equal(rr.g_je.begin(), rr.g_je.end(), r.g_je.begin()));
           std::vector<int> sub;
           for (std::size_t k = 0; k < order.size(); k += 2) sub.push_back(order[k]);
           const PairResult rs = run_pair(ab, cd, su.aux, sub, nd, Dp, coef, omega, ws);
           CHECK(same_bits(rs.g_set, rs.g_je));
           CHECK(same_bits(rs.j_set, rs.j_je));
+          CHECK(same_bits(rs.j_fold, rs.j_je));
           for (int k : sub) {
             const ShellView s = su.aux.shell(static_cast<std::size_t>(k));
             const std::size_t nc = static_cast<std::size_t>(kernel::block_dim(s, ang));

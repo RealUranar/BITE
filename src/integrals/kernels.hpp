@@ -145,6 +145,21 @@ void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh,
 void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
                      std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh, std::size_t ldh,
                      double* Jrow);
+/// The coefficients of coulomb_3c_jpot folded into the ket-table groups of every batched shell of a JAuxSet,
+/// once per coefficient set instead of once per (bra pair, auxiliary shell): v[d*ld + off[t] + g] =
+/// sum_e Int_e coef[d*ldc + set.col[t] + f_e] over the entries of degree group g (all j, table order) of
+/// ket_table(set.l[t], set.ang), the per-pair sum in the same order.
+struct JCoefFold {
+  std::size_t nd = 0, ld = 0;
+  std::vector<std::size_t> off;  ///< set.size() + 1 entries
+  std::vector<double> v;
+};
+JCoefFold fold_jcoef(const JAuxSet& set, std::size_t nd, const double* coef, std::size_t ldc);
+/// coulomb_3c_jpot (JAuxSet overload) reading the batched shells' coefficients from fold (built by fold_jcoef
+/// from the same set, coef and ldc, nd <= fold.nd): bit-identical to it; coef is still read by the AO-block route.
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
+                     const JCoefFold& fold, std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh,
+                     std::size_t ldh, double* Jrow);
 
 // ---- pair-reusing three-centre overlap (integrals/overlap_pair.hpp, overlap_3c.cpp) ----------
 // Same results (bit-identical: the ShellView kernel is implemented through it) and output layout as
