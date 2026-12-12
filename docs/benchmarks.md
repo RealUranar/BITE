@@ -2187,3 +2187,41 @@ with 95 % interval:
 NoSpherA2 XCW P1_test (def2-SVP, 8 threads, `-cpus 8`), prof recipe of `audit/PROF_W15.md` without the profiler
 (Release `-g`, BITE copied into the consumer source), base = integration-w14, one Slurm job on AKL008 (shared, 16
 cpus), n = 5 interleaved: wall 12.97 s (12.85-13.16) -> 12.11 s (12.05-12.21), paired ratio 0.934 [0.919, 0.949].
+
+## AKL007, 2026-12-12: ECP projection sums reduced in registers, b side written transposed (i66, backlog row 11)
+
+`ecp_gradient` and `ecp` were 10.2 % and 5.5 % of the DUSK iodobenzene SCF + gradient profile (`audit/PROF_W15.md`).
+Profile of the `scf/ecp` cases (`prof.sh`, 1 thread, 20174 samples, by source region): the projection sums of
+`project_points` 28 %, weighted monomials 13 %, Gauss-Legendre weights with their exp 7 %, the reduction of the
+accumulators and their copy into the projections 10 %, transposing the b-side projections 5 %,
+`add_projection_product` 9 %, the hash lookup of the angular table at every radial node about 3.5 %, `radial` itself
+2.5 %. Changes (all bit-identical):
+
+- `project_points` (SIMD width 4): the sums of the last block of points are reduced in registers with the operations
+  of the former `load4_transpose` reduction and written straight into the projection buffers, without the
+  accumulator / sums round trip. Groups can be written in the transposed layout of `add_projection_product`; the
+  b side of the matrix, gradient and Hessian kernels uses it, and `transpose_projection` is gone.
+- `ang_table`: four per-thread slots (frame axis, l, D) with the tables by number of w points in front of the hash
+  map (the a and b sides of one radial node alternate between two keys); reset when the cache is cleared.
+
+Check: `ecp`, `ecp_gradient` and `ecp_hessian` (not for iodobenzene) of RbH, CH3I, AuCl(PH3), I2H and iodobenzene,
+spherical and cartesian, one thread, byte-identical to integration-w15 7f706d1.
+
+`ab.sh`, suite `scf`, filter `scf/ecp`, `--quick`, n = 12 paired rounds, AKL023 shared node (Xeon Platinum 8160, load
+about 45), old = integration-w15 7f706d1 (`bench/20261212-153924-i66-ecp`), new / old with 95 % interval and the
+minimum over rounds:
+
+| Case (def2 ECP) | `ecp` 1 thread | `ecp` 8 threads | `ecp_gradient` 1 thread | `ecp_gradient` 8 threads |
+|---|---|---|---|---|
+| RbH / def2-SVP (29) | 0.975 [0.854, 1.113] | 0.917 [0.808, 1.040] | 0.954 [0.843, 1.078] | 0.867 [0.809, 0.930] |
+| CH3I / def2-SVP (55) | 0.951 [0.890, 1.017] | 0.937 [0.867, 1.013] | 0.901 [0.820, 0.991] | 0.915 [0.849, 0.986] |
+| AuCl(PH3) / def2-SVP (83) | 0.919 [0.850, 0.994] | 0.858 [0.755, 0.975] | 0.873 [0.813, 0.938] | 0.877 [0.746, 1.032] |
+| iodobenzene / def2-TZVP (266) | 0.925 [0.881, 0.971] (1453 -> 1334 ms) | 0.930 [0.867, 0.998] | 0.892 [0.840, 0.946] (3593 -> 3154 ms) | 0.918 [0.866, 0.974] |
+
+10 of 16 faster, 6 no difference (wide intervals on the loaded node), none slower; geometric mean 0.913.
+
+DUSK iodobenzene PBE0/def2-TZVP ECP RI-JK SCF + gradient, 8 threads, build recipe of `audit/PROF_W15.md` against
+both trees, one Slurm job on AKL023 (shared, 16 cpus), n = 12 interleaved rounds (`bench/i66-dusk-e2e`, summarised with
+`ab.sh --summary`): wall 5.15 s both, ratio 0.999 [0.978, 1.021], no difference. The expected gain (about 10 % of the
+16 % ECP share, 1.5 %) is below the resolution of the shared node. Energies equal; gradients differ by at most
+2.9e-15 between the builds, as between repeated runs of one build (2.5e-15, thread order in DUSK).
