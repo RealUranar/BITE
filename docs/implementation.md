@@ -679,7 +679,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 517–525
 
 The ket step's inner loop runs over the $n_I$ shells of the chunk (contiguous in the reduced $R$ rows).
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1589–1599
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1601–1611
 ```cpp
     while (i < e) {
       int nI = 0, S = 0;
@@ -1666,7 +1666,7 @@ Source: `src/drivers/contracted_3c.cpp` lines 372–386
 
 The Hermite density itself:
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1609–1628
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1621–1640
 ```cpp
 void hermite_density(const ShellPairData& ab, std::size_t nd, const double* Dp, std::size_t ldh, double* Dh) {
   const int nrows = ab.nrows, nrp = ab.nrows_pad, nk = ab.nprim * ab.nherm;
@@ -1694,7 +1694,7 @@ $E$ is stored as `E[k*nherm + h][row]` with padded rows, so each $(k,h)$ is a do
 
 The potential side, coefficient folding into the ket (inside `jpot_chunk`):
 
-Source: `src/integrals/coulomb_3c_batch.cpp` lines 1360–1371
+Source: `src/integrals/coulomb_3c_batch.cpp` lines 1372–1383
 ```cpp
     for (int gi = 0; gi < ng; ++gi) {
       const int j = plan.gj[sz(gi)], gb = plan.gbeg[sz(gi)], ge = plan.gend[sz(gi)];
@@ -1718,7 +1718,9 @@ with $\mathbf x = \mathbf P_k - \mathbf C_s$ per lane (a single $\mathbf a!\,\ti
 
 **Spherical kets on the potential side (`jpot_hobson`, I61).** $V^h$ is the transpose of the same linear map, so the terms above are read backwards with the coefficients folded into the ket first:
 $$C_{\mathbf a}(s) = \mathbf a! \sum_f \mathrm{Int}[f][\mathbf a]\,c_i[f]\ (s \in i),\qquad Y[\mathbf h_1] = \sum_{\mathbf a \ge \mathbf h_1} C_{\mathbf a}\,\frac{\mathbf x^{\mathbf a - \mathbf h_1}}{(\mathbf a - \mathbf h_1)!},\qquad V^h[k][\mathbf h] \mathrel{+}= \sum_s \sum_{\mathbf h_1 + \mathbf h_2 = \mathbf h} \binom{\mathbf h}{\mathbf h_1} Y[\mathbf h_1]\,R^{(l_c)}_{\mathbf h_2}.$$
-The $W$ terms of `PlanH` are regrouped by the box $\mathbf h$ (`pbeg` / `pw` / `prow` / `pc`; compile-time `HobT` for the unrolled kernel `HobPK`, same limits as `HobK`), every box accumulates 8 lanes over the slot blocks of one primitive pair and is summed horizontally in `jp_tile`'s order. Same exceptions as the density side (cartesian, $l_c = 0$, $\omega \ne 0$: `jpot_chunk`). Not bit-identical to the full table: malbacNi/def2-TZVP + jkfit $\max|\Delta J| / \max|J| = 1.5 \cdot 10^{-16}$ (SVP $1.6 \cdot 10^{-16}$, decane $1.1 \cdot 10^{-16}$).
+The $W$ terms of `PlanH` are regrouped by the box $\mathbf h$ (`pbeg` / `pw` / `prow` / `pc`; compile-time `HobT` for the unrolled kernel `HobPK`, same limits as `HobK`), every box accumulates 8 lanes over the slot blocks of one primitive pair and is summed horizontally in `jp_tile`'s order. Same exceptions as the density side (cartesian, $l_c = 0$, $\omega \ne 0$: `jpot_chunk`).
+
+**Where the Hobson form is used (`hobson_ok`, I61b).** Both sides take it only for $L_b \le 6$ and $1 \le l_c \le 6$ (one predicate, so that $J$ and $\gamma$ remain transposes of each other). The form replaces the table entries $R_{\mathbf h + \mathbf a}$ by sums of binomially weighted products $\binom{\mathbf h}{\mathbf h_1} D[\mathbf h]\,R^{(l_c)}_{\mathbf h_2}\,\mathbf x^{\mathbf a - \mathbf h_1}/(\mathbf a - \mathbf h_1)!$ that cancel in the harmonic combination; the cancellation grows with $L_b$ (more and larger binomial terms) and with the auxiliary exponent relative to the bra exponents (tight auxiliary shell near the pair). Against the dense $(ab|c)$ kernel, random single primitives (exponents 0.08–25, auxiliary shell up to 2 bohr from the bra), the Hobson error stays within about a factor 2 of the full table's up to $L_b = 6$, $l_c \le 6$, up to 8 times larger for $l_c \ge 7$ and 3–50 times from $L_b = 7$ on (worst seen: $l_a = l_b = 10$, $l_c = 9$, auxiliary shell on a bra centre, $2 \cdot 10^{-9}$ against $6 \cdot 10^{-12}$). Bra pairs up to $f\,f$ and auxiliary shells up to $i$ (def2-universal-jkfit) keep the shortcut. Not bit-identical to the full table: malbacNi/def2-TZVP + jkfit $\max|\Delta J| / \max|J| = 1.5 \cdot 10^{-16}$ (SVP $1.6 \cdot 10^{-16}$, decane $1.1 \cdot 10^{-16}$).
 
 The overlap metric (`FitMetric::Overlap`) has no J-engine: each block ⟨abP⟩ is computed by the production kernel from pair data built once per pair, contracted immediately and dropped (`for_blocks`).
 

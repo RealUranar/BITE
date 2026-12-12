@@ -10,6 +10,7 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "bite/density_fitting.hpp"
+#include "bite/drivers.hpp"
 #include "common/random_shells.hpp"
 #include "drivers/jaux_screen.hpp"
 #include "integrals/kernels.hpp"
@@ -266,6 +269,64 @@ TEST_CASE("J-engine potential side: J == gamma of unit densities contracted, l_a
               << " omega " << omega << ": worst J vs gamma-transpose " << worst_t << " (of sum |terms|), J vs AO blocks "
               << worst_r << " (of max|J|)");
     }
+  }
+}
+
+// High bra / auxiliary l (I61b): the Hobson form loses accuracy from bra L = la + lb = 7 on (binomially weighted
+// sums that cancel, worst for a tight auxiliary shell on a bra centre), so both sides use it only for L <= 6,
+// lc <= 6 (hobson_ok). Drivers as a user calls them (contract_3c_coefficients / contract_3c_density, Coulomb
+// metric) against the dense tensor (coulomb_3c), error relative to max|result| over the whole matrix / vector;
+// single primitives, bra exponent e on A (origin) and B (|B_i| <= 0.3), auxiliary shell on A with exponent 100.
+// Measured (I61b, max of J and gamma): capped 2.5e-12 / 1.6e-13 / 2.7e-14 / 1.3e-14 / 2.6e-15 / 4.9e-15 / 2.7e-15
+// in the order below; uncapped (Hobson for every L, lc as in I61) 2.0e-11 / 3.0e-12 / 3.0e-13 / 2.7e-14 / ...: the
+// first three cases fail without the cap.
+TEST_CASE("J-engine high l: J and gamma vs the dense tensor at full-table accuracy (Hobson cap L <= 6, lc <= 6)") {
+  struct Case {
+    int la, lb, lc;
+    double e, tol;
+  };
+  auto shell1 = [](int l, std::array<double, 3> c, double e) {
+    Shell s;
+    s.l = l;
+    s.center = c;
+    s.exponents = {e};
+    s.ncontr = 1;
+    s.coefficients = {1.0};
+    return s;
+  };
+  for (const Case cs : {Case{10, 10, 9, 25.0, 5e-12}, Case{10, 10, 9, 100.0, 5e-13}, Case{6, 6, 9, 25.0, 8e-14},
+                        Case{6, 6, 6, 100.0, 4e-14}, Case{4, 3, 4, 100.0, 2e-14}, Case{3, 3, 6, 25.0, 2e-14},
+                        Case{3, 3, 4, 100.0, 2e-14}}) {
+    std::mt19937_64 rng(static_cast<std::uint64_t>(cs.la * 100 + cs.lb * 10 + cs.lc));
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+    double wj = 0.0, wg = 0.0;
+    for (int it = 0; it < 4; ++it) {
+      const std::array<double, 3> B{0.3 * u(rng), 0.3 * u(rng), 0.3 * u(rng)};
+      const Basis o(std::vector<Shell>{shell1(cs.la, {0, 0, 0}, cs.e), shell1(cs.lb, B, cs.e)}, Angular::Spherical);
+      const Basis x(std::vector<Shell>{shell1(cs.lc, {0, 0, 0}, 100.0)}, Angular::Spherical);
+      const std::size_t n = o.nbf(), m = x.nbf();
+      Vec c(m), D(n * n), T(n * n * m), J(n * n), g(m), Jd(n * n, 0.0), gd(m, 0.0);
+      for (double& v : c) v = u(rng);
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j) D[i * n + j] = D[j * n + i] = u(rng);
+      ExecOptions eo;
+      eo.nthreads = 1;
+      eo.screening.enabled = false;
+      coulomb_3c(o, x, T.data(), eo);
+      for (std::size_t k = 0; k < n * n; ++k)
+        for (std::size_t p = 0; p < m; ++p) {
+          Jd[k] += T[k * m + p] * c[p];
+          gd[p] += D[k] * T[k * m + p];
+        }
+      contract_3c_coefficients(o, x, FitMetric::Coulomb, 1, c.data(), J.data(), eo);
+      contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), g.data(), eo);
+      wj = std::max(wj, maxdiff(J, Jd) / std::max(maxabs(Jd), 1e-300));
+      wg = std::max(wg, maxdiff(g, gd) / std::max(maxabs(gd), 1e-300));
+    }
+    INFO("(" << cs.la << " " << cs.lb << " | " << cs.lc << ") e " << cs.e << ": J " << wj << " gamma " << wg);
+    MESSAGE("(" << cs.la << " " << cs.lb << " | " << cs.lc << ") e " << cs.e << ": J " << wj << " gamma " << wg);
+    CHECK(wj <= cs.tol);
+    CHECK(wg <= cs.tol);
   }
 }
 

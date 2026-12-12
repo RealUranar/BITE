@@ -637,6 +637,18 @@ struct PlanH {
 };
 std::atomic<const PlanH*> g_planh[11][kPlanMaxLb + 1];
 
+// Where the Hobson form is used (density and potential side alike, so that J and gamma stay transposes of each
+// other): spherical kets, lc >= 1, omega = 0, Lb <= 6 and lc <= 6. The form trades the R tables of degree up to
+// Lb + lc for binomially weighted sums sum_{h1+h2=h} binom(h, h1) D[h] R^{(lc)}_{h2} x^(a-h1)/(a-h1)! whose terms
+// grow with Lb (binom(h, h1) for |h| <= Lb; Leibniz expansion) and with the auxiliary exponent relative to the bra
+// (large alpha |x|^2 terms that cancel in the harmonic combination): against the dense (ab|c) kernel the error is
+// that of the full table up to Lb = 6, lc <= 6 (both within a factor ~2 over random exponents), up to 8 times
+// larger for lc >= 7 and 3-50 times from Lb = 7 on (I61b probes: la = lb = 10, lc = 9, aux on a bra centre 2e-9
+// against 6e-12). Bra pairs up to f f and auxiliary shells up to i (def2-universal-jkfit) keep the shortcut.
+constexpr int kHobsonMaxLb = 6, kHobsonMaxLc = 6;
+constexpr bool hobson_ok(int Lb, int lc) noexcept { return lc >= 1 && lc <= kHobsonMaxLc && Lb <= kHobsonMaxLb; }
+static_assert(kHobsonMaxLb <= kPlanMaxLb);
+
 // The same tables at compile time for small Lb, lc (fully unrolled kernel, HobK)
 // shortcut: Lb > 3 or lc > 4 run the runtime-table loops (malbacNi/def2-TZVP: 5 % of the lanes, 15 % of the I44
 // time); the potential side has the transposed form (jpot_hobson, HobPK) with the same limits
@@ -1054,7 +1066,7 @@ void jdens_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& w
   const ShellPairData& ab = *cx.ab;
   const Angular ang = ab.ang;
   const int npp = ab.nprim, nhb = ab.nherm;
-  if (lc > 0 && cx.omega == 0.0 && ang == Angular::Spherical && ab.L <= kPlanMaxLb)
+  if (hobson_ok(ab.L, lc) && cx.omega == 0.0 && ang == Angular::Spherical)
     if (const PlanH* P = planh(lc, ab.L)) {
       jdens_hobson(cx, *P, lc, shells, nI, ws);
       return;
@@ -1339,7 +1351,7 @@ void jpot_chunk(const JCtx& cx, int lc, const int* shells, int nI, Workspace& ws
   const ShellPairData& ab = *cx.ab;
   const Angular ang = ab.ang;
   const int npp = ab.nprim, nhb = ab.nherm;
-  if (lc > 0 && cx.omega == 0.0 && ang == Angular::Spherical && ab.L <= kPlanMaxLb)
+  if (hobson_ok(ab.L, lc) && cx.omega == 0.0 && ang == Angular::Spherical)
     if (const PlanH* P = planh(lc, ab.L)) {
       jpot_hobson(cx, *P, lc, shells, nI, ws);
       return;
