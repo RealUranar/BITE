@@ -3,6 +3,11 @@
 // System resembling the NoSpherA2 RI-fit run of audit/E2E_PROFILE_NOS.md (run B, malbac, 52 atoms, def2-TZVP gbw,
 // -ri_fit def2-universal-jkfit): the malbac geometry of NoSpherA2 tests/ECP_SF/malbac.cif (Cartesian, angstrom), with
 // Pd replaced by Ni because data/basis has no elements beyond Kr (so no ECP). Density: testing::core_density.
+// Also "engine2c loop" (i56): the auxiliary metric (P|Q) the way NoSpherA2 compute2C (gto_integrals.cpp) builds it, one
+// Engine per thread, Engine::coulomb(a, b) for i <= j shells (bra fixed, ket running), both triangles scattered.
+#pragma once
+
+#include "drivers/parallel.hpp"
 
 inline std::vector<Atom> malbac_ni() {
   static const double xyz[][4] = {
@@ -73,4 +78,49 @@ void scf_cases_jengine(Ctx& c) {
     scf_case(c, "jdens gamma " + tag, x.nbf(), static_cast<double>(x.nbf()), "auxfn", {1, 8},
              [&](int nt, double* g) { contract_3c_density(o, x, FitMetric::Coulomb, 1, D.data(), g, opt_nt(nt)); }, {});
   }
+}
+
+/// NoSpherA2 compute2C pattern: per-thread Engine, outer loop over bra shells i (dynamic), inner j = i .. nshell-1,
+/// block scattered into the full naux x naux matrix and its mirror.
+inline void engine2c_loop(const Basis& x, int nt, double* M) {
+  const std::size_t n = x.nbf();
+  const int nth = std::max(1, nt);
+  std::vector<std::optional<Engine>> eng(static_cast<std::size_t>(nth));
+  drv::parallel_tasks(x.nshell(), nt, [&](std::size_t i, drv::ThreadState& st) {
+    std::optional<Engine>& e = eng[static_cast<std::size_t>(st.tid)];
+    if (!e) e.emplace(x.angular());
+    const ShellView a = x.shell(i);
+    for (std::size_t j = i; j < x.nshell(); ++j) {
+      const ShellView b = x.shell(j);
+      const std::span<const double> blk = e->coulomb(a, b);
+      for (int p = 0; p < a.nfunc; ++p)
+        for (int q = 0; q < b.nfunc; ++q) {
+          const double v = blk[static_cast<std::size_t>(p) * static_cast<std::size_t>(b.nfunc) + static_cast<std::size_t>(q)];
+          const std::size_t r = a.offset + static_cast<std::size_t>(p), s = b.offset + static_cast<std::size_t>(q);
+          M[r + n * s] = v;
+          M[s + n * r] = v;
+        }
+    }
+  });
+}
+
+void scf_cases_engine2c(Ctx& c) {
+  const std::string name = "engine2c loop malbacNi/def2-universal-jkfit";
+  if (!c.opt.filter.empty() && ("scf/" + name).find(c.opt.filter) == std::string::npos) return;
+  const Basis x = load_basis(malbac_ni(), "def2-universal-jkfit");
+  const std::size_t n = x.nbf(), ns = x.nshell();
+  std::printf("[scf  ] engine2c malbacNi: naux %zu, %zu shells, %zu Engine calls\n", n, ns, ns * (ns + 1) / 2);
+  std::vector<double> M(n * n);
+  for (int nt : {1, 8}) {
+    engine2c_loop(x, nt, M.data());
+    std::uint64_t h = 1469598103934665603ull;
+    for (const double e : M) {
+      std::uint64_t b;
+      std::memcpy(&b, &e, sizeof b);
+      h = (h ^ b) * 1099511628211ull;
+    }
+    std::printf("[scf  ] fingerprint engine2c (P|Q) @%dt: %016llx\n", nt, static_cast<unsigned long long>(h));
+  }
+  scf_case(c, name, n * n, static_cast<double>(ns * (ns + 1) / 2), "call", {1, 8},
+           [&](int nt, double* m) { engine2c_loop(x, nt, m); }, {});
 }

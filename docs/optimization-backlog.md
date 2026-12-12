@@ -181,6 +181,17 @@ As a benchmark reference: these are grid and SCF-driver techniques, so they are 
 
 ## Done
 
+- I56, `Engine::coulomb(a, b)` one-centre data (2026-12-12). The 2c entry point built the one-centre data of both
+  shells on every call (31 % of an Engine 2c loop on malbacNi / def2-universal-jkfit, audit scan W10 item 5). NoSpherA2
+  `compute2C` (`gto_integrals.cpp`) runs one Engine per thread, j = i .. nshell-1 for a fixed bra i, so the bra's data
+  is now kept per Engine, keyed by value like the (ab|c) pair cache (`drv::ShellPairKey`, one-shell form), and the ket
+  data is still built per call. Bounded by one shell's data, freed with the Engine (Engine memory is not part of
+  `release_memory()`, as for the pair caches); thread-safety contract unchanged (one Engine per thread). New bench case
+  `scf/engine2c loop malbacNi/def2-universal-jkfit` (the compute2C pattern, 1 and 8 threads). `ab.sh`, n = 10: 0.895
+  [0.893, 0.897] at 1 thread, 0.931 [0.923, 0.939] at 8 threads; (P|Q) fingerprint bit-identical (old, new, 1 and 8
+  threads). NoSpherA2 malbac RI fit end to end: 0.995 [0.984, 1.006]. Remainder: the ket side (about half of the former 31 %) is rebuilt per call; caching it needs a lookup
+  keyed by the values of every auxiliary shell, not pursued.
+
 - I44, row 25 (part), J-engine bookkeeping per (bra pair, auxiliary shell) (2026-12-11). Profile of the I42 head
   (malbacNi/def2-TZVP + jkfit): about 30 % of the J-engine time was set-up that does not scale with the lanes
   (classification in `for_jchunks`, `aux_list` / `compute_block`, slot gather through a pointer per auxiliary shell,

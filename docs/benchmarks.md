@@ -1914,3 +1914,21 @@ the envelope centre and the shell distances are formed from the rule's midpoint,
 that stored the offsets h of all nodes in a stack array next to r (`bench/20261211-235535-i54-ecp`, bit-identical
 results) measured iodobenzene `ecp` 1 thread 1.020 [1.010, 1.030] and `ecp_gradient` 8 threads 1.021 [1.006, 1.036]
 (geometric mean 1.005); h is now recomputed as half x_i where the node is evaluated (the same product).
+
+## AKL007, 2026-12-12: Engine 2c bra one-centre data cached (I56)
+
+`Engine::coulomb(a, b)` keeps the one-centre data of the last bra shell (value-keyed); the ket side is built per call.
+New case `scf/engine2c loop malbacNi/def2-universal-jkfit` (3061 auxiliary functions, the NoSpherA2 `compute2C` loop:
+one Engine per thread, j >= i for a fixed bra, both triangles scattered). `ab.sh`, suite `scf`, filter `scf/engine2c`,
+n = 10, AKL008 exclusive, old = 432bbe4 (integration-w11 3b5a79f + the bench case), `bench/20261212-003418-i56-engine2c`:
+
+| case | new/old | 95 % interval |
+|---|---:|---:|
+| engine2c loop, 1 thread | 0.895 | [0.893, 0.897] |
+| engine2c loop, 8 threads | 0.931 | [0.923, 0.939] |
+
+(P|Q) fingerprint `3275553f641d1fa5` for old and new at 1 and 8 threads (bit-identical).
+End to end, NoSpherA2 run B of `audit/E2E_W10.md` (malbac RI fit + ECP gbw, `-acc 1`, 8 threads; consumer unmodified,
+built against 432bbe4 (old) and this change (new), `build/e2e-i56-runs`), 10 rounds alternating order,
+AKL008 exclusive: median 0.797 s old, 0.793 s new, paired ratio 0.995 [0.984, 1.006] (no difference resolvable; the 2c
+loop is about 5 % of that run).
