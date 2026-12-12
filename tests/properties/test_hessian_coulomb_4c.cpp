@@ -487,6 +487,82 @@ TEST_CASE("coulomb_4c_hessian screening: the bound of one quartet is never below
   CHECK(tmax <= 1.0);
 }
 
+TEST_CASE("coulomb_4c_hessian screening: Cartesian l = 5, 6 isolated quartets obey the per-quartet tau contract") {
+  // One quartet of single-primitive Cartesian shells (only it carries a density weight). Skipping it costs exactly
+  // max|H_off| <= tau; keeping it must reproduce the unscreened Hessian bit for bit.
+  std::mt19937_64 rng(20261217);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
+  int ncase = 0, nskipped = 0, nkept = 0;
+  double worst = 0.0;  // max over skipped runs of err / tau
+  for (int trial = 0; trial < 4; ++trial) {
+    const double omega = trial % 2 == 0 ? 0.0 : 0.3;
+    const bool ktype = trial >= 2;
+    std::array<double, 3> pos[4];
+    for (int a = 0; a < 4; ++a) {
+      const double r = a == 0 ? 0.0 : 0.5 + 3.0 * u(rng);
+      const double ct = 2.0 * u(rng) - 1.0, ph = 6.283185307179586 * u(rng), st = std::sqrt(1.0 - ct * ct);
+      pos[a] = {r * st * std::cos(ph), r * st * std::sin(ph), r * ct};
+    }
+    std::vector<Shell> sh;
+    for (int s = 0; s < 4; ++s) {
+      static const int kl[4][4] = {{6, 5, 0, 1}, {5, 6, 1, 0}, {6, 6, 0, 0}, {5, 5, 0, 1}};  // bra high, ket low (cost)
+      Shell x = random_shell(rng, ShellSpec{kl[trial][s], 1, 1});
+      x.atom = s;
+      x.center = pos[s];
+      sh.push_back(x);
+    }
+    const Basis b(sh, Angular::Cartesian);
+    const std::size_t n = b.nbf();
+    Terms t;
+    t.nterm = 1;
+    t.Da.assign(n * n, 0.0);
+    t.Db.assign(n * n, 0.0);
+    // J: Da on (1,0), Db on (3,2); K: Da on (1,3), Db on (0,2)  (quartet (10|32) either way)
+    (ktype ? t.ck : t.cj) = {1.0};
+    auto fill = [&](Vec& D, std::size_t i, std::size_t j, unsigned seed) {
+      const ShellView p = b.shell(i), q = b.shell(j);
+      const Vec r = random_vector(static_cast<std::size_t>(p.nfunc * q.nfunc), seed);
+      for (int x = 0; x < p.nfunc; ++x)
+        for (int y = 0; y < q.nfunc; ++y)
+          D[(p.offset + static_cast<std::size_t>(x)) * n + q.offset + static_cast<std::size_t>(y)] =
+              r[static_cast<std::size_t>(x * q.nfunc + y)];
+    };
+    fill(t.Da, 1, ktype ? 3 : 0, 300 + static_cast<unsigned>(trial));
+    fill(t.Db, ktype ? 0 : 3, 2, 400 + static_cast<unsigned>(trial));
+    // reference: tau = 1e-300 computes exactly the weighted quartets (the unweighted ones contribute nothing), so the
+    // other 54 quartets of l 5/6 shells are not computed (the full unscreened run would cost minutes)
+    const Run off = run(b, t, sopts(1, omega, thr(1e-300)));
+    const double hmax = max_abs(off.H);
+    REQUIRE(hmax > 0.0);
+    ++ncase;
+    // descending tau from far above max|H| (skipping is cheap) down to 0.1 max|H|: a skipped quartet costs
+    // max|H|, which must be <= tau; the first kept run (the expensive one) ends the ladder and is bit-identical
+    bool kept = false;
+    for (const double f : {1e30, 1e24, 1e18, 1e12, 1e8, 1e4, 1e2, 10.0, 1.0, 0.1}) {
+      const double tau = f * hmax;
+      const Run s = run(b, t, sopts(1, omega, thr(tau)));
+      if (s.n.computed == 0) {
+        ++nskipped;
+        const double err = max_abs_diff(s.H, off.H);
+        worst = std::max(worst, err / tau);
+        CHECK(err <= tau);
+      } else {
+        ++nkept;
+        CHECK(max_abs_diff(s.H, off.H) == 0.0);
+        CHECK(f >= 1.0);  // rigorous: at tau = max|H| the quartet is kept
+        kept = true;
+        break;
+      }
+    }
+    CHECK(kept);
+  }
+  MESSAGE(ncase << " Cartesian l 5/6 quartets: " << nskipped << " skipped runs (max err/tau " << worst << "), "
+                << nkept << " kept runs");
+  CHECK(nskipped >= 4);
+  CHECK(nkept == ncase);
+  CHECK(worst <= 1.0);
+}
+
 TEST_CASE("coulomb_4c_hessian: extra atoms without shells get zero rows; argument checks") {
   const auto atoms = water();
   const Basis b = load_basis(atoms, "def2-svp");
