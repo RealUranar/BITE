@@ -396,6 +396,8 @@ struct Contract3 {
   void run_j_jengine(double* J) const {
     const size_t naux = X.nbf;
     const std::vector<size_t> cb = chunks();
+    // the coefficients folded into the auxiliary kets once per call, not per (pair, auxiliary shell)
+    const kernel::JCoefFold fold = kernel::fold_jcoef(jset, nd, in, naux);
     parallel_tasks(cb.size() - 1, opt.nthreads, [&](size_t c, ThreadState& st) {
       for (size_t r = cb[c]; r < cb[c + 1]; ++r) {
         const PairIJ pr = pairs[r];
@@ -413,8 +415,8 @@ struct Contract3 {
             const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
             double* Vh = st.ws.alloc(nd * ldh);
             std::fill(Vh, Vh + nd * ldh, 0.0);
-            kernel::coulomb_3c_jpot(cpd, nd, in, naux, jset, std::span<const std::uint32_t>(sel, nl), opt.omega, st.ws,
-                                    Vh, ldh, acc);
+            kernel::coulomb_3c_jpot(cpd, nd, in, naux, jset, fold, std::span<const std::uint32_t>(sel, nl), opt.omega,
+                                    st.ws, Vh, ldh, acc);
             kernel::hermite_apply(cpd, nd, Vh, ldh, acc);
           }
         }
