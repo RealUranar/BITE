@@ -576,11 +576,36 @@ void reduce_deriv_block(const double* C, int ld, int nab, int ncd, const double*
   }
 }
 
+// Both pairs component-expanded: out[cb * nk + ck] = sum_{row, col} w[row][col] I[cb * br + row][ck * kr + col]
+// (br = nab / nb, kr = ncd / nk; the second-derivative mixed bra-ket blocks, hess_4c.hpp).
+template <bool Transposed>
+void reduce_deriv_block2(const double* C, int ld, int nab, int ncd, const double* weights, int nb, int nk,
+                         double* out) {
+  const int br = nab / nb, kr = ncd / nk;
+  for (int cb = 0; cb < nb; ++cb)
+    for (int ck = 0; ck < nk; ++ck) {
+      double sum = 0.0;
+      for (int row = 0; row < br; ++row) {
+        const int i = cb * br + row, j = ck * kr;
+        const double* w = weights + sz(row) * sz(kr);
+        if constexpr (Transposed) {
+          const double* c = C + sz(j) * sz(ld) + sz(i);
+          for (int col = 0; col < kr; ++col) sum += w[col] * c[sz(col) * sz(ld)];
+        } else {
+          const double* c = C + sz(i) * sz(ld) + sz(j);
+          for (int col = 0; col < kr; ++col) sum += w[col] * c[col];
+        }
+      }
+      out[cb * nk + ck] = sum;
+    }
+}
+
+// ncomp2 > 0: both pairs component-expanded (ncomp bra components, ncomp2 ket components; reduce_deriv_block2)
 void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double omega, double thr, Workspace& ws,
-                     double* out, const double* weights = nullptr, int ncomp = 0, bool bra = false) {
+                     double* out, const double* weights = nullptr, int ncomp = 0, bool bra = false, int ncomp2 = 0) {
   check_pairs(ab, cd);
   const int nab = ab.nrows, ncd = cd.nrows;
-  const std::size_t out_size = weights ? sz(ncomp) : sz(nab) * sz(ncd);
+  const std::size_t out_size = weights ? sz(ncomp) * sz(ncomp2 > 0 ? ncomp2 : 1) : sz(nab) * sz(ncd);
   if (ab.nprim == 0 || cd.nprim == 0) {
     std::fill_n(out, out_size, 0.0);
     return;
@@ -888,7 +913,12 @@ void coulomb_4c_core(const ShellPairData& ab, const ShellPairData& cd, double om
   // C[r_X][j] (ldc nrYp) or D[j][r_X] (ldd nrXp) -> out[r_ab][r_cd]
   const int nr = gemm2_t ? nrY : nrX, nc = gemm2_t ? nrX : nrY, ld = gemm2_t ? nrXp : nrYp;
   const bool transposed = x_is_ab == gemm2_t;
-  if (weights) {
+  if (weights && ncomp2 > 0) {
+    if (transposed)
+      reduce_deriv_block2<true>(C, ld, nab, ncd, weights, ncomp, ncomp2, out);
+    else
+      reduce_deriv_block2<false>(C, ld, nab, ncd, weights, ncomp, ncomp2, out);
+  } else if (weights) {
     if (transposed)
       reduce_deriv_block<true>(C, ld, nab, ncd, weights, ncomp, bra, out);
     else
@@ -916,6 +946,13 @@ void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, 
 void contract_coulomb_4c_deriv(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
                               const double* weights, int ncomp, bool bra, double* out) {
   coulomb_4c_core(ab, cd, omega, kQuartetThreshold, ws, out, weights, ncomp, bra);
+}
+
+void contract_coulomb_4c_deriv2(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
+                                const double* weights, int ncomp_bra, int ncomp_ket, double* out) {
+  if (ncomp_bra < 1 || ncomp_ket < 1 || ab.nrows % ncomp_bra != 0 || cd.nrows % ncomp_ket != 0)
+    throw std::invalid_argument("bite::kernel::contract_coulomb_4c_deriv2: rows are not a multiple of the components");
+  coulomb_4c_core(ab, cd, omega, kQuartetThreshold, ws, out, weights, ncomp_bra, true, ncomp_ket);
 }
 
 void coulomb_4c_diag(const ShellPairData& ab, double omega, Workspace& ws, double* diag) {

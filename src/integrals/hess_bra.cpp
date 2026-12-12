@@ -25,9 +25,10 @@ constexpr int kOrd[kNKind] = {0, 1, 1, 2, 2, 2};
 // derivative component sets: per component the factor kind of x, y, z
 struct CompSet {
   int n = 0, order = 0;
-  int kind[9][3] = {};
+  int kind[21][3] = {};
 };
-enum SetId : int { kSetP = 0, kSetA, kSetB, kSetAA, kSetAB, kSetBB, kNSet };
+// kSetD1: [A x, y, z | B x, y, z] (first derivatives of both centres); kSetD2: [AA (6) | AB (9) | BB (6)]
+enum SetId : int { kSetP = 0, kSetA, kSetB, kSetAA, kSetAB, kSetBB, kSetD1, kSetD2, kNSet };
 
 constexpr CompSet make_set(SetId s) {
   CompSet c{};
@@ -72,12 +73,30 @@ constexpr CompSet make_set(SetId s) {
             fill(3 * x + y, x, kA, y, kB);
         }
       break;
+    case kSetD1:
+      c.n = 6;
+      c.order = 1;
+      for (int x = 0; x < 3; ++x) {
+        fill(x, x, kA, -1, kP);
+        fill(3 + x, x, kB, -1, kP);
+      }
+      break;
+    case kSetD2: {
+      c.n = 21;
+      c.order = 2;
+      const CompSet parts[3] = {make_set(kSetAA), make_set(kSetAB), make_set(kSetBB)};
+      int e = 0;
+      for (const CompSet& p : parts)
+        for (int k = 0; k < p.n; ++k, ++e)
+          for (int d = 0; d < 3; ++d) c.kind[e][d] = p.kind[k][d];
+      break;
+    }
     default: break;
   }
   return c;
 }
-constexpr CompSet kSets[kNSet] = {make_set(kSetP), make_set(kSetA), make_set(kSetB),
-                                  make_set(kSetAA), make_set(kSetAB), make_set(kSetBB)};
+constexpr CompSet kSets[kNSet] = {make_set(kSetP),  make_set(kSetA),  make_set(kSetB),  make_set(kSetAA),
+                                  make_set(kSetAB), make_set(kSetBB), make_set(kSetD1), make_set(kSetD2)};
 
 void check_shell(const ShellView& s) {
   if (s.l < 0 || s.l > hess_max_l)
@@ -298,12 +317,14 @@ HessPair make_hess_pair(const ShellView& a, const ShellView& b, Angular ang, uns
   p.a = a;
   p.b = b;
   p.base = make_shell_pair_data(a, b, ang, ws);
-  p.built = need & kHessNeedAll;
+  p.built = need & (kHessNeedAll | kHessNeedD1 | kHessNeedD2);
   if (need & kHessNeedA) p.da = build_view(p.base, a, b, ang, kSetA, ws);
   if (need & kHessNeedB) p.db = build_view(p.base, a, b, ang, kSetB, ws);
   if (need & kHessNeedAA) p.daa = build_view(p.base, a, b, ang, kSetAA, ws);
   if (need & kHessNeedAB) p.dab = build_view(p.base, a, b, ang, kSetAB, ws);
   if (need & kHessNeedBB) p.dbb = build_view(p.base, a, b, ang, kSetBB, ws);
+  if (need & kHessNeedD1) p.d1 = build_view(p.base, a, b, ang, kSetD1, ws);
+  if (need & kHessNeedD2) p.d2 = build_view(p.base, a, b, ang, kSetD2, ws);
   return p;
 }
 

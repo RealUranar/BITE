@@ -303,6 +303,26 @@ threads, eicosane 7735 / 1230 ms against 4503 / 620 ms = 1.72 / 1.99; with the r
 (decane) 14.2 % of the triples are skipped, 1860 / 297 ms = 1.69 / 1.94 gradients (before: 1.91 / 1.98). The
 Hessian speeds up 6.3 times from 1 to 8 threads, the gradient 7.2 times (backlog row 28).
 
+### `coulomb_4c_hessian` against the gradient (S6-15/16, AKL007, 2026-12-12)
+
+RHF two-electron term (one term, Da = Db = core-Hamiltonian density, cj = 1/2, ck = -1/4), spherical, omega 0,
+default screening (1e-14) on both sides; best of 2 (1 thread) / 3 (8 threads), one Slurm job on a shared node
+(AKL008, `-c 8`); skipped test case "measure:" of `properties.test_hessian_coulomb_4c` (`--no-skip`):
+
+| system | threads | `coulomb_4c_gradient` (ms) | `coulomb_4c_hessian` (ms) | gradients | screening off (ms) | quartets skipped |
+|---|---|---|---|---|---|---|
+| water def2-TZVP (43 functions, 19 shells) | 1 | 62.5 | 176.7 | 2.83 | 166.2 | 0 of 15 824 |
+| water def2-TZVP | 8 | 10.7 | 44.5 | 4.15 | 44.5 | 0 |
+| decane def2-SVP (250 functions, 126 shells) | 1 | 27 667 | 132 812 | 4.80 | 231 663 | 41.9 % of 32.0 M |
+| decane def2-SVP | 8 | 6 650 | 32 302 | 4.86 | 54 683 | 41.9 % |
+
+The design estimate was 45 contracted components per quartet against the gradient's 9, i.e. about 5 gradients. A
+5-point finite difference needs 12 x natom gradients (36 for water, 384 for decane: 10.6 ks at 1 thread, against
+133 s). Both drivers speed up only about 4.2 times from 1 to 8 threads on this shared node. Memory: the pair views of
+the kept pairs (plain, d/dA, d2/dA2, d1, d2) take 23.6 MiB (water) and 451 MiB (decane) against 5.8 and 116 MiB for
+the gradient's views (plain, d/dA, d/dB, d2/dAdB); peak resident memory of the job 0.99 GiB. Water def2-TZVP is
+small enough that pair building and the cost pass weigh more at 8 threads (4.15 against 2.83 gradients).
+
 ### Per-atom nuclear-attraction derivative matrices against the gradient (AKL007, 2026-12-11)
 
 `nuclear_deriv_atoms` (nuclei as charges, spherical) against `nuclear_gradient` (random non-symmetric density),

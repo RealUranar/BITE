@@ -507,4 +507,22 @@ int bite_coulomb_4c_gradient(const bite_basis* orb, const int64_t* shell_atom, i
   });
 }
 
+int bite_coulomb_4c_hessian(const bite_basis* orb, const int64_t* shell_atom, int64_t natom, int64_t nterm,
+                            const double* Da, int64_t nDa, const double* Db, int64_t nDb, const double* cj,
+                            int64_t ncj, const double* ck, int64_t nck, double* out, int64_t nout,
+                            const bite_exec_options* opts) {
+  return guard([&] {
+    const bite::Basis& b = B(orb);
+    const bite::ExecOptions op = exec_of(opts);
+    const std::size_t nt = count(nterm, "nterm"), needed = mul(nt, b.nbf(), b.nbf());
+    check_in(Da, nDa, needed, "Da");
+    check_in(Db, nDb, needed, "Db");
+    check_in(cj, ncj, cj ? nt : 0, "cj");
+    check_in(ck, nck, ck ? nt : 0, "ck");
+    natom_checked_hessian(natom, nout, out);
+    const AtomBasis ab(b, shell_atom, natom);
+    bite::coulomb_4c_hessian(*ab.b, nt, Da, Db, cj, ck, static_cast<int>(natom), out, op);
+  });
+}
+
 }  // extern "C"

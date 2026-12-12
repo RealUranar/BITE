@@ -20,7 +20,7 @@
 // * Execution: ExecOptions (drivers.hpp). opt.omega selects the operator of the Coulomb classes as everywhere
 //   (0: 1/r, > 0: erf, < 0: erfc) and is validated there as everywhere (finite, |omega| <= max_abs_omega, else
 //   std::invalid_argument); the one-electron classes ignore it and do not check it. opt.screening is used by
-//   coulomb_3c_hessian only (see there); the other helpers compute every contribution.
+//   coulomb_3c_hessian and coulomb_4c_hessian only (see there); the other helpers compute every contribution.
 // * Exponents: every exponent Basis accepts (<= max_exponent(l), bite/basis.hpp) gives finite Hessians; the
 //   l + 2 of the second derivatives needs no lower limit (every pair l1, l2 <= 8 and every Hessian class was
 //   finite up to 1e5 x max_exponent(l)).
@@ -28,6 +28,7 @@
 //   atom, as nuclear_gradient); std::invalid_argument for a shell with atom < 0; result 9 natom^2 doubles.
 #pragma once
 
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -93,6 +94,35 @@ void coulomb_3c_hessian(const Basis& orb, const Basis& aux, const double* D, con
                         const ExecOptions& opt = {});
 std::vector<double> coulomb_3c_hessian(const Basis& orb, const Basis& aux, std::span<const double> D,
                                        std::span<const double> c, const ExecOptions& opt = {});
+
+// ---- Coulomb classes (exact four-centre J/K terms) -----------------------------------------------------------
+
+/// Second derivative of the J- and K-type four-centre energies of coulomb_4c_gradient (bite/derivatives.hpp) at
+/// fixed densities:
+///   out[(3 A + x) * 3 natom + 3 B + y] = sum_t sum_{mu nu la si} d^2 (mu nu|la si) / dR_{A,x} dR_{B,y}
+///                          ( cj[t] Da[t][mu][nu] Db[t][la][si] + ck[t] Da[t][mu][la] Db[t][nu][si] )
+/// Arguments and density conventions exactly as coulomb_4c_gradient: Da, Db nterm x nbf x nbf row-major, both
+/// symmetrised ((D + D^T)/2); cj, ck nterm weights (nullptr = all zero); e.g. the RHF two-electron term is one term
+/// Da = Db = D, cj = 1/2, ck = -1/4; a range-separated exchange part is a second call with opt.omega. Hessian
+/// conventions as above (shells l <= 8, atoms in [0, natom)).
+/// Method: unique shell quartets (8-fold symmetry) with the image-averaged weights of the gradient; per quartet the
+/// energy kernel on second-derivative pair views (AA, AB, BB; AC, BC; CC: 45 of the 78 components), the fourth
+/// centre by translational invariance, one kernel call when the bra or the ket pair sits on one atom, none when all
+/// four shells do. Memory: the derivative views of every shell pair (about 27 nherm(L + 2) + 9 nherm(L + 1) doubles
+/// per primitive pair and function pair, against 12 nherm(L + 1) of the gradient's views).
+/// Screening (opt.screening, as coulomb_4c_gradient; Estimate is treated as Rigorous): a quartet is skipped when a
+/// rigorous bound of its contribution to any element, 4 f max(Qdd_ab Q_cd, Qd_ab Qd_cd, Q_ab Qdd_cd) sum |Wavg| (Q:
+/// exact Schwarz factor of the pair; Qd, Qdd: Gaussian-envelope bounds of its first / second derivatives), is below
+/// the threshold, so each skipped quartet changes each element by less than the threshold (docs/implementation.md
+/// part 2, section 5.6). Screening::off(), enabled = false or a threshold <= 0 or infinite computes every quartet; a
+/// NaN threshold throws std::invalid_argument.
+void coulomb_4c_hessian(const Basis& orb, std::size_t nterm, const double* Da, const double* Db, const double* cj,
+                        const double* ck, int natom, double* out, const ExecOptions& opt = {});
+/// nterm = Da.size() / nbf^2; Db the same size; cj, ck empty (all zero) or nterm entries; natom as the other vector
+/// overloads (1 + the largest Shell::atom).
+std::vector<double> coulomb_4c_hessian(const Basis& orb, std::span<const double> Da, std::span<const double> Db,
+                                       std::span<const double> cj, std::span<const double> ck,
+                                       const ExecOptions& opt = {});
 
 // ---- per-atom first-derivative MATRICES for CPHF right-hand sides --------------------------------------------
 // No weights, no natom; one matrix per listed atom and direction. The Hessian conventions above do not apply

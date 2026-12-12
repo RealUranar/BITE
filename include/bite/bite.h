@@ -421,6 +421,14 @@ BITE_API int bite_coulomb_4c_gradient(const bite_basis* orb, const int64_t* shel
                                     int64_t nterm, const double* Da, int64_t nDa, const double* Db, int64_t nDb,
                                     const double* cj, int64_t ncj, const double* ck, int64_t nck,
                                     double* out, int64_t nout, const bite_exec_options* opts);
+/* Nuclear Hessian (bite::coulomb_4c_hessian) of the J/K four-centre energies of bite_coulomb_4c_gradient at fixed
+ * densities: layout and symmetry as bite_coulomb_2c_hessian (out[(3A+x)*3natom + 3B+y], nout >= 9*natom^2);
+ * shell_atom, natom, nterm, Da, Db, cj, ck, omega and screening (opts) as bite_coulomb_4c_gradient. Shells must
+ * have l <= 8. */
+BITE_API int bite_coulomb_4c_hessian(const bite_basis* orb, const int64_t* shell_atom, int64_t natom,
+                                     int64_t nterm, const double* Da, int64_t nDa, const double* Db, int64_t nDb,
+                                     const double* cj, int64_t ncj, const double* ck, int64_t nck,
+                                     double* out, int64_t nout, const bite_exec_options* opts);
 
 /* ---- shell-block derivative engine (bite::DerivEngine) ---------------------------------------- *
  * Same rules as bite_engine_* (one per thread; shells addressed as (basis, index) with the engine's

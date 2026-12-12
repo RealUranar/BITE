@@ -155,7 +155,10 @@ Vec coulomb_3c_hess_block(CintEnv& env, ShellRef a, ShellRef b, ShellRef c, doub
   Vec out;
   out.reserve(45 * blk);
   auto sym = [&](const Vec& v) {
-    for (const auto& e : kSym6) out.insert(out.end(), v.begin() + (3 * e[0] + e[1]) * blk, v.begin() + (3 * e[0] + e[1] + 1) * blk);
+    for (const auto& e : kSym6) {
+      const auto at = v.begin() + (3 * e[0] + e[1]) * blk;
+      out.insert(out.end(), at, at + blk);
+    }
   };
   auto full = [&](const Vec& v) { out.insert(out.end(), v.begin(), v.end()); };
   sym(aa);
@@ -164,6 +167,88 @@ Vec coulomb_3c_hess_block(CintEnv& env, ShellRef a, ShellRef b, ShellRef c, doub
   sym(bb);
   full(bc);
   sym(cc);
+  return out;
+}
+
+namespace {
+
+// 9-component four-centre libcint block of the shells s[p[0]], s[p[1]], s[p[2]], s[p[3]] (p: a permutation of the
+// centres a, b, c, d = 0..3) -> [9][a][b][c][d] (libcint: first shell fastest)
+Vec raw9_4(CintEnv& env, CINTIntegralFunction* fn, const ShellRef* s, const int* p) {
+  int shls[4];
+  std::size_t dim[4], dp[4];
+  for (int k = 0; k < 4; ++k) {
+    shls[k] = env.shell_index(s[p[k]].first, s[p[k]].second);
+    dim[k] = nf(env, s[k]);
+  }
+  for (int k = 0; k < 4; ++k) dp[k] = dim[p[k]];
+  const std::size_t blk = dim[0] * dim[1] * dim[2] * dim[3];
+  Vec r(9 * blk, 0.0);
+  fn(r.data(), nullptr, shls, const_cast<int*>((env.atm)().data()), env.natm(), const_cast<int*>((env.bas)().data()),
+     env.nbas(), const_cast<double*>((env.env)().data()), nullptr, nullptr);
+  Vec out(9 * blk);
+  std::size_t idx[4];
+  for (std::size_t i = 0; i < dim[0]; ++i)
+    for (std::size_t j = 0; j < dim[1]; ++j)
+      for (std::size_t k = 0; k < dim[2]; ++k)
+        for (std::size_t l = 0; l < dim[3]; ++l) {
+          idx[0] = i;
+          idx[1] = j;
+          idx[2] = k;
+          idx[3] = l;
+          const std::size_t src = idx[p[0]] + dp[0] * (idx[p[1]] + dp[1] * (idx[p[2]] + dp[2] * idx[p[3]]));
+          const std::size_t dst = ((i * dim[1] + j) * dim[2] + k) * dim[3] + l;
+          for (std::size_t c = 0; c < 9; ++c) out[c * blk + dst] = r[c * blk + src];
+        }
+  return out;
+}
+
+Vec raw9_4_omega(CintEnv& env, CINTIntegralFunction* fn, const ShellRef* s, const int* p, double omega) {
+  if (omega >= 0.0) {
+    env.set_omega(omega);
+    Vec r = raw9_4(env, fn, s, p);
+    env.set_omega(0.0);
+    return r;
+  }
+  env.set_omega(0.0);
+  Vec r = raw9_4(env, fn, s, p);
+  env.set_omega(-omega);
+  const Vec e = raw9_4(env, fn, s, p);
+  env.set_omega(0.0);
+  for (std::size_t i = 0; i < r.size(); ++i) r[i] -= e[i];
+  return r;
+}
+
+}  // namespace
+
+Vec coulomb_4c_hess_block(CintEnv& env, ShellRef a, ShellRef b, ShellRef c, ShellRef d, double omega) {
+  const bool sph = env.angular() == Angular::Spherical;
+  const ShellRef s[4] = {a, b, c, d};
+  const std::size_t blk = nf(env, a) * nf(env, b) * nf(env, c) * nf(env, d);
+  CINTIntegralFunction* ipip1 = sph ? int2e_ipip1_sph : int2e_ipip1_cart;
+  CINTIntegralFunction* ipvip1 = sph ? int2e_ipvip1_sph : int2e_ipvip1_cart;
+  CINTIntegralFunction* ip1ip2 = sph ? int2e_ip1ip2_sph : int2e_ip1ip2_cart;
+  static const int pabcd[4] = {0, 1, 2, 3}, pbacd[4] = {1, 0, 2, 3}, pabdc[4] = {0, 1, 3, 2}, pbadc[4] = {1, 0, 3, 2},
+                   pcdab[4] = {2, 3, 0, 1}, pdcab[4] = {3, 2, 0, 1};
+  Vec out;
+  out.reserve(78 * blk);
+  auto sym = [&](const Vec& v) {
+    for (const auto& e : kSym6) {
+      const auto at = v.begin() + (3 * e[0] + e[1]) * blk;
+      out.insert(out.end(), at, at + blk);
+    }
+  };
+  auto full = [&](const Vec& v) { out.insert(out.end(), v.begin(), v.end()); };
+  sym(raw9_4_omega(env, ipip1, s, pabcd, omega));    // AA
+  full(raw9_4_omega(env, ipvip1, s, pabcd, omega));  // AB
+  full(raw9_4_omega(env, ip1ip2, s, pabcd, omega));  // AC
+  full(raw9_4_omega(env, ip1ip2, s, pabdc, omega));  // AD
+  sym(raw9_4_omega(env, ipip1, s, pbacd, omega));    // BB
+  full(raw9_4_omega(env, ip1ip2, s, pbacd, omega));  // BC
+  full(raw9_4_omega(env, ip1ip2, s, pbadc, omega));  // BD
+  sym(raw9_4_omega(env, ipip1, s, pcdab, omega));    // CC
+  full(raw9_4_omega(env, ipvip1, s, pcdab, omega));  // CD
+  sym(raw9_4_omega(env, ipip1, s, pdcab, omega));    // DD
   return out;
 }
 
