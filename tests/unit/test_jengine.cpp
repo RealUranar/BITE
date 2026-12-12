@@ -393,6 +393,58 @@ TEST_CASE("J-engine: results independent of the workspace contents (poisoned are
   }
 }
 
+// Coefficients folded once per call (kernel::fold_jcoef, the J driver's route since I68) against the per-chunk
+// fold of the list overload: the same bits also for NaN / infinite / zero / extreme coefficients (NaN and inf
+// propagate through the same operations in the same order), every route (Hobson and full-table kets,
+// spherical / cartesian, omega 0 / erf), and a fold built for more vectors than the call uses.
+TEST_CASE("J-engine potential side: coefficients folded once per call, bit-identical, NaN / inf / zero coef") {
+  const double inf = HUGE_VAL, nan = std::nan("");
+  const std::vector<double> special = {nan, inf, -inf, 0.0, -0.0, 1e300, 1e-300, 4.9e-324};
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Setup su = make_setup(ang, ang == Angular::Spherical ? 21 : 22);
+    kernel::Workspace ws;
+    std::vector<ShellPairData> cd;
+    for (std::size_t k = 0; k < su.aux.nshell(); ++k) cd.push_back(kernel::make_one_centre_data(su.aux.shell(k), ang, ws));
+    std::vector<int> order(cd.size());
+    for (std::size_t k = 0; k < cd.size(); ++k) order[k] = static_cast<int>(k);
+    std::mt19937_64 rng(9);
+    bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+    const std::size_t naux = su.aux.nbf(), nd = 2;
+    for (int trial = 0; trial < 4; ++trial)
+      for (double omega : {0.0, 0.4})
+        for (std::size_t i = 0; i < su.bra.nshell(); ++i)
+          for (std::size_t j = 0; j <= i; j += 2) {
+            kernel::Workspace::Scope scope(ws);
+            const ShellPairData ab = kernel::make_shell_pair_data(su.bra.shell(i), su.bra.shell(j), ang, ws);
+            const std::size_t nrows = static_cast<std::size_t>(ab.nrows);
+            Vec Dp(nd * nrows), coef(nd * naux);
+            for (double& v : Dp) v = u(rng);
+            for (double& v : coef) v = trial == 0 ? 0.0 : rng() % 4 == 0 ? special[rng() % special.size()] : u(rng);
+            const PairResult r = run_pair(ab, cd, su.aux, order, nd, Dp, coef, omega, ws);
+            INFO((ang == Angular::Spherical ? "sph" : "cart") << " trial " << trial << " omega " << omega << " pair ("
+                                                              << i << "," << j << ")");
+            CHECK(same_bits(r.j_fold, r.j_je));
+            if (trial == 0)  // zero coefficients: J == 0 exactly
+              for (double x : r.j_fold) CHECK(x == 0.0);
+            // a fold of both vectors used for the first one only
+            std::vector<const ShellPairData*> all;
+            std::vector<std::size_t> aoff;
+            for (std::size_t k = 0; k < cd.size(); ++k) {
+              all.push_back(&cd[k]);
+              aoff.push_back(su.aux.shell(k).offset);
+            }
+            const kernel::JAuxSet set = kernel::make_jaux_set(all, aoff);
+            const kernel::JCoefFold fold = kernel::fold_jcoef(set, nd, coef.data(), naux);
+            std::vector<std::uint32_t> sel(order.begin(), order.end());
+            const std::size_t ldh = static_cast<std::size_t>(ab.nprim) * static_cast<std::size_t>(ab.nherm);
+            Vec V1(ldh + 1, 0.0), J1(nrows, 0.0);
+            kernel::coulomb_3c_jpot(ab, 1, coef.data(), naux, set, fold, sel, omega, ws, V1.data(), ldh, J1.data());
+            kernel::hermite_apply(ab, 1, V1.data(), ldh, J1.data());
+            CHECK(std::memcmp(J1.data(), r.j_je.data(), nrows * sizeof(double)) == 0);
+          }
+  }
+}
+
 // Driver screening of the gamma J-engine (contracted_3c.cpp aux_sel): the auxiliary list sorted by
 // gamma_aux_before and scanned per l group up to the first rejected shell keeps exactly the shells the full
 // test of every shell kept (compute_block: (Q_ab Q_P) w >= tau), also with NaN / infinite / zero Q_P and
