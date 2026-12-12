@@ -2049,3 +2049,28 @@ l_aux 0-6, spherical / cartesian, omega 0 / +-0.4.
 | `J(c)` decane/def2-SVP+jkfit | 0.903 [0.898, 0.908] (0.164 -> 0.148 s) | 0.911 [0.905, 0.917] (0.0240 -> 0.0219 s) |
 
 6 faster, 0 slower. With J(c) at about 55 % of the RI-J build, the build itself gains about 7 %.
+
+### J-engine Hobson form capped at bra L <= 6, lc <= 6 (I61b, AKL007, 2026-12-12)
+
+Review finding (rv9, `scratch/rv9`): the Hobson form of both sides (I45 gamma, I61 J) loses accuracy at high l against
+the dense (ab|c) kernel: la = lb = 10, lc = 9, auxiliary shell on a bra centre J 2.0e-9 (full table 5.6e-12); la = lb
+= 6, lc = 9-10 2e-11 (5e-12); random seed 71 (orbital l <= 10, aux l <= 8) 1.55e-12 (8.6e-14). Probes
+(`agents_tmp/i61b`, builds with and without the Hobson path, J and gamma vs dense; every la >= lb <= 10, lc 1-10,
+random single primitives with exponents 0.08-25 and the auxiliary shell 0 / 0.7 / 2 bohr from A; exponent grids
+0.05-100 for fixed l): the error grows mainly with the bra L = la + lb (more and larger binomial terms
+binom(h, h1), |h| <= L, in the Leibniz expansion, which cancel in the harmonic combination) and with a tight
+auxiliary shell relative to the bra (aux exponent >= bra exponent, worst on a bra centre; e.g. L = 20, lc = 9: bra 25,
+aux 100 4.7e-11 against 4.5e-13); lc adds less. Worst error ratio Hobson / full over the grid: within about 2 for
+L <= 6, lc <= 6 (single 2.7 at 1e-14 level), up to 8 for lc >= 7, 3-50 from L = 7 on.
+Change: `hobson_ok(Lb, lc)` = 1 <= lc <= 6 and Lb <= 6, one predicate for `jdens_chunk` and `jpot_chunk`. After: the rv9
+cases la = lb = 10 and la = lb = 6 (every lc and distance) bit-identical to the full table; seed 71 J vs dense 8.6e-14
+(full table 8.6e-14); grid worst ratio capped / full 2.7 (L = 4, lc = 3: 2.7e-14 vs 9.9e-15), 1.0 wherever the cap
+applies. Bench systems bit-identical to I61 (gamma and J(c) fingerprints of both builds at 1 and 8 threads equal).
+New unit test: drivers against the dense tensor for (10 10 | 9), (6 6 | 9), (6 6 | 6), (4 3 | 4), (3 3 | 6),
+(3 3 | 4) with a tight auxiliary shell on a bra centre; the first three fail without the cap.
+
+`ab.sh` n = 10, old = I61 (f33f86d), new = I61b, shared node (`bench/20261212-125026-i61-vs-i61b-scf`, AKL016):
+J(c) malbacNi SVP 1.000 [0.991, 1.008] / 0.993 [0.987, 1.000], TZVP 1.002 [0.988, 1.016] / 0.991 [0.978, 1.003];
+RI-J 0.986-1.008, all inside the interval; jdens gamma 1.006 [1.000, 1.012] (SVP, 1 thread) and 1.011
+[1.004, 1.018] (TZVP, 8 threads) just outside, the other two inside (same code path and bits, shared node).
+J(c) decane/def2-SVP (`bench/20261212-132316-i61-vs-i61b-decane`) 0.996 [0.988, 1.004] / 1.002 [0.998, 1.006], fingerprints equal.
