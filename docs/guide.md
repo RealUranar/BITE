@@ -771,7 +771,11 @@ the budget, the same pairs for every thread count) and each call builds the othe
 a plan. Both ways use the same builder, so the results are bit-identical to the unlimited plan for every budget
 (0 keeps none, the time is then about that of the calls without a plan); only the time grows, in proportion to
 the rebuilt share. `memory_bytes()` is the size actually held: the pair data (at most `budget_bytes`) plus the
-pair envelopes, which are always kept. With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
+pair envelopes, which are always kept. An unlimited plan builds its pair data in one growing arena per build thread
+(`opt.nthreads` of the constructor), each with its own block slack, so its `memory_bytes()` grows with that thread
+count: four waters / def2-SVP hold 3.96 MB built with 1 thread, 3.83 MB with 8, 4.75 MB with 32, 10.5 MB with 96
+(results identical). Build with fewer threads or set `budget_bytes` (one workspace per pair, the same size for every thread count) to bound
+it. With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
 (fresh memory). Build a new plan when the geometry changes. With the plan, a one-point call takes 0.52 of the time
 without it, an 8-point call 0.59, a 64-point call 0.86 and a 512-point call 0.98 (benzene / def2-SVP, one
 thread; `docs/benchmarks.md`, issue #29). From C: `bite_point_potential_plan_create`, `_evaluate`, `_contract`,
