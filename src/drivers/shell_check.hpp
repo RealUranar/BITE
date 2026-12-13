@@ -10,7 +10,8 @@
 // are not checked: a per-call check measured 1-4 % on the cheapest blocks (i72). An invalid value there gives
 // NaN / inf blocks (or meaningless finite numbers, e.g. a zero exponent in the one-electron classes); it no longer
 // crashes: math::erfcx, where a NaN argument from such a view (omega < 0) used to index its table out of range, is
-// NaN-safe. Not repeated here either: max_exponent(l) and the coefficients.
+// NaN-safe, and the Boys function, where a negative argument (negative exponent) used to give a negative table row,
+// returns NaN for it. Not repeated here either: max_exponent(l) and the coefficients.
 #pragma once
 
 #include <cfloat>

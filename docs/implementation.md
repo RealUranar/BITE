@@ -148,7 +148,7 @@ The switch point depends on $m_\mathrm{max}$, the highest order of the call, so 
 
 Source: `src/math/boys.cpp` lines 144–169
 ```cpp
-  if (T < kSwitch.t[mmax]) {
+  if (T < kSwitch.t[mmax] && T >= 0.0) {  // T < 0 (invalid input): the branch below, NaN (no negative row)
     const int i = static_cast<int>(T * kInvH + 0.5);
     const double md = i * kH - T;  // -d, exact (Sterbenz / T0 = 0)
     // p_k = (-d)^k / k!
@@ -196,7 +196,7 @@ The division by $2T$ uses a double-double reciprocal $1/(2T) = r_\mathrm{hi} + r
 
 **Mathematics.** The same two branches. In addition, the default variant `boys_batch_simd` uses Taylor steps only at "anchor" orders $m = m_\mathrm{max}$ and the multiples of 8 below it, and fills the orders in between by the downward recursion $F_m = (2T F_{m+1} + e^{-T})/(2m+1)$. Between anchors there are at most 7 steps, so errors cannot accumulate. For $m_\mathrm{max} < 6$ it uses Taylor at every order. The variant `boys_batch_simd_exact` uses Taylor at every order in the scalar operation sequence and is bit-identical to `boys()` on the grid branch.
 
-Source: `src/math/boys_simd.cpp` lines 298–314
+Source: `src/math/boys_simd.cpp` lines 300–316
 ```cpp
   if (all_grid) {
     grid_vec<Fast, NV>(tab, mmin, mmax, T, F, ldf);

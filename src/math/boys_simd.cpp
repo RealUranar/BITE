@@ -291,7 +291,9 @@ BITE_SIMD_INLINE void boys_group(const Tab& tab, int mmin, int mmax, double tsw,
   vmask g[NV];
   bool all_grid = true, any_grid = false;
   for (int j = 0; j < NV; ++j) {
-    g[j] = simd::lt(T[j], set1(tsw));
+    // T < 0 (only from invalid input, e.g. a negative exponent in a hand-built ShellView) takes the large-T branch
+    // (NaN) instead of the grid, whose row index would be negative
+    g[j] = simd::lt(T[j], set1(tsw)) & simd::mask_not(simd::lt(T[j], set1(0.0)));
     all_grid = all_grid && simd::all(g[j]);
     any_grid = any_grid || simd::any(g[j]);
   }

@@ -13,7 +13,8 @@
 //   * Engine / DerivEngine: a hand-built ShellView with an exponent <= 0 or non-finite, or a non-finite centre,
 //     throws in the cached argument positions (checked on a cache miss, also after an in-place edit), elsewhere it
 //     gives NaN instead of the old crash; the C API rejects such shells at bite_basis_create; a NaN point of
-//     point_potential with omega < 0 gives NaN rows instead of a crash (i72).
+//     point_potential with omega < 0 gives NaN rows instead of a crash (i72); a negative exponent in an
+//     unchecked position no longer crashes in the Boys function (rv18).
 #include <doctest.h>
 
 #include <array>
@@ -732,6 +733,42 @@ TEST_CASE("engines: invalid exponents / centres throw in the cached shells, else
   Engine e(Angular::Spherical);
   CHECK_NOTHROW((void)e.overlap_3c(lo.v, g0, g1));
   CHECK_NOTHROW((void)e.overlap_3c(hi.v, g0, g1));
+}
+
+TEST_CASE("engines: negative exponents in unchecked shells do not crash; (ss|s) at omega = 0 is not checked") {
+  // A negative exponent can make the Boys argument T negative; the grid branch then read the table at a negative
+  // row (SIGSEGV for large |T|, at any omega). The Boys function now returns NaN for T < 0 (rv18).
+  const Basis o = orb_basis();
+  const ShellView s0 = o.shell(0);
+  const PointCharge q[2] = {{1.0, {0.2, 0.1, -0.4}}, {8.0, {1.0, -0.5, 0.3}}};
+  for (double neg : {-0.05, -1.0, -1e3}) {
+    CAPTURE(neg);
+    RawShell far(0, {6.0, -4.0, 5.0}, 0.9, 0.4), bad(0, {0.1, 0.2, 0.3}, neg, 0.7);
+    for (double w : {0.0, 0.3, -0.3}) {
+      CAPTURE(w);
+      Engine e(Angular::Spherical);
+      DerivEngine de(Angular::Spherical);
+      CHECK_NOTHROW((void)e.coulomb(far.v, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(far.v, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(bad.v, far.v, w));
+      CHECK_NOTHROW((void)e.coulomb(s0, far.v, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(s0, far.v, bad.v, w));
+      CHECK_NOTHROW((void)e.coulomb(s0, far.v, s0, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(s0, far.v, s0, bad.v, w));
+    }
+    Engine e(Angular::Spherical);
+    DerivEngine de(Angular::Spherical);
+    CHECK_NOTHROW((void)e.nuclear(far.v, bad.v, q));
+    CHECK_NOTHROW((void)e.nuclear(bad.v, far.v, q));
+    CHECK_NOTHROW((void)de.nuclear(far.v, bad.v, q));
+    CHECK_NOTHROW((void)de.nuclear_all(far.v, bad.v, q));
+    // Engine::coulomb(a,b,c) with three segmented s shells and omega = 0 takes the direct path without the cache:
+    // a and b are not checked there (documented); with omega != 0 they are
+    RawShell seg(0, {0.1, 0.2, 0.3}, neg, 0.7);
+    seg.v.nprim = 1;
+    CHECK_NOTHROW((void)e.coulomb(seg.v, far.v, far.v, 0.0));
+    CHECK_THROWS_AS((void)e.coulomb(seg.v, far.v, far.v, 0.3), std::invalid_argument);
+  }
 }
 
 TEST_CASE("engines: a cached shell edited in place to an invalid exponent throws; valid views are unchanged") {
