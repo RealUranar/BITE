@@ -57,6 +57,16 @@ struct Factor {
 
 }  // namespace
 
+// The K part hands these sizes to the 32-bit BLAS: nbf, naux, the row stride nbf * naux of H, the combined rank
+// R <= nk * nbf (each term's rank <= nbf) as a leading dimension and rank^2 <= nbf^2 as an inner dimension. Their
+// upper bounds are checked before any work, so a problem too large throws instead of wrapping to a wrong int.
+void detail::ri_jk_check_blas_sizes(size_t n, size_t na, size_t nk) {
+  if (nk == 0) return;
+  la::blas_int(n, na, "bite::ri_jk_gradient: nbf * naux");
+  la::blas_int(n, n, "bite::ri_jk_gradient: nbf^2 (bound of rank^2)");
+  la::blas_int(nk, n, "bite::ri_jk_gradient: (terms with ck != 0) * nbf (bound of the combined rank)");
+}
+
 void ri_jk_gradient(const Basis& orb, const DensityFitter& fit, std::size_t nterm, const double* D, const double* cj,
                     const double* ck, int natom, double* out, const ExecOptions& opt) {
   drv::check_exec(opt, "bite::ri_jk_gradient");
@@ -76,6 +86,10 @@ void ri_jk_gradient(const Basis& orb, const DensityFitter& fit, std::size_t nter
   if (nterm != 0 && nn != 0 && D == nullptr) fail("D is null");
   std::fill(out, out + ng, 0.0);
   if (nterm == 0 || n == 0 || na == 0 || ng == 0) return;
+  if (ck != nullptr)
+    detail::ri_jk_check_blas_sizes(n, na, static_cast<size_t>(std::count_if(ck, ck + nterm, [](double v) {
+                                     return v != 0.0;
+                                   })));
   std::vector<double> t(ng);
   auto add = [&](double f) {
     for (size_t e = 0; e < ng; ++e) out[e] += f * t[e];
