@@ -217,12 +217,20 @@ struct JKDensityParts {
       double* const symmetric = values.data() + d * n2;
       double* const antisymmetric = plane == symmetric_only ? nullptr : values.data() + plane * n2;
       const double* const original = D + d * n2;
-      for (size_t a = 0; a < n; ++a)
-        for (size_t b = 0; b < n; ++b) {
-          const double ab = original[a * n + b], ba = original[b * n + a];
-          symmetric[a * n + b] = 0.5 * (ab + ba);
-          if (antisymmetric) antisymmetric[a * n + b] = 0.5 * (ab - ba);
-        }
+      // two loops: with the null test inside, clang (x86-64-v3) vectorises the antisymmetric store as a masked
+      // store (vmaskmovpd) with an all-false mask to the null pointer, a microcode assist per vector on Intel
+      // (2026-12-13, I73: 1.4 ms instead of 0.07 ms for nbf 280, every JK call)
+      if (antisymmetric) {
+        for (size_t a = 0; a < n; ++a)
+          for (size_t b = 0; b < n; ++b) {
+            const double ab = original[a * n + b], ba = original[b * n + a];
+            symmetric[a * n + b] = 0.5 * (ab + ba);
+            antisymmetric[a * n + b] = 0.5 * (ab - ba);
+          }
+      } else {
+        for (size_t a = 0; a < n; ++a)
+          for (size_t b = 0; b < n; ++b) symmetric[a * n + b] = 0.5 * (original[a * n + b] + original[b * n + a]);
+      }
     }
   }
 

@@ -1,7 +1,8 @@
 // StoredJK::contract; J only, K only, J+K (no second side), a symmetric density with nonsymmetric_k on against
 // off, and two non-symmetric densities with nonsymmetric_k (J+K) against off; water cc-pVTZ and benzene def2-SVP,
 // 1 and 8 threads. J+K on the 23-atom molecule of NoSpherA2's P1_test (def2-SVP), 1 and 8 threads, with the
-// core density and with a difference-like density of 1e-6 relative size; StoredJK::create on the same molecule.
+// core density and with difference-like densities of 1e-6, 1e-10 and 1e-16 relative size (the last: every quartet
+// screened, the fixed cost of a call); StoredJK::create on the same molecule.
 // Included by suite_scf.hpp (inside bench/main.cpp's anonymous namespace).
 
 void scf_cases_storedjk(Ctx& c) {
@@ -59,6 +60,8 @@ void scf_cases_storedjk(Ctx& c) {
   // CIF's fractional ones; threshold 1e-12 at storage and contraction as in DUSK; one symmetric density, J + K.
   if (!c.opt.filter.empty() && std::string("scf/StoredJK contract J+K P1_test").find(c.opt.filter) == std::string::npos &&
       std::string("scf/StoredJK contract J+K dD 1e-6 P1_test").find(c.opt.filter) == std::string::npos &&
+      std::string("scf/StoredJK contract J+K dD 1e-10 P1_test").find(c.opt.filter) == std::string::npos &&
+      std::string("scf/StoredJK contract J+K dD 1e-16 P1_test").find(c.opt.filter) == std::string::npos &&
       std::string("scf/StoredJK create P1_test").find(c.opt.filter) == std::string::npos &&
       c.opt.filter.find("StoredJK") == std::string::npos)
     return;
@@ -96,17 +99,21 @@ void scf_cases_storedjk(Ctx& c) {
              st->contract(1, D.data(), out, out + nb2, e);
            },
            {});
-  // A difference-like density (1e-6 D cos(0.3 (a + b)), symmetric) as in the incremental Fock builds of an SCF:
-  // the screening drops most quartets and the late chunks are short (2026-12-11, I48: the regime of the NoSpherA2 run).
+  // Difference-like densities (x D cos(0.3 (a + b)), symmetric) as in the incremental Fock builds of an SCF: the
+  // screening drops most quartets and the late chunks are short (2026-12-11, I48). 1e-10: few quartets left; 1e-16:
+  // none (2026-12-13, I73: the per-call cost of chunk buffers, fold and set-up). NoSpherA2's own P1_test run
+  // contracts only full-size densities (max |D| 0.26 .. 1.8, I73).
   const std::size_t nb = o.nbf();
-  std::vector<double> dD(nb2);
-  for (std::size_t a = 0; a < nb; ++a)
-    for (std::size_t b = 0; b < nb; ++b) dD[a * nb + b] = 1e-6 * D[a * nb + b] * std::cos(0.3 * double(a + b));
-  scf_case(c, "StoredJK contract J+K dD 1e-6 P1_test/def2-SVP", 2 * nb2, 1.0, "call", {1, 8},
-           [&](int nt, double* out) {
-             ExecOptions e = bo;
-             e.nthreads = nt;
-             st->contract(1, dD.data(), out, out + nb2, e);
-           },
-           {});
+  for (const auto& [lab, x] : {std::pair{"1e-6", 1e-6}, std::pair{"1e-10", 1e-10}, std::pair{"1e-16", 1e-16}}) {
+    std::vector<double> dD(nb2);
+    for (std::size_t a = 0; a < nb; ++a)
+      for (std::size_t b = 0; b < nb; ++b) dD[a * nb + b] = x * D[a * nb + b] * std::cos(0.3 * double(a + b));
+    scf_case(c, std::string("StoredJK contract J+K dD ") + lab + " P1_test/def2-SVP", 2 * nb2, 1.0, "call", {1, 8},
+             [&](int nt, double* out) {
+               ExecOptions e = bo;
+               e.nthreads = nt;
+               st->contract(1, dD.data(), out, out + nb2, e);
+             },
+             {});
+  }
 }
