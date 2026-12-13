@@ -15,6 +15,8 @@
 #include "common/molecules.hpp"
 #include "bite/bite.h"
 #include "bite/bite.hpp"
+#include "capi/capi_common.hpp"  // the status guard (internal)
+#include "drivers/linalg.hpp"     // la::blas_int
 
 using namespace bite;
 using namespace bite::testing;
@@ -1238,4 +1240,19 @@ TEST_CASE("capi: coulomb_3c_deriv_bounds equals the C++ bounds bit for bit; erro
   // an empty pair list needs no pair arrays; it still returns the auxiliary factors
   REQUIRE(call(co.h, nullptr, 0, cx.h, nullptr, nullptr, aq.data(), aqd.data(), nsx, nullptr) == BITE_OK);
   CHECK(aq[0] > 0.0);
+}
+
+TEST_CASE("capi: the status guard maps unrepresentable sizes to BITE_ERR_INVALID_ARGUMENT, allocation failure to OOM") {
+  using bite::capi::guard;
+  using bite::capi::last_error;
+  CHECK(guard([] { throw std::length_error("vector::reserve"); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(last_error() == "size too large: vector::reserve");
+  CHECK(guard([] { throw std::bad_array_new_length(); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(last_error().find("size too large") == 0);
+  CHECK(guard([] { throw std::bad_alloc(); }) == BITE_ERR_OUT_OF_MEMORY);
+  CHECK(guard([] { throw std::invalid_argument("x"); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(guard([] { throw std::runtime_error("x"); }) == BITE_ERR_INTERNAL);
+  CHECK(guard([] { bite::la::blas_int(std::size_t{1} << 32, "n"); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(last_error().find("32-bit BLAS") != std::string::npos);
+  CHECK(guard([] {}) == BITE_OK);
 }

@@ -606,9 +606,12 @@ A failed driver leaves its output buffer in an unspecified state. Printed exampl
 have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for element Z=60`.
 
 **C ABI.** No exception crosses it. Every function returns an `int`: `BITE_OK` (0),
-`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `BITE_ERR_BUFFER_TOO_SMALL` (2),
-`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4),
-`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `bite_last_error()` returns the message
+`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases; also a count or
+size too large to represent, i.e. `std::length_error` and `std::bad_array_new_length`, message prefixed `size too large:`), `BITE_ERR_BUFFER_TOO_SMALL` (2),
+`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4: an allocation failed,
+or a memory budget is exceeded),
+`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky; up to integration-w16 also a `std::length_error`, for example from an absurd
+`npair` or `ncharge` such as 2^62). After a failure, `bite_last_error()` returns the message
 of the **calling thread** (valid until the next bite call on that thread; never NULL). It is the only
 error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
 `*_destroy(NULL)` is fine. Capacities and lengths are checked as described in section 2.1; the engine

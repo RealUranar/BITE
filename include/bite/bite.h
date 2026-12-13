@@ -81,10 +81,11 @@ extern "C" {
 /* ---- status codes ------------------------------------------------------------------------ */
 typedef enum bite_status {
   BITE_OK = 0,
-  BITE_ERR_INVALID_ARGUMENT = 1, /* null pointer, wrong input length, bad l/order/index, inconsistent bases */
+  BITE_ERR_INVALID_ARGUMENT = 1, /* null pointer, wrong input length, bad l/order/index, inconsistent bases,
+                                    a count or size too large to represent (C++ std::length_error) */
   BITE_ERR_BUFFER_TOO_SMALL = 2, /* output capacity smaller than the required number of elements */
   BITE_ERR_IO = 3,               /* basis, ECP or StoredJK file could not be read or parsed, element missing */
-  BITE_ERR_OUT_OF_MEMORY = 4,
+  BITE_ERR_OUT_OF_MEMORY = 4,    /* an allocation failed (std::bad_alloc), or a memory budget is exceeded */
   BITE_ERR_INTERNAL = 5          /* any other failure */
 } bite_status;
 
