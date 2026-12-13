@@ -44,7 +44,9 @@ struct PointPotentialPlan::Impl {
   drv::ctr::Shells S;  // views into basis (Impl is never moved: it lives behind a unique_ptr)
   std::vector<drv::PairEnvelope> env;
   // The pair data of the first pd.size() packed pairs (all of them without a budget); the other pairs are built per
-  // call like the calls without a plan. Storage: per-thread arenas (no budget) or one workspace per pair (budget).
+  // call like the calls without a plan. Storage: one arena per fixed chunk of pairs (value data, then gradient
+  // data), starting in a slice of a block of slabs (no budget), or one workspace per pair (budget).
+  std::vector<kernel::Workspace> slabs;  // own the memory the chunk arenas of store start in (counted there)
   std::vector<kernel::Workspace> store;
   std::vector<kernel::ShellPairData> pd;
   std::vector<kernel::ShellPairData> deriv;  // empty unless built with_gradient, else same length as pd
@@ -72,6 +74,10 @@ using Plan = PointPotentialPlan::Impl;
 constexpr size_t kBlock = 128;                       // points per task
 constexpr size_t kChunkDoubles = size_t{1} << 25;    // estimated pair-data doubles built at a time (256 MiB)
 std::atomic<size_t> g_chunk_doubles{kChunkDoubles};  // test hook drv::set_point_potential_chunk_doubles
+constexpr size_t kPlanChunkDoubles = size_t{1} << 13;  // estimated pair-data doubles per arena of an unlimited plan
+constexpr size_t kPlanChunks = 256;                   // or at most about this many arenas of a kind
+constexpr size_t kPlanSlabDoubles = size_t{1} << 21;   // the arenas' first blocks are slices of blocks of this size
+constexpr size_t kPlanGrowDoubles = 8;                 // such an arena grows by just the requests beyond it
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kHessianShifts[][3] = {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}};
 
@@ -569,18 +575,40 @@ PointPotentialPlan::Impl::Impl(const Basis& b, bool with_gradient, const ExecOpt
 
   // Upper bound (doubles) of what the builders put in a pair's workspace: the candidate arrays (7 per primitive
   // pair, 2 int, E1) plus E (and Eu, wc for general contractions); a too small value only lets the workspace
-  // grow, the accounting below uses the capacity actually held. Gradient data: the estimate of gradient_run.
-  const auto est_doubles = [&](size_t k) {
+  // grow, the accounting below uses the capacity actually held.
+  const auto pad4 = [](size_t r) { return (r + 3) & ~size_t{3}; };
+  const auto pad8 = [](size_t r) { return (r + 7) & ~size_t{7}; };
+  const auto est_value = [&](size_t k) {
     const size_t i = row[k], j = k - packed(i, 0);
     const ShellView &a = S.v[i], &c = S.v[j];
     const size_t nc = sz(a.nprim) * sz(c.nprim), nh = sz(md::nherm(a.l + c.l));
-    const size_t nrp = (S.dim[i] * S.dim[j] + 3) & ~size_t{3};
+    const size_t nrp = pad4(S.dim[i] * S.dim[j]);
     const size_t e1 = md::e_size(a.l, c.l);
     size_t d = 8 * 12 + (sz(a.nprim + c.nprim) + 1) / 2 + nc * (7 + 1 + 3 * e1 + nh * nrp);
     if (a.ncontr * c.ncontr > 1)  // Eu (nfa * nfb rows) and wc
       d += nc * (nh * ((S.dim[i] / sz(a.ncontr)) * (S.dim[j] / sz(c.ncontr)) + 4) + sz(a.ncontr) * sz(c.ncontr));
-    if (with_gradient) d += nc * sz(md::nherm(a.l + c.l + 1)) * 7 * (S.dim[i] * S.dim[j] + 8) + 8 * 16;
     return d;
+  };
+  // Gradient data (make_deriv_pair) of a pair of m primitive pairs whose value data take `value` doubles: its own
+  // copy of the value data and E of the combined A + B derivative (6 nrows rows, padded to 4); scratch: what it
+  // allocates and releases again, the tables of one primitive pair (the point count of its recipe taken as
+  // nh1 * pad4(3 nfa nfb); more only lets the workspace grow).
+  const auto grad_held = [&](size_t k, size_t value, size_t m) {
+    const size_t i = row[k], j = k - packed(i, 0);
+    return value + pad8(m * sz(md::nherm(S.v[i].l + S.v[j].l + 1)) * pad4(6 * S.dim[i] * S.dim[j]) + 1);
+  };
+  const auto grad_scratch = [&](size_t k) {
+    const size_t i = row[k], j = k - packed(i, 0);
+    const ShellView &a = S.v[i], &c = S.v[j];
+    const size_t nh1 = sz(md::nherm(a.l + c.l + 1));
+    const size_t nru = pad4(3 * (S.dim[i] / sz(a.ncontr)) * (S.dim[j] / sz(c.ncontr)));
+    const size_t tsz = md::e_size(a.l + 1, c.l + 1) + 2 * sz(a.l + 1) * sz(c.l + 1) * sz(a.l + c.l + 2);
+    return pad8(nh1 * pad4(3 * S.dim[i] * S.dim[j])) + pad8(3 * tsz) + 2 * pad8(nh1 * nru + 1);
+  };
+  const auto est_doubles = [&](size_t k) {
+    const size_t i = row[k], j = k - packed(i, 0);
+    const size_t v = est_value(k);
+    return with_gradient ? grad_held(k, v, sz(S.v[i].nprim) * sz(S.v[j].nprim)) + grad_scratch(k) + v : v;
   };
   const size_t per_pair = sizeof(kernel::ShellPairData) * (with_gradient ? 2 : 1);
   const bool capped = budget_bytes != std::numeric_limits<size_t>::max();
@@ -595,25 +623,27 @@ PointPotentialPlan::Impl::Impl(const Basis& b, bool with_gradient, const ExecOpt
       ++ncache;
     }
   }
-  // Unlimited: one growing arena per build thread, as before the budget existed (consecutive pairs adjacent in
-  // memory, no estimate slack). With a budget: one workspace per pair, so that the size held is known per pair.
-  store.resize(capped ? ncache : static_cast<size_t>(drv::resolve_threads(opt.nthreads)));
   pd.resize(ncache);
   deriv.resize(with_gradient ? ncache : 0);
-  drv::parallel_for(ncache, opt.nthreads, [&](size_t k, ThreadState& st) {
+  const auto build_value = [&](size_t k, Workspace& ws) {
     const size_t i = row[k], j = k - packed(i, 0);
-    if (capped) store[k] = Workspace(est_doubles(k));
-    Workspace& ws = store[capped ? k : static_cast<size_t>(st.tid)];
     pd[k] = kernel::make_shell_pair_data(S.v[i], S.v[j], S.ang, ws);
     check_blas_rows(pd[k], "bite::PointPotentialPlan: shell pair nprim * nherm");
-    if (with_gradient) {
-      deriv[k] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang, kGradNeed, ws).dab;
-      if (detail::result_size({sz(deriv[k].nprim), sz(deriv[k].nherm)}) > sz(std::numeric_limits<int>::max()))
-        throw std::length_error("bite::PointPotentialPlan: shell pair exceeds BLAS integer range");
-    }
-  });
-  if (capped) {  // actual capacities (independent of the thread count: one workspace per pair)
-    size_t acc = 0, keep = 0;
+  };
+  const auto build_grad = [&](size_t k, Workspace& ws) {
+    const size_t i = row[k], j = k - packed(i, 0);
+    deriv[k] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang, kGradNeed, ws).dab;
+    if (detail::result_size({sz(deriv[k].nprim), sz(deriv[k].nherm)}) > sz(std::numeric_limits<int>::max()))
+      throw std::length_error("bite::PointPotentialPlan: shell pair exceeds BLAS integer range");
+  };
+  if (capped) {  // one workspace per pair, so that the size held is known per pair
+    store.resize(ncache);
+    drv::parallel_for(ncache, opt.nthreads, [&](size_t k, ThreadState&) {
+      store[k] = Workspace(est_doubles(k));
+      build_value(k, store[k]);
+      if (with_gradient) build_grad(k, store[k]);
+    });
+    size_t acc = 0, keep = 0;  // actual capacities (independent of the thread count)
     while (keep < ncache) {
       const size_t add = store[keep].capacity() * sizeof(double) + per_pair;
       if (add > budget_bytes - acc) break;
@@ -626,6 +656,57 @@ PointPotentialPlan::Impl::Impl(const Basis& b, bool with_gradient, const ExecOpt
     store.shrink_to_fit();
     pd.shrink_to_fit();
     deriv.shrink_to_fit();
+    return;
+  }
+  // Unlimited: the pairs in fixed chunks of consecutive pairs (kPlanChunkDoubles or 1 / kPlanChunks of the total,
+  // whichever is more), each built by one thread, in pair order, into its own arena of the chunk's size: slices
+  // of blocks of about kPlanSlabDoubles (a build allocates about as often as per-thread arenas would, and blocks
+  // of this size are reused by the allocator when plans are rebuilt), growing by blocks of just the request beyond
+  // it. The value data first, sized by the estimate; then the gradient data, sized from the value data built (their
+  // primitive-pair counts and sizes): the estimate counts every primitive pair and would leave much of the larger
+  // gradient data untouched. The chunks depend on the basis only, so the layout and memory_bytes() do not depend
+  // on opt.nthreads nor on how the OpenMP runtime hands the chunks to the threads. (One growing arena per build
+  // thread did: under load a thread that got no pair kept an empty arena, so two plans of one basis and thread
+  // count could differ by a whole block, i74.)
+  const auto chunked = [&](const std::vector<size_t>& held, const std::vector<size_t>& scratch, auto&& build) {
+    size_t total = 0;
+    for (const size_t h : held) total += h;
+    const size_t target = std::max(kPlanChunkDoubles, total / kPlanChunks);
+    std::vector<size_t> first{0}, len;  // chunk c: pairs [first[c], first[c + 1]) in an arena of len[c] doubles
+    for (size_t k = 0, acc = 0, peak = 0; k < np; ++k) {
+      peak = std::max(peak, acc + held[k] + scratch[k]);
+      acc += held[k];
+      if (acc >= target || k + 1 == np) {
+        first.push_back(k + 1);
+        len.push_back(pad8(peak));  // slices stay 64-byte aligned
+        acc = peak = 0;
+      }
+    }
+    const size_t c0 = store.size();
+    for (size_t a = 0; a < len.size();) {  // a block: consecutive chunks up to kPlanSlabDoubles, or one chunk
+      size_t b = a, n = 0;
+      while (b < len.size() && (b == a || n + len[b] <= kPlanSlabDoubles)) n += len[b++];
+      double* p = slabs.emplace_back(n).alloc(n);
+      for (; a < b; p += len[a++]) store.emplace_back(p, len[a], kPlanGrowDoubles);
+    }
+    drv::parallel_for(len.size(), opt.nthreads, [&](size_t c, ThreadState&) {
+      for (size_t k = first[c]; k < first[c + 1]; ++k) build(k, store[c0 + c]);
+    });
+  };
+  std::vector<size_t> held(np), scratch(np, 0), value(np);
+  for (size_t k = 0; k < np; ++k) held[k] = est_value(k);
+  chunked(held, scratch, [&](size_t k, Workspace& ws) {
+    const Workspace::Mark m0 = ws.mark();
+    build_value(k, ws);
+    const Workspace::Mark m1 = ws.mark();
+    value[k] = m1.block == m0.block ? m1.used - m0.used : held[k];  // the size the builder took
+  });
+  if (with_gradient) {
+    for (size_t k = 0; k < np; ++k) {
+      held[k] = grad_held(k, value[k], sz(pd[k].nprim));
+      scratch[k] = grad_scratch(k);
+    }
+    chunked(held, scratch, build_grad);
   }
 }
 

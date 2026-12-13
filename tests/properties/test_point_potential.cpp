@@ -484,3 +484,60 @@ TEST_CASE("PointPotentialPlan budget_bytes: partial plan equals the calls withou
     CHECK(bit_equal(point_potential(b, pts, o), point_potential(half, pts, o)));
   }
 }
+
+TEST_CASE("PointPotentialPlan: memory_bytes and results do not depend on the build threads or the OpenMP team (i74)") {
+  // An unlimited plan used to build its pair data into one growing arena per build thread, filled in the order the
+  // threads happened to take the pairs: memory_bytes() changed with opt.nthreads and, for one thread count, with the
+  // schedule (a thread that got no pair under load kept an empty arena: 159152 instead of 290224 bytes for water /
+  // def2-SVP with 2 threads, flaky in test_capi). A team smaller than asked for (a nested region here; OMP_DYNAMIC
+  // or a thread limit in production) reproduces that schedule deterministically.
+  struct Case {
+    Basis b;
+    bool gradient;
+  };
+  std::vector<Case> cases;
+  cases.push_back({load_basis(water(), "def2-svp"), false});
+  cases.push_back({load_basis(ammonia(), "def2-svp", Angular::Spherical), true});
+  cases.push_back({load_basis(ammonia(), "def2-svp", Angular::Cartesian), false});
+  cases.push_back({hessian_test_basis(Angular::Spherical), false});  // general contractions, l <= 8
+  for (const Case& c : cases) {
+    const std::size_t n = c.b.nbf();
+    CAPTURE(n);
+    const Vec pts{0.3, -0.2, 0.9, 1.5, 0.4, -1.1, -2.0, 1.0, 0.4};
+    const std::size_t npts = pts.size() / 3;
+    const Vec F = random_f(npts, n, 74), F2 = random_f(npts, n, 75);
+    const PointPotentialPlan ref(c.b, c.gradient, with(0.0, false, 1));
+    const auto same_plan = [&](const PointPotentialPlan& plan) {
+      CHECK(plan.memory_bytes() == ref.memory_bytes());
+      CHECK(plan.cached_pairs() == ref.cached_pairs());
+      for (int nt : {1, 3}) {
+        const ExecOptions o = with(0.0, true, nt);
+        CHECK(bit_equal(point_potential(plan, pts, o), point_potential(ref, pts, o)));
+        CHECK(bit_equal(contract_point_potential(plan, pts, F, o), contract_point_potential(ref, pts, F, o)));
+        if (c.gradient) {
+          const std::size_t na = 3 * ammonia().size();
+          Vec ga(na), gp(3 * npts), ha(na), hp(3 * npts);
+          contract_point_potential_gradient(ref, pts, F, F2, ga, gp, o);
+          contract_point_potential_gradient(plan, pts, F, F2, ha, hp, o);
+          CHECK(bit_equal(ga, ha));
+          CHECK(bit_equal(gp, hp));
+        }
+      }
+    };
+    for (int nt : {2, 3, 8, 32}) {
+      CAPTURE(nt);
+      same_plan(PointPotentialPlan(c.b, c.gradient, with(0.0, false, nt)));
+    }
+    // asked for 2 build threads, granted a team of 1 (nested region, nesting off) or of 2 (nesting on)
+    std::vector<std::size_t> bytes(2, 0);
+#if BITE_HAVE_OPENMP
+#pragma omp parallel for num_threads(2) schedule(static, 1)
+#endif
+    for (int t = 0; t < 2; ++t) {
+      const PointPotentialPlan plan(c.b, c.gradient, with(0.0, false, 2));
+      bytes[static_cast<std::size_t>(t)] = plan.memory_bytes();
+    }
+    CHECK(bytes[0] == ref.memory_bytes());
+    CHECK(bytes[1] == ref.memory_bytes());
+  }
+}

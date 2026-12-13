@@ -761,7 +761,7 @@ construction. It is move-only; a moved-from plan is empty (`valid()` and `operat
 `has_gradient()` is false, `memory_bytes()` is 0) and every call with it, and `basis()`, throws
 `std::invalid_argument`. `with_gradient = true` also keeps the derivative pair data for
 `contract_point_potential_gradient` (all shells `l <= 9`). The plan holds the pair data of every shell pair,
-reported by `memory_bytes()` (benzene / def2-SVP: 4 MB, 33 MB with the gradient data); a call without a plan
+reported by `memory_bytes()` (benzene / def2-SVP: 4.3 MB, 29 MB with the gradient data); a call without a plan
 builds at most 256 MiB of them at a time. Per shell pair the Hermite-to-AO matrix `E`
 (`nprim_a * nprim_b * nherm(la + lb) * nrows` doubles) dominates, with the primitive-pair arrays and 1-D tables
 beside it; the memory grows with the square of the number of shells. The fourth constructor argument
@@ -771,11 +771,13 @@ the budget, the same pairs for every thread count) and each call builds the othe
 a plan. Both ways use the same builder, so the results are bit-identical to the unlimited plan for every budget
 (0 keeps none, the time is then about that of the calls without a plan); only the time grows, in proportion to
 the rebuilt share. `memory_bytes()` is the size actually held: the pair data (at most `budget_bytes`) plus the
-pair envelopes, which are always kept. An unlimited plan builds its pair data in one growing arena per build thread
-(`opt.nthreads` of the constructor), each with its own block slack, so its `memory_bytes()` grows with that thread
-count: four waters / def2-SVP hold 3.96 MB built with 1 thread, 3.83 MB with 8, 4.75 MB with 32, 10.5 MB with 96
-(results identical). Build with fewer threads or set `budget_bytes` (one workspace per pair, the same size for every thread count) to bound
-it. With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
+pair envelopes, which are always kept. `memory_bytes()` depends on the basis, `with_gradient` and `budget_bytes`
+only, not on the construction threads or their scheduling: an unlimited plan builds its pair data in fixed chunks of
+consecutive pairs, one arena per chunk, the value data sized by their estimate and the gradient data by the value
+data built. (Up to w19 it used one growing arena per build thread: `memory_bytes()` grew with `opt.nthreads`, e.g.
+four waters / def2-SVP 3.96 MB with 1 thread, 10.5 MB with 96, and under load two plans of one basis and thread
+count could differ by a whole block, i74; results were and are identical.) Set `budget_bytes` to bound it.
+With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
 (fresh memory). Build a new plan when the geometry changes. With the plan, a one-point call takes 0.52 of the time
 without it, an 8-point call 0.59, a 64-point call 0.86 and a 512-point call 0.98 (benzene / def2-SVP, one
 thread; `docs/benchmarks.md`, issue #29). From C: `bite_point_potential_plan_create`, `_evaluate`, `_contract`,

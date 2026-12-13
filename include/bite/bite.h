@@ -249,8 +249,8 @@ BITE_API int bite_point_potential_plan_create(bite_point_potential_plan** out, c
 BITE_API int bite_point_potential_plan_create_with_budget(bite_point_potential_plan** out, const bite_basis* basis,
                                                           int64_t budget_bytes, const bite_exec_options* opts);
 BITE_API int bite_point_potential_plan_destroy(bite_point_potential_plan* plan);
-/* nbf of the plan's basis, and the bytes held by its pair data (per-thread arenas: depends on the nthreads of
- * create). */
+/* nbf of the plan's basis, and the bytes held by its pair data (depends on the basis and budget only, not on the
+ * nthreads of create). */
 BITE_API int bite_point_potential_plan_nbf(const bite_point_potential_plan* plan, int64_t* nbf);
 BITE_API int bite_point_potential_plan_memory_bytes(const bite_point_potential_plan* plan, int64_t* bytes);
 /* out[point][mu][nu] (nout >= npts*nbf^2), as bite_point_potential. */

@@ -946,8 +946,8 @@ TEST_CASE("capi: point-potential plan equals the C++ plan and the basis calls bi
   REQUIRE(raw != nullptr);
   const std::unique_ptr<bite_point_potential_plan, decltype(&bite_point_potential_plan_destroy)> cp(
       raw, bite_point_potential_plan_destroy);
-  ExecOptions build2;  // same construction threads (the pair-data arenas are per thread: memory_bytes depends on it)
-  build2.nthreads = 2;
+  ExecOptions build2;  // other construction threads: memory_bytes depends on the basis only (i74)
+  build2.nthreads = 5;
   const PointPotentialPlan plan(basis, false, build2);
   CBasis cb;
   REQUIRE(create_basis(cb, basis) == BITE_OK);
