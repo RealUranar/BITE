@@ -2270,7 +2270,7 @@ per-quartet overhead of small blocks (an s|s ket quartet takes about 45 cycles f
 (the stream at 7.2 GB/s), K only 0.62 s, J + K 0.77 s. Samples by region: J dot 35 %, K arithmetic 28 %, K
 scatter 10 %, ket set-up 10 %, screening 4.6 %. 8 threads: inside the parallel region 0.98-0.99 efficiency (no
 partitioning problem); the serial set-up and final steps are about 3.5 % of a difference-density call.
-Change (bit-identical, 110 / 110 outputs of the I41 set equal, 1 thread == 8 threads): (1) a record per ket pair
+Change (bit-identical for finite inputs, 110 / 110 outputs of the I41 set equal, 1 thread == 8 threads; with NaN in the density only the sign bit of a NaN in the K output may differ, because the K symmetrisation operand order changed): (1) a record per ket pair
 (`KetRec`: cum offset, first functions, shape) built once per call; the screening pass copies the records of the
 kets that pass and the kernel reads one record after the shape jump instead of pair -> shell offsets -> cum;
 (2) a row whose weakest ket passes the test with the bra weight alone (J: every weight is >= wb, ket factors
