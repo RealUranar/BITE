@@ -24,13 +24,17 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 - `Engine` and `DerivEngine` reject a hand-built `ShellView` (one not taken from a `Basis`) whose exponent is zero,
   negative, NaN or infinite, or whose centre has a non-finite coordinate, when it is a cached shell: `a` and `b` of
-  `coulomb(a,b,c)`, `coulomb(a,b,c,d)` and `overlap_3c` (both engines) and `a` of `Engine::coulomb(a,b)`. They throw
+  `coulomb(a,b,c)`, `coulomb(a,b,c,d)` and `overlap_3c` (both engines) and `a` of `Engine::coulomb(a,b)`, except `a` and
+  `b` of `Engine::coulomb(a,b,c)` when `a`, `b` and `c` are all segmented s shells (`l = 0`, `ncontr = 1`) and omega = 0
+  (a direct path without the cache). They throw
   `std::invalid_argument` naming the engine, the shell argument and the value, before any kernel runs (checked on a
   cache miss, also after an in-place edit of the caller's buffer). **Input that was accepted before is now rejected**
   in these positions; before, it was computed (inf / NaN blocks, or with omega < 0 a crash). In every other position
-  (the one-electron classes, `DerivEngine::coulomb(a,b)`, `b` of `Engine::coulomb(a,b)`, `c` / `d`) such a view is
-  still not detected: it now gives NaN / inf (or meaningless finite) blocks where with omega < 0 a zero, NaN or
-  infinite exponent or a NaN centre used to crash the process (SIGSEGV in the erfc Boys function, now NaN-safe). The
+  (the one-electron classes, `DerivEngine::coulomb(a,b)`, `b` of `Engine::coulomb(a,b)`, `c` / `d`, the segmented
+  s case above) such a view is still not detected: it now gives NaN / inf (or meaningless finite) blocks where with
+  omega < 0 a zero, NaN or infinite exponent or a NaN centre used to crash the process (SIGSEGV in the erfc Boys
+  function, now NaN-safe), and where a negative exponent could crash at any omega (a negative Boys argument indexed
+  the Boys table out of range; the Boys function now returns NaN for a negative argument). The
   same fix makes a NaN point of `point_potential` / `point_potential_hessian` / `contract_point_potential` with omega
   < 0 give NaN rows, as with omega >= 0, instead of crashing. Views from a `Basis`, the C API (its shells always come
   from a `bite_basis`) and the drivers that take a `Basis` are not affected; results for accepted input are
