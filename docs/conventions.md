@@ -63,6 +63,12 @@ are *not* orthogonalised. A contracted function with non-positive norm is reject
 (`std::invalid_argument`). `Basis` validates: `0 <= l <= 10`, at least one exponent, `ncontr >= 1`,
 `coefficients.size() == ncontr * nprim`, exponents finite, `> 0` and `<= max_exponent(l) = 10^(15 - l)` (above it
 the four-centre kernels overflow for some shell combinations), coefficients and centre finite.
+`Engine` and `DerivEngine` repeat the exponent rule (finite, `> 0`) and the centre rule for a `ShellView` built by
+hand only for their cached shells (`a`, `b` of `coulomb(a,b,c[,d])` and `overlap_3c`, `a` of `Engine::coulomb(a,b)`;
+checked on a cache miss, so at no per-call cost; not `a`, `b` of `Engine::coulomb(a,b,c)` when all three are segmented
+s shells and `omega = 0`, a direct path without the cache). Elsewhere such a view is not detected and gives NaN / inf
+(or meaningless finite) blocks, no crash; it used to crash in the erfc Boys function (NaN, `omega < 0`) and in the
+Boys function (negative exponent), both of which now return NaN for such arguments.
 
 ## 3. Component orderings
 

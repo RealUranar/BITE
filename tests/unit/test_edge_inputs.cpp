@@ -10,14 +10,21 @@
 //   * edge inputs that must keep working: empty bases, naux = 0, l = 10 through the consumer entry points,
 //     NaN propagation (no crash, not hidden), mo_eri with nmo = 0;
 //   * nthreads (and DensityFitter metric_threads) above max_nthreads throw; the limit itself works (i58).
+//   * Engine / DerivEngine: a hand-built ShellView with an exponent <= 0 or non-finite, or a non-finite centre,
+//     throws in the cached argument positions (checked on a cache miss, also after an in-place edit), elsewhere it
+//     gives NaN instead of the old crash; the C API rejects such shells at bite_basis_create; a NaN point of
+//     point_potential with omega < 0 gives NaN rows instead of a crash (i72); a negative exponent in an
+//     unchecked position no longer crashes in the Boys function (rv18).
 #include <doctest.h>
 
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -591,5 +598,288 @@ TEST_CASE("nthreads: above max_nthreads throws (C API: BITE_ERR_INVALID_ARGUMENT
   opts.nthreads = max_nthreads;
   CHECK(bite_coulomb_2c(b, out.data(), nout, &opts) == BITE_OK);
   CHECK(out == V1);
+  bite_basis_destroy(b);
+}
+
+// ---- i72: shell values of hand-built ShellViews in the engines; NaN through the erfc Boys function --------------
+
+namespace {
+
+// A hand-built two-primitive view (not from a Basis); the arrays live in the struct.
+struct RawShell {
+  double center[3];
+  double exps[2];
+  double coefs[2] = {0.5, 0.5};
+  ShellView v{};
+  RawShell(int l, std::array<double, 3> c, double e0, double e1) : center{c[0], c[1], c[2]}, exps{e0, e1} {
+    v.l = l;
+    v.nprim = 2;
+    v.ncontr = 1;
+    v.atom = 0;
+    v.center = center;
+    v.exps = exps;
+    v.coefs = coefs;
+    v.nfunc_per_contr = nsph(l);
+    v.nfunc = v.nfunc_per_contr;
+  }
+  RawShell(const RawShell&) = delete;
+};
+
+std::vector<double> vec(std::span<const double> s) { return {s.begin(), s.end()}; }
+
+}  // namespace
+
+TEST_CASE("engines: invalid exponents / centres throw in the cached shells, elsewhere no crash") {
+  // Cached shells (a, b of coulomb(a,b,c[,d]) and overlap_3c, a of Engine::coulomb(a,b)) are checked on a cache
+  // miss: a zero, negative or non-finite exponent or a non-finite centre throws before any kernel runs. The other
+  // shells are not checked (no per-call cost); before i72 such a view crashed there with omega < 0 (SIGSEGV in the
+  // erfc Boys function), now it gives NaN / inf (or meaningless finite) blocks.
+  const Basis o = orb_basis();
+  const ShellView g0 = o.shell(1), g1 = o.shell(3), g2 = o.shell(2);
+  const PointCharge q[1] = {{1.0, {0.0, 0.3, 0.4}}};
+  struct Bad {
+    double e1;
+    double cy;
+  };
+  const Bad bads[] = {{0.0, 0.1},  {-0.0, 0.1}, {-1.0, 0.1}, {kNaN, 0.1},
+                      {kInf, 0.1}, {-kInf, 0.1}, {0.9, kNaN}, {0.9, kInf}};
+  for (const Bad& bd : bads) {
+    for (int l : {0, 2}) {
+      RawShell r(l, {0.2, bd.cy, -0.1}, 0.7, bd.e1);
+      const ShellView bad = r.v;
+      CAPTURE(bd.e1);
+      CAPTURE(bd.cy);
+      CAPTURE(l);
+      for (int pos = 0; pos < 4; ++pos) {
+        // the bad shell in argument position pos, valid Basis shells elsewhere
+        ShellView s[4] = {g0, g1, g2, g0};
+        s[pos] = bad;
+        CAPTURE(pos);
+        const bool ab = pos < 2;  // a cached position of the three- and four-index classes
+        for (double w : {0.0, 0.3, -0.3}) {
+          CAPTURE(w);
+          Engine e(Angular::Spherical);
+          DerivEngine de(Angular::Spherical);
+          if (pos == 0) CHECK_THROWS_AS((void)e.coulomb(s[0], s[1], w), std::invalid_argument);
+          if (pos == 1) CHECK_NOTHROW((void)e.coulomb(s[0], s[1], w));
+          if (pos < 2) CHECK_NOTHROW((void)de.coulomb(s[0], s[1], w));
+          if (pos < 3) {
+            if (ab) {
+              CHECK_THROWS_AS((void)e.coulomb(s[0], s[1], s[2], w), std::invalid_argument);
+              CHECK_THROWS_AS((void)de.coulomb(s[0], s[1], s[2], w), std::invalid_argument);
+            } else {
+              CHECK_NOTHROW((void)e.coulomb(s[0], s[1], s[2], w));
+              CHECK_NOTHROW((void)de.coulomb(s[0], s[1], s[2], w));
+            }
+          }
+          if (ab) {
+            CHECK_THROWS_AS((void)e.coulomb(s[0], s[1], s[2], s[3], w), std::invalid_argument);
+            CHECK_THROWS_AS((void)de.coulomb(s[0], s[1], s[2], s[3], w), std::invalid_argument);
+          } else {
+            CHECK_NOTHROW((void)e.coulomb(s[0], s[1], s[2], s[3], w));
+            CHECK_NOTHROW((void)de.coulomb(s[0], s[1], s[2], s[3], w));
+          }
+        }
+        Engine e(Angular::Spherical);
+        DerivEngine de(Angular::Spherical);
+        if (pos < 2) {  // one-electron classes: not checked, no crash
+          CHECK_NOTHROW((void)e.overlap(s[0], s[1]));
+          CHECK_NOTHROW((void)e.kinetic(s[0], s[1]));
+          CHECK_NOTHROW((void)e.nuclear(s[0], s[1], q));
+          CHECK_NOTHROW((void)e.multipole(s[0], s[1], {0, 0, 0}, 1));
+          CHECK_NOTHROW((void)de.overlap(s[0], s[1]));
+          CHECK_NOTHROW((void)de.kinetic(s[0], s[1]));
+          CHECK_NOTHROW((void)de.nuclear(s[0], s[1], q));
+          CHECK_NOTHROW((void)de.nuclear_all(s[0], s[1], q));
+          CHECK_NOTHROW((void)de.multipole(s[0], s[1], {0, 0, 0}, 1));
+        }
+        if (pos < 3) {
+          if (ab) {
+            CHECK_THROWS_AS((void)e.overlap_3c(s[0], s[1], s[2]), std::invalid_argument);
+            CHECK_THROWS_AS((void)de.overlap_3c(s[0], s[1], s[2]), std::invalid_argument);
+          } else {
+            CHECK_NOTHROW((void)e.overlap_3c(s[0], s[1], s[2]));
+            CHECK_NOTHROW((void)de.overlap_3c(s[0], s[1], s[2]));
+          }
+        }
+      }
+      // the inputs that crashed before i72 (erfc, an unchecked shell with a NaN / inf exponent or a NaN centre)
+      // now give NaN in the block
+      if (std::isnan(bd.e1) || std::isinf(bd.e1) || std::isnan(bd.cy)) {
+        Engine e(Angular::Spherical);
+        DerivEngine de(Angular::Spherical);
+        CHECK(count_nan(vec(e.coulomb(g0, bad, -0.3))) > 0);
+        CHECK(count_nan(vec(e.coulomb(g0, g1, bad, -0.3))) > 0);
+        CHECK(count_nan(vec(de.coulomb(g0, bad, -0.3))) > 0);
+        CHECK(count_nan(vec(de.coulomb(g0, g1, bad, -0.3))) > 0);
+      }
+    }
+    // the message names the engine, the argument and the value
+    RawShell s0(1, {0.2, bd.cy, -0.1}, bd.e1, 0.7);
+    s0.v.nprim = 1;
+    try {
+      DerivEngine de(Angular::Spherical);
+      (void)de.coulomb(s0.v, g1, g0, -0.3);
+      FAIL("no throw");
+    } catch (const std::invalid_argument& ex) {
+      const std::string msg = ex.what();
+      CHECK(msg.find("bite::DerivEngine: shell a: ") != std::string::npos);
+      CHECK(msg.find(bd.cy == 0.1 ? "exponent 0 = " : "centre coordinate 1 = ") != std::string::npos);
+    }
+  }
+  // the bounds of the rule: the smallest positive (subnormal) and the largest finite exponent pass the check
+  // (they are valid for Basis too); -0.0 coordinates are fine
+  RawShell lo(1, {-0.0, 0.0, -0.0}, 4.9406564584124654e-324, 0.9), hi(1, {0.0, -0.0, 0.0}, 0.9, DBL_MAX);
+  Engine e(Angular::Spherical);
+  CHECK_NOTHROW((void)e.overlap_3c(lo.v, g0, g1));
+  CHECK_NOTHROW((void)e.overlap_3c(hi.v, g0, g1));
+}
+
+TEST_CASE("engines: negative exponents in unchecked shells do not crash; (ss|s) at omega = 0 is not checked") {
+  // A negative exponent can make the Boys argument T negative; the grid branch then read the table at a negative
+  // row (SIGSEGV for large |T|, at any omega). The Boys function now returns NaN for T < 0 (rv18).
+  const Basis o = orb_basis();
+  const ShellView s0 = o.shell(0);
+  const PointCharge q[2] = {{1.0, {0.2, 0.1, -0.4}}, {8.0, {1.0, -0.5, 0.3}}};
+  for (double neg : {-0.05, -1.0, -1e3}) {
+    CAPTURE(neg);
+    RawShell far(0, {6.0, -4.0, 5.0}, 0.9, 0.4), bad(0, {0.1, 0.2, 0.3}, neg, 0.7);
+    for (double w : {0.0, 0.3, -0.3}) {
+      CAPTURE(w);
+      Engine e(Angular::Spherical);
+      DerivEngine de(Angular::Spherical);
+      CHECK_NOTHROW((void)e.coulomb(far.v, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(far.v, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(bad.v, far.v, w));
+      CHECK_NOTHROW((void)e.coulomb(s0, far.v, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(s0, far.v, bad.v, w));
+      CHECK_NOTHROW((void)e.coulomb(s0, far.v, s0, bad.v, w));
+      CHECK_NOTHROW((void)de.coulomb(s0, far.v, s0, bad.v, w));
+    }
+    Engine e(Angular::Spherical);
+    DerivEngine de(Angular::Spherical);
+    CHECK_NOTHROW((void)e.nuclear(far.v, bad.v, q));
+    CHECK_NOTHROW((void)e.nuclear(bad.v, far.v, q));
+    CHECK_NOTHROW((void)de.nuclear(far.v, bad.v, q));
+    CHECK_NOTHROW((void)de.nuclear_all(far.v, bad.v, q));
+    // Engine::coulomb(a,b,c) with three segmented s shells and omega = 0 takes the direct path without the cache:
+    // a and b are not checked there (documented); with omega != 0 they are
+    RawShell seg(0, {0.1, 0.2, 0.3}, neg, 0.7);
+    seg.v.nprim = 1;
+    CHECK_NOTHROW((void)e.coulomb(seg.v, far.v, far.v, 0.0));
+    CHECK_THROWS_AS((void)e.coulomb(seg.v, far.v, far.v, 0.3), std::invalid_argument);
+  }
+}
+
+TEST_CASE("engines: a cached shell edited in place to an invalid exponent throws; valid views are unchanged") {
+  const Basis o = orb_basis(), x = aux_basis();
+  for (double w : {0.0, -0.3}) {
+    CAPTURE(w);
+    // a hand-built copy of a Basis shell gives the same blocks as the Basis view (same values, no new rule)
+    const ShellView ref = o.shell(2);
+    RawShell r(ref.l, {ref.center[0], ref.center[1], ref.center[2]}, 1.0, 1.0);
+    r.v.nprim = ref.nprim;
+    r.exps[0] = ref.exps[0];
+    r.coefs[0] = ref.coefs[0];
+    Engine e(Angular::Spherical);
+    DerivEngine de(Angular::Spherical);
+    const auto e3 = vec(e.coulomb(r.v, o.shell(1), x.shell(2), w));
+    const auto d3 = vec(de.coulomb(r.v, o.shell(1), x.shell(2), w));
+    CHECK(e3 == vec(Engine(Angular::Spherical).coulomb(ref, o.shell(1), x.shell(2), w)));
+    CHECK(d3 == vec(DerivEngine(Angular::Spherical).coulomb(ref, o.shell(1), x.shell(2), w)));
+    // the pair (a, b) is cached now; editing a's exponent in place misses the cache and is checked
+    r.exps[0] = 0.0;
+    CHECK_THROWS_AS((void)e.coulomb(r.v, o.shell(1), x.shell(2), w), std::invalid_argument);
+    CHECK_THROWS_AS((void)de.coulomb(r.v, o.shell(1), x.shell(2), w), std::invalid_argument);
+    CHECK_THROWS_AS((void)e.coulomb(r.v, o.shell(1), x.shell(2), x.shell(0), w), std::invalid_argument);
+    CHECK_THROWS_AS((void)e.coulomb(r.v, o.shell(1), w), std::invalid_argument);  // one-centre cache of a
+    r.exps[0] = ref.exps[0];
+    // after the throws the same engines give the same bits again
+    CHECK(vec(e.coulomb(r.v, o.shell(1), x.shell(2), w)) == e3);
+    CHECK(vec(de.coulomb(r.v, o.shell(1), x.shell(2), w)) == d3);
+  }
+}
+
+TEST_CASE("erfc: a NaN point of point_potential gives NaN rows, no crash (C++ and C API)") {
+  // before i72 a NaN reached math::erfcx and indexed its table out of range (SIGSEGV) for omega < 0
+  const Basis o = orb_basis();
+  const std::size_t n = o.nbf();
+  const std::vector<double> good{0.1, 0.2, 0.3}, mixed{0.1, 0.2, 0.3, kNaN, 0, 0};
+  ExecOptions opt;
+  opt.omega = -0.3;
+  const auto pp1 = point_potential(o, std::span<const double>(good), opt);
+  const auto pp2 = point_potential(o, std::span<const double>(mixed), opt);
+  REQUIRE(pp2.size() == 2 * pp1.size());
+  const auto half = static_cast<std::ptrdiff_t>(pp1.size());
+  CHECK(all_finite(std::vector<double>(pp2.begin(), pp2.begin() + half)));
+  CHECK(count_nan(std::vector<double>(pp2.begin() + half, pp2.end())) > 0);
+  double scale = 0.0, diff = 0.0;
+  for (std::size_t i = 0; i < pp1.size(); ++i) {
+    scale = std::fmax(scale, std::fabs(pp1[i]));
+    diff = std::fmax(diff, std::fabs(pp2[i] - pp1[i]));
+  }
+  CHECK(diff <= 1e-14 * scale);
+  CHECK(count_nan(point_potential_hessian(o, std::span<const double>(mixed), opt)) > 0);
+  const std::vector<double> F(2 * n, 0.1);
+  CHECK(count_nan(contract_point_potential(o, std::span<const double>(mixed), std::span<const double>(F), opt)) > 0);
+  // C API: same call, BITE_OK and NaN for the NaN point
+  std::vector<int> l, np, nc;
+  std::vector<double> ctr, ex, co;
+  for (const Shell& s : o.input_shells()) {
+    l.push_back(s.l);
+    np.push_back(1);
+    nc.push_back(1);
+    ctr.insert(ctr.end(), s.center.begin(), s.center.end());
+    ex.push_back(s.exponents[0]);
+    co.push_back(s.coefficients[0]);
+  }
+  bite_basis* b = nullptr;
+  REQUIRE(bite_basis_create(&b, static_cast<int64_t>(l.size()), l.data(), ctr.data(), np.data(), nc.data(), ex.data(),
+                            static_cast<int64_t>(ex.size()), co.data(), static_cast<int64_t>(co.size()), 1,
+                            BITE_NORM_UNIT) == BITE_OK);
+  bite_exec_options copts;
+  REQUIRE(bite_exec_options_init(&copts) == BITE_OK);
+  copts.omega = -0.3;
+  std::vector<double> out(2 * n * n);
+  CHECK(bite_point_potential(b, 2, mixed.data(), out.data(), static_cast<int64_t>(out.size()), &copts) == BITE_OK);
+  CHECK(count_nan(std::vector<double>(out.begin() + static_cast<std::ptrdiff_t>(n * n), out.end())) > 0);
+  bite_basis_destroy(b);
+}
+
+TEST_CASE("C API: zero, negative and non-finite exponents and non-finite centres are BITE_ERR_INVALID_ARGUMENT") {
+  // every C entry point takes its shells from a bite_basis, so bite_basis_create is where they are rejected
+  // (bite::Basis, std::invalid_argument); the engines never see such a shell
+  const int l[2] = {0, 1}, np[2] = {2, 1}, nc[2] = {1, 1};
+  const double co[3] = {0.5, 0.5, 1.0};
+  for (double bad : {0.0, -0.0, -1.0, kNaN, kInf, -kInf}) {
+    CAPTURE(bad);
+    const double ex[3] = {1.2, bad, 0.8};
+    const double ctr[6] = {0, 0, 0, 0, 0.5, 1.0};
+    bite_basis* b = nullptr;
+    CHECK(bite_basis_create(&b, 2, l, ctr, np, nc, ex, 3, co, 3, 1, BITE_NORM_UNIT) == BITE_ERR_INVALID_ARGUMENT);
+    CHECK(b == nullptr);
+    CHECK(std::string(bite_last_error()).find("exponents must be finite and > 0") != std::string::npos);
+  }
+  for (double bad : {kNaN, kInf}) {
+    const double ex[3] = {1.2, 0.4, 0.8};
+    const double ctr[6] = {0, 0, 0, 0, bad, 1.0};
+    bite_basis* b = nullptr;
+    CHECK(bite_basis_create(&b, 2, l, ctr, np, nc, ex, 3, co, 3, 1, BITE_NORM_UNIT) == BITE_ERR_INVALID_ARGUMENT);
+    CHECK(b == nullptr);
+  }
+  // valid input through the C engines with omega < 0 still works
+  const double ex[3] = {1.2, 0.4, 0.8};
+  const double ctr[6] = {0, 0, 0, 0, 0.5, 1.0};
+  bite_basis* b = nullptr;
+  REQUIRE(bite_basis_create(&b, 2, l, ctr, np, nc, ex, 3, co, 3, 1, BITE_NORM_UNIT) == BITE_OK);
+  bite_deriv_engine* de = nullptr;
+  REQUIRE(bite_deriv_engine_create(&de, 1) == BITE_OK);
+  std::vector<double> out(9 * 1 * 3 * 3);
+  int64_t nw = 0;
+  CHECK(bite_deriv_engine_coulomb_3c(de, b, 0, b, 1, b, 1, -0.3, out.data(), static_cast<int64_t>(out.size()), &nw) ==
+        BITE_OK);
+  CHECK(nw == static_cast<int64_t>(out.size()));
+  CHECK(all_finite(out));
+  bite_deriv_engine_destroy(de);
   bite_basis_destroy(b);
 }

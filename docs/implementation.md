@@ -148,7 +148,7 @@ The switch point depends on $m_\mathrm{max}$, the highest order of the call, so 
 
 Source: `src/math/boys.cpp` lines 144–169
 ```cpp
-  if (T < kSwitch.t[mmax]) {
+  if (T < kSwitch.t[mmax] && T >= 0.0) {  // T < 0 (invalid input): the branch below, NaN (no negative row)
     const int i = static_cast<int>(T * kInvH + 0.5);
     const double md = i * kH - T;  // -d, exact (Sterbenz / T0 = 0)
     // p_k = (-d)^k / k!
@@ -196,7 +196,7 @@ The division by $2T$ uses a double-double reciprocal $1/(2T) = r_\mathrm{hi} + r
 
 **Mathematics.** The same two branches. In addition, the default variant `boys_batch_simd` uses Taylor steps only at "anchor" orders $m = m_\mathrm{max}$ and the multiples of 8 below it, and fills the orders in between by the downward recursion $F_m = (2T F_{m+1} + e^{-T})/(2m+1)$. Between anchors there are at most 7 steps, so errors cannot accumulate. For $m_\mathrm{max} < 6$ it uses Taylor at every order. The variant `boys_batch_simd_exact` uses Taylor at every order in the scalar operation sequence and is bit-identical to `boys()` on the grid branch.
 
-Source: `src/math/boys_simd.cpp` lines 298–314
+Source: `src/math/boys_simd.cpp` lines 300–316
 ```cpp
   if (all_grid) {
     grid_vec<Fast, NV>(tab, mmin, mmax, T, F, ldf);
@@ -271,7 +271,7 @@ Source: `src/md/hermite.cpp` lines 91–106
 
 A difference is accepted if its fraction is below $7/9$ (`kFracMax`, amplification below 8). Among accepted candidates the smaller fraction wins; ties go to (B). If neither is accepted, (C) is used. The header argues that then both outer intervals hold at least 3.5 times the mass of $[\sqrt u, 1]$, which bounds the log-variation of the log-concave integrand by about 0.25, where 8 nodes are exact to rounding. (C) is used directly, without trying (A) and (B), when $w\,(T + m_\mathrm{max} + 1) < 0.2$ (`kDirectQuadrature`). $e^{-uT}$ is computed from the exact product $uT = p + \ell$ (FMA split) as $e^{-p}(1-\ell)$.
 
-Source: `src/math/boys_erfc.cpp` lines 84–100
+Source: `src/math/boys_erfc.cpp` lines 87–103
 ```cpp
   const vd pre = set1(kSqrtPiOver2) / rt;
   vd psi = pre * erfcx(s * rt);
@@ -294,7 +294,7 @@ Source: `src/math/boys_erfc.cpp` lines 84–100
 
 `psi` is $\psi_m(\sqrt u)$, `phi` is $\psi_m(1)$, `sp` is $(\sqrt u)^{2m+1}$. The candidate value and its fraction `fr` are stored per order. The quadrature (C) (`quadrature_vector`) evaluates the node values $e^{-T d (t+\sqrt u)}$ once and multiplies by $t^2$ for each higher order.
 
-Source: `src/math/boys_erfc.cpp` lines 181–194
+Source: `src/math/boys_erfc.cpp` lines 184–197
 ```cpp
       for (int i = 0; i < na; ++i) {  // (A), per lane: the smaller accepted fraction wins (ties: B)
         const int l = idx[i];

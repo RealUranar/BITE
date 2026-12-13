@@ -8,6 +8,7 @@
 
 #include "core/portability.hpp"
 #include "drivers/options_check.hpp"
+#include "drivers/shell_check.hpp"
 #include "drivers/shell_pair_key.hpp"
 #include "integrals/kernels.hpp"
 
@@ -28,6 +29,8 @@ struct Engine::Impl {
 
   const kernel::ShellPairData& pair_data(const ShellView& a, const ShellView& b) {
     if (pair_key.matches(a, b)) return pair;
+    values(a, "a");  // a hit equals a shell checked before (drivers/shell_check.hpp)
+    values(b, "b");
     pair_key.clear();
     pair_ws.release(kernel::Workspace::Mark{});
     pair = kernel::make_shell_pair_data(a, b, ang, pair_ws);
@@ -41,6 +44,8 @@ struct Engine::Impl {
   drv::ShellPairKey ov_key;
   const kernel::OverlapPairData& overlap_pair_data(const ShellView& a, const ShellView& b) {
     if (ov_key.matches(a, b)) return ov_pair;
+    values(a, "a");
+    values(b, "b");
     ov_key.clear();
     ov_ws.release(kernel::Workspace::Mark{});
     ov_pair = kernel::make_overlap_pair_data(a, b, ang, ov_ws);
@@ -56,6 +61,7 @@ struct Engine::Impl {
   drv::ShellPairKey oc_key;
   const kernel::ShellPairData& one_centre_data(const ShellView& a) {
     if (oc_key.matches(a)) return oc;
+    values(a, "a");
     oc_key.clear();
     oc_ws.release(kernel::Workspace::Mark{});
     oc = kernel::make_one_centre_data(a, ang, oc_ws);
@@ -72,6 +78,9 @@ struct Engine::Impl {
     if (!s.center || !s.exps || !s.coefs)
       throw std::invalid_argument(std::string("bite::Engine: shell ") + name + ": null pointer in ShellView");
   }
+  /// Exponents finite and > 0, centre finite (drivers/shell_check.hpp). Called only in the cache-miss paths of the
+  /// cached shells (pair / one-centre data), never per call: the other shells are not checked.
+  static void values(const ShellView& s, const char* name) { drv::check_shell_values(s, "bite::Engine", name); }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   std::span<double> prepare(std::size_t n) {
     if (n > buf.size()) detail::guard_double_allocation(n);

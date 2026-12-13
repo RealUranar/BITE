@@ -31,7 +31,13 @@
 //
 // The ShellViews must come from Basis objects whose Angular equals the one given to the Engine
 // (their coefficients carry the matching normalisation). All methods throw std::invalid_argument
-// on malformed shells / arguments and std::bad_alloc on allocation failure.
+// on malformed shells / arguments and std::bad_alloc on allocation failure. Exponents and centres of a
+// hand-built ShellView (Basis rejects exponents <= 0 / not finite and non-finite centres) are checked
+// only where it costs nothing per call: a and b of coulomb(a,b,c[,d]) and overlap_3c and a of
+// coulomb(a,b) (cached; checked on a cache miss) throw std::invalid_argument, except a and b of
+// coulomb(a,b,c) when a, b and c are all segmented s shells (l = 0, ncontr = 1) and omega = 0 (direct
+// path, no cache); in the other positions such a value is not detected and gives NaN / inf (or
+// meaningless finite) blocks, no crash.
 #pragma once
 
 #include <array>

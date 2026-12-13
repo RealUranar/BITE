@@ -42,9 +42,12 @@ constexpr double kGlW[8] = {0.05061426814518812957, 0.11119051722668723527, 0.15
 
 BITE_SIMD_INLINE vd exp_neg(vd x) noexcept { return kernel::exp_neg(x); }
 
-// erfcx(x) = exp(x^2) erfc(x), x >= 0.
+// erfcx(x) = exp(x^2) erfc(x), x >= 0. A NaN x (from a NaN input, e.g. a NaN point of point_potential) gives NaN:
+// min(c, x) returns c when the compare fails, so the table index stays in range (min(x, c) kept the NaN, and its
+// index was garbage: an out-of-range gather and a crash), and the big branch below returns NaN for that lane.
+// Identical to min(x, c) for every other x.
 BITE_SIMD_INLINE vd erfcx(vd x) noexcept {
-  const vd xt = simd::min(x, set1(kErfcxSwitch));
+  const vd xt = simd::min(set1(kErfcxSwitch), x);
   const vd fi = simd::floor(xt * set1(1.0 / kErfcxH) + set1(0.5));
   const vd d = xt - fi * set1(kErfcxH);
   const simd::vi row = simd::to_int(fi) * simd::set1i(kErfcxTerms);
