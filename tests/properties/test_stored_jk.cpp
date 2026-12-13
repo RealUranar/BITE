@@ -218,6 +218,65 @@ TEST_CASE("StoredJK: bit-identical for 1 and 4 threads (build and contraction)")
   CHECK(bit_equal(a.K, c.K));
 }
 
+TEST_CASE("StoredJK: partly screened difference densities fold exactly the parts their chunks write") {
+  // Two waters 10 A apart: a difference density on one of them (and much smaller or none on the other) leaves
+  // whole bra rows and parts of others without a quartet, so the chunks write (and the fold adds) only a part of
+  // their buffers, which are reused by later chunks and calls. Bit-identical for every thread count and window
+  // (buffer_bytes 8: one chunk ahead of the fold), equal to build_jk with the same screening, the same bits in
+  // repeated calls on one object and through the streaming form (per-quartet path).
+  const auto at = water_dimer_far();
+  const Basis orb = load_basis(at, "def2-svp");
+  const std::size_t n = orb.nbf(), n2 = n * n, h = n / 2;  // functions of the first water: 0 .. h-1
+  const StoredJK s = make(orb, opts());
+  const Vec D0 = core_density(orb, at);
+  auto part = [&](double fa, double fb) {
+    Vec d(n2, 0.0);
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < n; ++b) d[a * n + b] = D0[a * n + b] * (a < h && b < h ? fa : a >= h && b >= h ? fb : 0.0);
+    return d;
+  };
+  const Vec dA = part(1e-8, 0.0), dAB = part(1e-6, 1e-12), tiny = part(1e-30, 1e-30);
+  const auto file = temp_file("sjk_part");
+  std::string why;
+  auto str = StoredJK::create_streaming(file, orb, opts(), StoredJK::min_stream_buffer_bytes(orb, opts()) * 4, &why);
+  REQUIRE_MESSAGE(str.has_value(), why);
+  for (const Vec* dD : {&dA, &dAB, &tiny})
+    for (int nd : {1, 2})
+      for (bool nsk : {false, true}) {
+        Vec D = *dD;
+        if (nd == 2) D = cat(*dD, part(0.0, 1e-9));
+        if (nsk) D[1] += 1e-10;  // non-symmetric
+        ExecOptions o1 = opts(0.0, nsk), o4 = o1, o3 = o1;
+        o1.screening.threshold = o4.screening.threshold = o3.screening.threshold = 1e-11;
+        o1.nthreads = 1;
+        o4.nthreads = 4;
+        o3.nthreads = 3;
+        o3.buffer_bytes = 8;
+        for (int what = 0; what < 3; ++what) {
+          const bool wj = what != 1, wk = what != 0;
+          INFO("density " << (dD == &dA ? "A" : dD == &dAB ? "AB" : "tiny") << " nd " << nd << " nsk " << nsk << " J " << wj
+                          << " K " << wk);
+          const JKResult a = run(s, D, wj, wk, o1), b = run(s, D, wj, wk, o4), c = run(s, D, wj, wk, o3);
+          run(s, D0, true, true, o4);  // a full call in between: buffers written everywhere
+          const JKResult d = run(s, D, wj, wk, o4), e = run(*str, D, wj, wk, o4);
+          for (const JKResult* x : {&b, &c, &d, &e}) {
+            CHECK(bit_equal(a.J, x->J));
+            CHECK(bit_equal(a.K, x->K));
+          }
+          const JKResult ref = build_jk(orb, D, wj, wk, o4);
+          if (dD == &tiny && nd == 1 && !nsk) {  // every quartet skipped
+            CHECK(max_abs(a.J) == 0.0);
+            CHECK(max_abs(a.K) == 0.0);
+          } else {
+            if (wj) CHECK(rel_err(a.J, ref.J) <= 1e-12);
+            if (wk) CHECK(rel_err(a.K, ref.K) <= 1e-12);
+          }
+        }
+      }
+  str.reset();
+  std::filesystem::remove(file);
+}
+
 TEST_CASE("StoredJK: bytes_needed and the memory budget") {
   const Basis orb = load_basis(water(), "def2-svp");
   for (const ExecOptions& o : {opts(), opts(-0.4)}) {

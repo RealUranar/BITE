@@ -6,9 +6,11 @@
 // kernel's output scale: a power of two, so exactly the product).
 // Contraction: build_jk's quartet update over the stored blocks, chunks = fixed ranges of bra rows (from the
 // stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count. Only the parts
-// of a chunk buffer the chunk can write (J of its bra pairs and ket prefixes, K rows of its bra shells) are folded,
-// and the folder clears them (PartFold); new buffers are allocated outside the fold's lock. The element-wise final
-// steps (unpacking J, symmetrising J and K) run over the threads.
+// of a chunk buffer the chunk wrote (J of the bra pairs of its rows in which a quartet ran and of the ket blocks up
+// to the last one that ran, K rows of those rows' bra shells; recorded while it runs) are folded, and the folder
+// clears them (PartFold): a small difference density folds almost nothing. New buffers are allocated outside the
+// fold's lock; at most two chunks per thread run ahead of the fold (fewer fresh buffers per call). The element-wise
+// final steps (unpacking J, symmetrising J and K) run over the threads.
 // Quartets whose four shells have 1, 3 or 5 functions (s, p, spherical d) run a kernel compiled for that
 // shape (81 instantiations: block sums in registers, one update of J / K per block, FMA where available);
 // the others the general per-element update.
@@ -573,7 +575,11 @@ struct RowCtx {
   double* Kacc;             // K accumulator of the chunk (n x n)
   size_t n, oi, oj;         // nbf, first function of the bra shells
   KetRec* keep;             // scratch: the kets of the row that pass the screening test
+  size_t* touched;          // raised to the end (cum) of the last ket block that ran (contract_impl's write extent)
 };
+
+/// Functions of a ket block of compiled shape kshape (= dimensions r * c, shape (r / 2) * 3 + c / 2)
+constexpr unsigned char kShapeSize[9] = {1, 3, 5, 3, 9, 15, 5, 15, 25};
 
 /// Kets q, q+1, ... of one bra row of shape FI x FJ, up to `end` or the first ket whose shape is not compiled
 /// (kshape 255); returns where it stopped. kshape[q] = shape(rows) * 3 + shape(cols) of ket pair q. One symmetric
@@ -764,9 +770,14 @@ BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshap
       default: break;
     }
   };
+  // the end of the last ket block that ran: the chunk's J writes stay below it (kets run in increasing order)
+  auto touch = [&](const KetRec& last) BITE_SJK_ALWAYS_INLINE {
+    *r.touched = std::max<size_t>(*r.touched, static_cast<size_t>(last.cq) + kShapeSize[last.shape]);
+  };
   size_t e = q;
   if (!scr) {
     for (; e < end && kshape[e] != 255; ++e) one_ket(r.krec[e]);
+    if (e > q) touch(r.krec[e - 1]);
     return e;
   }
   // the screening test of the per-quartet path, for every ket first, then the kernels for the kets that pass
@@ -810,6 +821,7 @@ BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshap
     nk += qp * r.qv[e] * std::min(1.0, w) < tau ? 0 : 1;
   }
   for (size_t i = 0; i < nk; ++i) one_ket(keep[i]);
+  if (nk > 0) touch(keep[nk - 1]);
   return e;
 }
 
@@ -869,18 +881,18 @@ struct ValueWindow {
   ~ValueWindow() { m.held -= buf.size() * sizeof(double); }
 };
 
-/// OrderedFold (drivers/contracted_detail.hpp) restricted to the parts of each chunk buffer that the chunk can
-/// write (part_off[c] .. part_off[c + 1] - 1 of `parts`, [begin, end) in doubles). The folder adds only those
-/// parts and clears them behind itself, so a buffer is all zero whenever it is handed out and needs no clearing
-/// pass of its own. Outside the parts a buffer holds exact zeros, and adding +0.0 never changes the target (it
-/// starts at +0.0, and a round-to-nearest sum is -0.0 only if both terms are): bit-identical to folding whole
-/// buffers, at the traffic of the parts (about half of the buffer on the P1_test molecule).
+/// OrderedFold (drivers/contracted_detail.hpp) restricted to the parts of each chunk buffer that the chunk wrote
+/// (handed in with the buffer, [begin, end) in doubles). The folder adds only those parts and clears them behind
+/// itself, so a buffer is all zero whenever it is handed out and needs no clearing pass of its own. Outside the
+/// parts a buffer holds exact zeros, and adding +0.0 never changes the target (it starts at +0.0, and a
+/// round-to-nearest sum is -0.0 only if both terms are): bit-identical to folding whole buffers, at the traffic of
+/// the parts (about half of the buffer on the P1_test molecule with a full density, nearly nothing for a small
+/// difference density).
 class PartFold {
  public:
   using Part = std::pair<size_t, size_t>;
-  PartFold(size_t nchunks, size_t len, double* target, const std::vector<size_t>& part_off,
-           const std::vector<Part>& parts)
-      : len_(len), target_(target), off_(part_off), parts_(parts), slot_(nchunks, nullptr) {}
+  PartFold(size_t nchunks, size_t len, double* target)
+      : len_(len), target_(target), parts_(nchunks), slot_(nchunks, nullptr) {}
 
   /// An all-zero buffer of len doubles (a new one is allocated outside the lock, see OrderedFold::acquire).
   double* acquire() {
@@ -899,18 +911,20 @@ class PartFold {
     return b;
   }
 
-  /// Hands in the finished buffer of chunk c; as OrderedFold::submit (one folder at a time, chunk order).
-  void submit(size_t c, double* buf) {
+  /// Hands in the finished buffer of chunk c and the parts of it the chunk wrote (every other double of buf is
+  /// +0.0); as OrderedFold::submit (one folder at a time, chunk order).
+  void submit(size_t c, double* buf, std::vector<Part>&& parts) {
     std::unique_lock<std::mutex> lk(m_);
+    parts_[c] = std::move(parts);
     slot_[c] = buf;
     if (folding_) return;
     folding_ = true;
     while (next_ < slot_.size() && slot_[next_] != nullptr) {
       double* src = slot_[next_];
-      const size_t c0 = next_;
+      const std::vector<Part> todo = std::move(parts_[next_]);
       lk.unlock();
-      for (size_t k = off_[c0]; k < off_[c0 + 1]; ++k)
-        for (size_t i = parts_[k].first; i < parts_[k].second; ++i) {
+      for (const Part& pt : todo)
+        for (size_t i = pt.first; i < pt.second; ++i) {
           target_[i] += src[i];
           src[i] = 0.0;
         }
@@ -925,8 +939,7 @@ class PartFold {
  private:
   size_t len_;
   double* target_;
-  const std::vector<size_t>& off_;
-  const std::vector<Part>& parts_;
+  std::vector<std::vector<Part>> parts_;  // of the submitted chunks not folded yet
   std::mutex m_;
   std::vector<double*> slot_;
   size_t next_ = 0;
@@ -1021,9 +1034,10 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     for (size_t d = 0; d < ndens; ++d)
       for (size_t p = 0; p < np; ++p) {
         const size_t di = O.dim[m.pairs[p].i], dj = O.dim[m.pairs[p].j];
+        const double* src = Ds.data() + d * n2 + O.v[m.pairs[p].i].offset * n + O.v[m.pairs[p].j].offset;
+        double* dst = Dp.data() + d * S + m.cum[p];
         for (size_t a = 0; a < di; ++a)
-          for (size_t b = 0; b < dj; ++b)
-            Dp[d * S + m.cum[p] + a * dj + b] = Ds[d * n2 + (O.v[m.pairs[p].i].offset + a) * n + O.v[m.pairs[p].j].offset + b];
+          for (size_t b = 0; b < dj; ++b) dst[a * dj + b] = src[a * n + b];
       }
   }
   const size_t lenJ = wantJ ? ndens * S : 0, lenK = wantK ? ndk * n2 : 0;
@@ -1042,53 +1056,8 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     }
     row_end[p] = end;
   }
-  // What chunk c can write in its buffer: J of its bra pairs (cum[bounds[c]] .. cum[bounds[c + 1]]) and of the
-  // ket prefixes of its rows (0 .. cum[max row_end]), K in the rows of its bra shells (all columns). Only these
-  // parts are folded and cleared (PartFold).
-  std::vector<size_t> part_off(nch + 1, 0);
-  std::vector<PartFold::Part> parts;
-  {
-    std::vector<char> row_used(wantK ? n : 0);
-    for (size_t c = 0; c < nch; ++c) {
-      if (wantJ) {
-        size_t hi = 0;
-        for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) hi = std::max(hi, row_end[p]);
-        const size_t jb = static_cast<size_t>(m.cum[bounds[c]]), je = static_cast<size_t>(m.cum[bounds[c + 1]]);
-        const size_t jk = static_cast<size_t>(m.cum[hi]);  // hi <= bounds[c + 1]: stored kets q <= p
-        for (size_t d = 0; d < ndens; ++d) {
-          if (jk >= jb) {
-            parts.push_back({d * S, d * S + std::max(jk, je)});
-          } else {
-            if (jk > 0) parts.push_back({d * S, d * S + jk});
-            parts.push_back({d * S + jb, d * S + je});
-          }
-        }
-      }
-      if (wantK) {
-        std::fill(row_used.begin(), row_used.end(), 0);
-        for (size_t p = bounds[c]; p < bounds[c + 1]; ++p)
-          for (const size_t sh : {static_cast<size_t>(m.pairs[p].i), static_cast<size_t>(m.pairs[p].j)})
-            std::fill_n(row_used.begin() + static_cast<std::ptrdiff_t>(O.v[sh].offset), O.dim[sh], 1);
-        for (size_t d = 0; d < ndk; ++d)
-          for (size_t a = 0; a < n;) {
-            if (!row_used[a]) {
-              ++a;
-              continue;
-            }
-            size_t b = a;
-            while (b < n && row_used[b]) ++b;
-            parts.push_back({lenJ + d * n2 + a * n, lenJ + d * n2 + b * n});
-            a = b;
-          }
-      }
-      part_off[c + 1] = parts.size();
-    }
-  }
   std::vector<double> acc(lenJ + lenK, 0.0);
-  PartFold fold(nch, lenJ + lenK, acc.data(), part_off, parts);
-  // memory window on the chunk buffers alive at a time, as in build_jk (decides only WHEN a chunk runs)
-  const size_t buf_bytes = std::max<size_t>(1, (lenJ + lenK) * sizeof(double));
-  const size_t window = std::max<size_t>(1, opt.buffer_bytes / buf_bytes);
+  PartFold fold(nch, lenJ + lenK, acc.data());
   std::mutex wmtx;
   std::condition_variable wcv;
   std::vector<char> finished(nch, 0);
@@ -1106,6 +1075,12 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     m.held = 0;
     m.peak = 0;
   }
+  // window on the chunks started ahead of the in-order fold (decides only WHEN a chunk runs): at most buffer_bytes
+  // of chunk buffers as in build_jk, and at most two chunks per thread, so that fast (screened) chunks do not run
+  // far ahead of the fold and each take a fresh buffer
+  const size_t buf_bytes = std::max<size_t>(1, (lenJ + lenK) * sizeof(double));
+  const size_t window =
+      std::clamp<size_t>(opt.buffer_bytes / buf_bytes, 1, 2 * static_cast<size_t>(drv::resolve_threads(nt_run)));
   auto chunk_body = [&](size_t c) {
     ValueWindow win(m);
     // block (p, q) of this chunk; streaming reads whole blocks from (p, q) on, in file order, when it is not in the window
@@ -1133,13 +1108,26 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     };
     double* buf = fold.acquire();
     std::vector<double> Mp(scr && wantK ? ns : 0);
-    std::vector<KetRec> keep(one ? np : 0);
+    // row_one's list of passing kets, as long as the longest ket prefix of the chunk's rows (not initialised;
+    // nothing allocated when every row is screened out)
+    std::unique_ptr<KetRec[]> keep;
+    if (one) {
+      size_t longest = 0;
+      for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) longest = std::max(longest, row_end[p]);
+      if (longest > 0) keep.reset(new KetRec[longest]);
+    }
+    // what the chunk writes: J of the ket blocks below jk_hi and of the bra pairs jb_lo .. jb_hi - 1 (of the rows
+    // in which a quartet ran), K in the rows of those rows' bra shells (krow; all columns)
+    size_t jk_hi = 0, jb_lo = SIZE_MAX, jb_hi = 0;
+    std::vector<char> krow(wantK ? n : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
+      const size_t end = row_end[p];
+      if (end == 0) continue;  // no ket can pass the screening test
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
       const size_t oi = O.v[I].offset, oj = O.v[Jn].offset, fp = di * dj;
       double wb = 0.0;
-      const size_t end = row_end[p];
+      size_t touched = 0;  // end (cum) of the last ket block that ran in this row; 0: none ran
       if (scr) {
         if (wantJ) wb = Dmax[I * ns + Jn];
         for (size_t k = 0; k < Mp.size(); ++k) Mp[k] = std::max(Dmax[I * ns + k], Dmax[Jn * ns + k]);
@@ -1158,6 +1146,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
           if (wantK) w = std::max(std::max(w, Mp[ket.i]), Mp[ket.j]);
           if (m.q[p] * m.q[q] * std::min(1.0, w) < tau) return;
         }
+        touched = std::max(touched, static_cast<size_t>(m.cum[q + 1]));
         const size_t Kn = ket.i, Ln = ket.j, dk = O.dim[Kn], dl = FL ? FL : O.dim[Ln];
         const size_t ok = O.v[Kn].offset, ol = O.v[Ln].offset, skl = dk * dl;
         // in memory: the address inline (no call per quartet, which would spill the live FP registers)
@@ -1284,7 +1273,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       if (one && sb >= 0)
         row = RowCtx{m.val.get() + m.rowoff[p], krec.data(), m.pairs.data(), m.q.data(), Dpair.data(), Mp.data(),
                      m.q[p], wb, tau, scr && !all_pass, wantJ, wantK, Dp.data(), buf, static_cast<size_t>(m.cum[p]),
-                     Ds.data(), buf + lenJ, n, oi, oj, keep.data()};
+                     Ds.data(), buf + lenJ, n, oi, oj, keep.get(), &touched};
       size_t q = 0;
       for (const KetRun& run : ket_runs) {
         if (q == end) break;
@@ -1309,8 +1298,40 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
           }
         }
       }
+      if (touched > 0) {
+        jk_hi = std::max(jk_hi, touched);
+        jb_lo = std::min(jb_lo, static_cast<size_t>(m.cum[p]));
+        jb_hi = std::max(jb_hi, static_cast<size_t>(m.cum[p + 1]));
+        if (wantK) {
+          std::fill_n(krow.begin() + static_cast<std::ptrdiff_t>(oi), di, 1);
+          std::fill_n(krow.begin() + static_cast<std::ptrdiff_t>(oj), dj, 1);
+        }
+      }
     }
-    fold.submit(c, buf);
+    // the parts written (see above); every other double of buf is still +0.0
+    std::vector<PartFold::Part> parts;
+    if (wantJ && jb_hi > 0)
+      for (size_t d = 0; d < ndens; ++d) {
+        if (jk_hi >= jb_lo) {
+          parts.push_back({d * S, d * S + std::max(jk_hi, jb_hi)});
+        } else {
+          parts.push_back({d * S, d * S + jk_hi});
+          parts.push_back({d * S + jb_lo, d * S + jb_hi});
+        }
+      }
+    if (wantK && jb_hi > 0)
+      for (size_t d = 0; d < ndk; ++d)
+        for (size_t a = 0; a < n;) {
+          if (!krow[a]) {
+            ++a;
+            continue;
+          }
+          size_t b = a;
+          while (b < n && krow[b]) ++b;
+          parts.push_back({lenJ + d * n2 + a * n, lenJ + d * n2 + b * n});
+          a = b;
+        }
+    fold.submit(c, buf, std::move(parts));
   };
   parallel_tasks(nch, nt_run, [&](size_t c, ThreadState&) {
     {
