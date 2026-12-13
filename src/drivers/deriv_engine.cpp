@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -32,6 +33,39 @@ struct DerivEngine::Impl {
   kernel::DerivOverlapPair ov_pair{};
   drv::ShellPairKey ov_key;
 
+  // one-centre data of the third shell of coulomb(a, b, c) (i71). A consumer loops over every auxiliary shell c for
+  // each pair (DUSK RI-K gradient), so a last-shell rule like pair_data would never hit; instead a direct-mapped table
+  // keyed by the address of the shell's exponents, each slot checked against a value snapshot (same rule as pair_key,
+  // so an edited or reused ShellView buffer is detected). A miss builds into aux_ws; after kAuxRebuilds builds the
+  // table and the arena are cleared, which bounds the memory when addresses collide or keep changing.
+  static constexpr std::size_t kAuxSlots = 512;  // power of two
+  static constexpr std::size_t kAuxRebuilds = 4 * kAuxSlots;
+  struct AuxSlot {
+    drv::ShellPairKey key;
+    kernel::ShellPairData data{};
+  };
+  std::vector<AuxSlot> aux_slots;
+  kernel::Workspace aux_ws;
+  std::size_t aux_builds = 0;
+
+  const kernel::ShellPairData& aux_data(const ShellView& c) {
+    if (aux_slots.empty()) aux_slots.resize(kAuxSlots);
+    const auto addr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(c.exps));
+    const std::size_t h = static_cast<std::size_t>(((addr >> 3) * 0x9E3779B97F4A7C15ull) >> 40) & (kAuxSlots - 1);
+    AuxSlot& s = aux_slots[h];
+    if (s.key.matches(c)) return s.data;
+    if (aux_builds >= kAuxRebuilds) {
+      for (AuxSlot& x : aux_slots) x.key.clear();
+      aux_ws.release(kernel::Workspace::Mark{});
+      aux_builds = 0;
+    }
+    s.key.clear();
+    s.data = kernel::make_one_centre_data(c, ang, aux_ws);
+    s.key.save(c);
+    ++aux_builds;
+    return s.data;
+  }
+
   const kernel::DerivPair& pair_data(const ShellView& a, const ShellView& b) {
     if (pair_key.matches(a, b)) return pair;
     pair_key.clear();
@@ -59,12 +93,18 @@ struct DerivEngine::Impl {
       throw std::invalid_argument(std::string("bite::DerivEngine: shell ") + name + ": null pointer in ShellView");
   }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
+  // buf only grows: a shrink-then-grow resize zero-filled the regrown part on every call whose block is larger than
+  // the previous one (consecutive auxiliary shells alternate in size); n_out is the length of the current result
+  std::size_t n_out = 0;
   double* prepare(std::size_t n) {
-    if (n > buf.size()) detail::guard_double_allocation(n);
-    buf.resize(n);
+    if (n > buf.size()) {
+      detail::guard_double_allocation(n);
+      buf.resize(n);
+    }
+    n_out = n;
     return buf.data();
   }
-  std::span<const double> result() const { return {buf.data(), buf.size()}; }
+  std::span<const double> result() const { return {buf.data(), n_out}; }
 };
 
 DerivEngine::DerivEngine(Angular angular) : impl_(std::make_unique<Impl>(angular)) {}
@@ -136,7 +176,7 @@ std::span<const double> DerivEngine::coulomb(const ShellView& a, const ShellView
   Impl::check(c, "c");
   double* o = impl_->prepare(9 * impl_->d(a) * impl_->d(b) * impl_->d(c));
   const kernel::DerivPair& ab = impl_->pair_data(a, b);
-  kernel::coulomb_3c_deriv(ab, c, omega, kAll3, impl_->ws, o);
+  kernel::coulomb_3c_deriv(ab, impl_->aux_data(c), omega, kAll3, impl_->ws, o);
   return impl_->result();
 }
 

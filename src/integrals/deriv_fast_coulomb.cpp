@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "integrals/deriv_kernels.hpp"
@@ -67,10 +68,39 @@ inline void gemm_tile(int ktot, const double* __restrict W, std::size_t wst, con
     BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) simd::store(X + sz(c) * xst + sz(v * kVW), acc[c][v]);
 }
 
+// Width-4 builds (i71): NVMAX vectors of rows per pass, so a narrow column block (one s or p auxiliary) runs
+// NVMAX independent accumulator chains instead of two; the remaining vectors in one smaller tile. Per element the
+// same fmadd sequence over k (accumulator from zero), so the result is bit-identical to any other row tiling.
+template <int CW, int NV>
+inline void gemm_tile_rem(int rem, int ktot, const double* W, std::size_t wst, const double* E, std::size_t est,
+                          double* X, std::size_t xst) noexcept {
+  if constexpr (NV >= 1) {
+    if (rem == NV)
+      gemm_tile<CW, NV>(ktot, W, wst, E, est, X, xst);
+    else
+      gemm_tile_rem<CW, NV - 1>(rem, ktot, W, wst, E, est, X, xst);
+  }
+}
+
+template <int CW, int NVMAX>
+inline void gemm_rows(int ktot, const double* W, std::size_t wst, const double* E, int nrp, double* X) noexcept {
+  const int nv = nrp / kVW;
+  int v0 = 0;
+  for (; v0 + NVMAX <= nv; v0 += NVMAX)
+    gemm_tile<CW, NVMAX>(ktot, W, wst, E + sz(v0 * kVW), sz(nrp), X + sz(v0 * kVW), sz(nrp));
+  if (v0 < nv)
+    gemm_tile_rem<CW, NVMAX - 1>(nv - v0, ktot, W, wst, E + sz(v0 * kVW), sz(nrp), X + sz(v0 * kVW), sz(nrp));
+}
+
 template <int CW>
 inline void gemm_cols(int ktot, const double* W, std::size_t wst, const double* E, int nrp, double* X) noexcept {
   int r0 = 0;
-  if constexpr (kVW <= 4) {
+  if constexpr (kVW == 4) {
+    // accumulators + row vectors + one broadcast within the 16 vector registers
+    constexpr int nvmax = CW == 1 ? 6 : CW == 2 ? 4 : CW == 3 ? 3 : 2;
+    gemm_rows<CW, nvmax>(ktot, W, wst, E, nrp, X);
+    (void)r0;
+  } else if constexpr (kVW <= 4) {
     for (; r0 + 8 <= nrp; r0 += 8) gemm_tile<CW, 8 / kVW>(ktot, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
     if (r0 < nrp) gemm_tile<CW, 4 / kVW>(ktot, W, wst, E + r0, sz(nrp), X + r0, sz(nrp));
   } else {
@@ -142,6 +172,79 @@ void gemm_wt_e_sh(int ncol, int npp, int nhb, int nhb1, const int* sh, const dou
     case 2: gemm_cols_sh<2>(npp, nhb, nhb1, sh, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
     case 1: gemm_cols_sh<1>(npp, nhb, nhb1, sh, W + sz(c0) * wst, wst, E, nrp, XT + sz(c0) * sz(nrp)); break;
     default: break;
+  }
+}
+
+// ---- all three shifts x = 0, 1, 2 in one pass (i71): XT_x = gemm_wt_e_sh(sh + x nhb) for x = 0..2 --------
+// Each E row is loaded once for the three shifts and the three accumulator sets are independent chains (the small
+// classes of the RI pattern were bound by one chain per call). Per element the same fmadd sequence as gemm_tile_sh
+// (same products, same order, accumulator from zero), so the blocks are bit-identical. Width 4 only (AVX2); other
+// widths keep the three single-shift calls.
+template <int CW, int NV>
+inline void gemm_tile_sh3(int npp, int nhb, int nhb1, const int* __restrict sh, const double* __restrict W,
+                          std::size_t wst, const double* __restrict E, std::size_t est, double* __restrict X,
+                          std::size_t xst, std::size_t x3) noexcept {
+  vd acc[3][CW][NV];
+  BITE_UNROLL_FULL for (int x = 0; x < 3; ++x)
+    BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+      BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) acc[x][c][v] = simd::set1(0.0);
+  const int* __restrict sh0 = sh;
+  const int* __restrict sh1 = sh + nhb;
+  const int* __restrict sh2 = sh + 2 * sz(nhb);
+  for (int kp = 0; kp < npp; ++kp) {
+    const double* __restrict Wk = W + sz(kp) * sz(nhb1);
+    const double* __restrict Ek = E + sz(kp) * sz(nhb) * est;
+    for (int h = 0; h < nhb; ++h) {
+      vd e[NV];
+      BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) e[v] = simd::load(Ek + sz(h) * est + sz(v * kVW));
+      const std::size_t wk[3] = {sz(sh0[h]), sz(sh1[h]), sz(sh2[h])};
+      BITE_UNROLL_FULL for (int x = 0; x < 3; ++x)
+        BITE_UNROLL_FULL for (int c = 0; c < CW; ++c) {
+          const vd w = simd::set1(Wk[sz(c) * wst + wk[x]]);
+          BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) acc[x][c][v] = simd::fmadd(w, e[v], acc[x][c][v]);
+        }
+    }
+  }
+  BITE_UNROLL_FULL for (int x = 0; x < 3; ++x)
+    BITE_UNROLL_FULL for (int c = 0; c < CW; ++c)
+      BITE_UNROLL_FULL for (int v = 0; v < NV; ++v) simd::store(X + sz(x) * x3 + sz(c) * xst + sz(v * kVW), acc[x][c][v]);
+}
+
+// XT[x][col][0..nrp) for x = 0..2 (block stride ncol * nrp); sh = the three shift tables [3][nhb]
+BITE_HOT_ALIGN
+void gemm_wt_e_sh3(int ncol, int npp, int nhb, int nhb1, const int* sh, const double* W, std::size_t wst, const double* E,
+                   int nrp, double* XT) noexcept {
+  const std::size_t x3 = sz(ncol) * sz(nrp);
+  if constexpr (kVW == 4) {
+    // 3 CW NV accumulators: columns in blocks of 4 with one row vector per pass (12 chains); a last block of 3 with
+    // one vector, of 2 with two vectors, of 1 with three vectors per pass
+    const int nv = nrp / kVW;
+    auto rows = [&](auto cw, auto nvmax, int c0) {
+      constexpr int CW = decltype(cw)::value, NVM = decltype(nvmax)::value;
+      const double* w = W + sz(c0) * wst;
+      double* xt = XT + sz(c0) * sz(nrp);
+      int v0 = 0;
+      for (; v0 + NVM <= nv; v0 += NVM)
+        gemm_tile_sh3<CW, NVM>(npp, nhb, nhb1, sh, w, wst, E + sz(v0 * kVW), sz(nrp), xt + sz(v0 * kVW), sz(nrp), x3);
+      if constexpr (NVM > 1) {
+        for (; v0 < nv; ++v0)
+          gemm_tile_sh3<CW, 1>(npp, nhb, nhb1, sh, w, wst, E + sz(v0 * kVW), sz(nrp), xt + sz(v0 * kVW), sz(nrp), x3);
+      }
+    };
+    using I1 = std::integral_constant<int, 1>;
+    using I2 = std::integral_constant<int, 2>;
+    using I3 = std::integral_constant<int, 3>;
+    using I4 = std::integral_constant<int, 4>;
+    int c0 = 0;
+    for (; c0 + 4 <= ncol; c0 += 4) rows(I4{}, I1{}, c0);
+    switch (ncol - c0) {
+      case 3: rows(I3{}, I1{}, c0); break;
+      case 2: rows(I2{}, I2{}, c0); break;
+      case 1: rows(I1{}, I3{}, c0); break;
+      default: break;
+    }
+  } else {
+    for (int x = 0; x < 3; ++x) gemm_wt_e_sh(ncol, npp, nhb, nhb1, sh + sz(x) * sz(nhb), W, wst, E, nrp, XT + sz(x) * x3);
   }
 }
 
@@ -446,9 +549,7 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
     // W1 is read through the shift map (no shifted copy); the C block of x and its translational partner
     // -(outBra + outC) are written in one pass
     const int* sh = shift_plan(Lb).sh.data();
-    for (int x = 0; x < 3; ++x)
-      gemm_wt_e_sh(ncol, npp, nhb, nhb1, sh + sz(x) * sz(nhb), W1, sz(ktot1), base.E, nrp,
-                   XT + sz(x) * sz(ncol) * sz(nrp));
+    gemm_wt_e_sh3(ncol, npp, nhb, nhb1, sh, W1, sz(ktot1), base.E, nrp, XT);
     const std::size_t xb = sz(nrows) * sz(ncol);
     for (int x = 0; x < 3; ++x)
       put_block<true>(nrows, ncol, XT + sz(x) * sz(ncol) * sz(nrp), sz(nrp), outC + sz(x) * xb,
@@ -626,8 +727,8 @@ void coulomb_3c_deriv(const DerivPair& ab, const ShellPairData& c, double omega,
 
 void coulomb_3c_deriv(const DerivPair& ab, const ShellView& c, double omega, unsigned mask, Workspace& ws,
                       double* out) {
-  // shortcut: the auxiliary's one-centre data are rebuilt on every call (about 5 % of a DerivEngine call in the DUSK
-  // RI-K pattern, backlog row 24); the seeds (Boys, 14 %) and the Hermite -> AO products (29 %) are per call too
+  // single-use entry: the auxiliary's one-centre data are built per call (DerivEngine::coulomb caches them per shell
+  // since i71, backlog row 24); the seeds (Boys) and the Hermite -> AO products are per call in both
   Workspace::Scope scope(ws);
   const ShellPairData dc = make_one_centre_data(c, ab.ang, ws);
   coulomb_3c_deriv(ab, dc, omega, mask, ws, out);
