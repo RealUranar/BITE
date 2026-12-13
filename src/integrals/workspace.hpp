@@ -32,16 +32,28 @@ class Workspace {
 
   Workspace() = default;
   explicit Workspace(std::size_t initial_doubles) { add_block(initial_doubles); }
+  /// An arena whose first block is memory it does not own: n doubles at p (64-byte aligned, n a multiple of 8;
+  /// it must outlive the arena and every pointer taken from it). Beyond it the arena grows by blocks of its own
+  /// of max(request, grow_doubles) instead of doubling its capacity: for arenas sized by an estimate that are
+  /// kept (PointPotentialPlan), where a request beyond the estimate should cost about its own size.
+  Workspace(double* p, std::size_t n, std::size_t grow_doubles) : grow_(grow_doubles) {
+    blocks_.reserve(4);
+    blocks_.push_back(Block{p, n, false});
+  }
   Workspace(const Workspace&) = delete;
   Workspace& operator=(const Workspace&) = delete;
   Workspace(Workspace&& o) noexcept
-      : blocks_(std::move(o.blocks_)), cur_(std::exchange(o.cur_, 0)), used_(std::exchange(o.used_, 0)) {}
+      : blocks_(std::move(o.blocks_)),
+        cur_(std::exchange(o.cur_, 0)),
+        used_(std::exchange(o.used_, 0)),
+        grow_(std::exchange(o.grow_, 0)) {}
   Workspace& operator=(Workspace&& o) noexcept {
     if (this != &o) {
       free_all();
       blocks_ = std::move(o.blocks_);
       cur_ = std::exchange(o.cur_, 0);
       used_ = std::exchange(o.used_, 0);
+      grow_ = std::exchange(o.grow_, 0);
     }
     return *this;
   }
@@ -62,9 +74,9 @@ class Workspace {
         const std::size_t keep = blocks_.empty() ? 0 : cur_ + 1;
         for (std::size_t b = keep; b < blocks_.size(); ++b) free_block(blocks_[b]);
         blocks_.resize(keep);
-        std::size_t want = 2 * capacity();
+        std::size_t want = grow_ ? grow_ : 2 * capacity();
         if (want < n) want = n;
-        if (want < kMinBlock) want = kMinBlock;
+        if (want < kMinBlock && !grow_) want = kMinBlock;
         add_block(want);
         cur_ = blocks_.size() - 1;
       }
@@ -116,6 +128,7 @@ class Workspace {
   struct Block {
     double* ptr = nullptr;
     std::size_t size = 0;
+    bool owned = true;  // false: the borrowed first block of Workspace(p, n, grow)
   };
   static constexpr std::size_t kMinBlock = 1 << 14;  // 128 KiB
   static constexpr std::size_t kMaxDoubles = (std::size_t{1} << 58);  // 2 EiB: never satisfiable
@@ -142,7 +155,7 @@ class Workspace {
     blocks_.push_back(b);  // cannot throw: capacity reserved above
   }
   static void free_block(Block& b) noexcept {
-    if (b.ptr) ::operator delete(b.ptr, kAlign);
+    if (b.ptr && b.owned) ::operator delete(b.ptr, kAlign);
     b.ptr = nullptr;
     b.size = 0;
   }
@@ -162,6 +175,7 @@ class Workspace {
   std::vector<Block> blocks_;
   std::size_t cur_ = 0;
   std::size_t used_ = 0;
+  std::size_t grow_ = 0;  // 0: double the capacity when growing
 };
 
 }  // namespace bite::kernel
