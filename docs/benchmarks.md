@@ -2298,3 +2298,47 @@ NoSpherA2 XCW P1_test end to end (8 threads, shared node AKL029, n = 12 alternat
 logs) byte-identical. Slightly below the 3-5 % estimated in NEXT_W16 item 5: the dot kernels are about a third
 of that run and became 5-8 % faster. Left: J is now 44 % of the row time (the full-vector dot madd alone 11 %),
 the per-quartet overhead of small blocks remains; a shape-sorted store is still the larger step.
+
+## AKL007, 2026-12-13: StoredJK::contract per-call cost: fold what was written, bounded window (I73, backlog row 13)
+
+Starting point: the fourth scan (`audit/NEXT_W18.md`, candidate 1) found a contraction with every quartet screened
+still costing ~13 ms at 8 threads (6 ms at 1 thread): each call took 40-80 fresh 1 MB chunk buffers (the
+`buffer_bytes` window of 4 GiB never bound, so fast chunks ran ahead of the in-order fold) and folded ~5 M doubles
+serially, nearly all +0.0 (the per-chunk parts were planned from the stored ket prefixes, not from what ran).
+Change (bit-identical: 1008 hashed outputs of `scratch/i73/sjk_dump.cpp` equal to w18 = 7168464, covering TZVP
+spherical and SVP Cartesian, 6 density scales incl. zero blocks, ndens 1 / 2, J / K / J + K, nonsymmetric_k,
+memory and streaming; 1 / 3 / 8 / 16 threads and streaming equal among themselves): (1) each chunk records what it
+wrote (J of the bra pairs of the rows in which a quartet ran and of the ket blocks up to the last one that ran,
+K rows of those rows' bra shells) and `PartFold` adds and clears only that; the precomputed per-chunk part lists
+are gone; (2) at most the larger of two chunks per thread and 16 MiB of chunk buffers run ahead of the fold (two
+per thread alone made water cc-pVTZ J at 8 threads 1.26 times slower: small bases waited on the window); (3) rows
+without a possible ket are skipped before their screening set-up, and `row_one`'s ket list is allocated per
+chunk only as long as needed, not zero-filled (was np records zeroed per chunk); (4) `JKDensityParts` (also used by
+`build_jk`) has the symmetric-only case in its own loop: at -O2 (RelWithDebInfo, e.g. DUSK's build) clang turned
+the null-guarded antisymmetric store into `vmaskmovpd` with an all-false mask to address 0, a microcode assist per
+vector on Intel: 1.4 ms instead of 0.07 ms per call at nbf 280 (the -O3 Release builds of the benchmarks and of
+NoSpherA2 did not have it). Test: `StoredJK: partly screened difference densities fold exactly the parts their
+chunks write` (two waters 10 A apart, densities on one fragment; threads 1 / 3 / 4, window of one chunk, repeated
+calls, streaming twin, against build_jk).
+
+`ab.sh` n = 20, old = 708ac9b (w18 + the two new bench cases), new = b8eccbf, shared node AKL031 (Xeon 8160,
+`bench/20261213-104544-i73-sjk2`), new / old with 95 % interval: P1_test J + K, every quartet screened (dD 1e-16)
+0.269 [0.252, 0.286] at 1 thread (5.4 -> 1.5 ms) and 0.210 [0.197, 0.223] at 8 threads (6.5 -> 1.4 ms); dD 1e-10
+0.966 [0.942, 0.990] / 0.807 [0.746, 0.872] (8 threads 15.4 -> 12.8 ms); dD 1e-6 0.996 [0.976, 1.015] / 0.987
+[0.952, 1.023]; core density 1.013 [0.999, 1.028] / 1.008 [0.975, 1.042]; 4 faster, 0 slower, 24 no difference
+(the first run with only the two-per-thread window, `bench/20261213-103637-i73-sjk`, had water cc-pVTZ 8 threads
+J 1.257, J + K 1.128 slower; fixed by (2)'s 16 MiB floor).
+
+What NoSpherA2 really contracts (BITE-side env-guarded log in a scratch copy, `scratch/i73/probe-run`, XCW
+P1_test, 8 threads): 49 calls on the 280-function molecule, all with ONE symmetric density of max |D| 0.26-1.8
+(no small difference densities: 5909-6044 of 6044 bra rows run in every call), ~100 ms each; set-up 0.3-0.7 ms
+and final steps 0.2-0.4 ms per call; plus ~190 single-thread calls for 14 / 18-function atoms (ndens 2). So the
+scan's estimate (0.5-2 % of the run from near-converged calls) does not apply to this case. NoSpherA2 XCW P1_test
+end to end (8 threads, Slurm job 2290892 on a shared node AKL008, n = 12 alternating old / new as in I70, old = w18,
+`build/e2e-i73/runs`): wall 14.11 -> 14.04 s (medians), 0.998 [0.991, 1.000] (sign-test interval of the paired
+ratios), i.e. at the noise floor: the per-call set-up saved is a few tenths of a ms of ~100 ms calls. All outputs
+(fchk, wfn, tscb, logs) byte-identical.
+Not done: keeping chunk buffers between calls (I70 found no gain; after (1)-(2) a screened 8-thread call has no
+page faults left, a full-density call ~3600 = ~14 MB, a few tenths of a ms spread over the threads); fusing the J
+unpack into the symmetrisation (~0.2 ms of a call); caching the density-independent set-up (ket records, shapes,
+chunk bounds: ~0.13 ms).
