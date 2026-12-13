@@ -869,15 +869,13 @@ $$\partial_{C_x}(ab|c) = -\sum_{k,h}E[k][h][\mathrm{row}]\,W_1[f][k, h + e_x] .$
 
 The minus sign comes from the dependence of $R$ on $\mathbf P - \mathbf C$ (header of `deriv_fast_coulomb.cpp`). For $(a|b)$, every $R$ index is shifted by $e_x$ to give $\partial_{A_x}$, and $\partial_B = -\partial_A$.
 
-Source: `src/integrals/deriv_fast_coulomb.cpp` lines 444–455
+Source: `src/integrals/deriv_fast_coulomb.cpp` lines 548–557
 ```cpp
   if (outC) {
     // W1 is read through the shift map (no shifted copy); the C block of x and its translational partner
     // -(outBra + outC) are written in one pass
     const int* sh = shift_plan(Lb).sh.data();
-    for (int x = 0; x < 3; ++x)
-      gemm_wt_e_sh(ncol, npp, nhb, nhb1, sh + sz(x) * sz(nhb), W1, sz(ktot1), base.E, nrp,
-                   XT + sz(x) * sz(ncol) * sz(nrp));
+    gemm_wt_e_sh3(ncol, npp, nhb, nhb1, sh, W1, sz(ktot1), base.E, nrp, XT);
     const std::size_t xb = sz(nrows) * sz(ncol);
     for (int x = 0; x < 3; ++x)
       put_block<true>(nrows, ncol, XT + sz(x) * sz(ncol) * sz(nrp), sz(nrp), outC + sz(x) * xb,
@@ -885,7 +883,7 @@ Source: `src/integrals/deriv_fast_coulomb.cpp` lines 444–455
   }
 ```
 
-`sh[x*nhb + h] = box_index(Lb+1, h + e_x)` is a cached shift table. `gemm_wt_e_sh` is the product against the plain $E$ with the $W_1$ column of term $(k, h)$ read at $(k, \mathrm{sh}[h])$: the same products in the same order as a product over a shifted copy of $W_1$, which it replaced on 2026-12-11 (bit-identical). `put_block` writes the block from the transposed product (compile-time column counts for 1, 3, 5, 6, 7 and 9 columns) and, when asked, the third centre by translational invariance in the same pass. Because no $l+1$ auxiliary shell is formed, an $l_c = 10$ auxiliary is allowed when $C$ is not differentiated (defect D7; the check now applies only when $C$ is in the mask).
+`sh[x*nhb + h] = box_index(Lb+1, h + e_x)` is a cached shift table. `gemm_wt_e_sh` is the product against the plain $E$ with the $W_1$ column of term $(k, h)$ read at $(k, \mathrm{sh}[h])$: the same products in the same order as a product over a shifted copy of $W_1$, which it replaced on 2026-12-11 (bit-identical). Since i71 (2026-12-13) `gemm_wt_e_sh3` runs the three shifts $x$ in one pass (each $E$ row loaded once, three independent accumulator sets; width-4 builds, other widths call `gemm_wt_e_sh` three times), and the bra product takes up to 6 / 4 / 3 / 2 row vectors per pass for column blocks of 1 / 2 / 3 / 4: per element the same fmadd sequence from a zero accumulator, so the blocks stay bit-identical. `DerivEngine::coulomb(a, b, c)` keeps the one-centre data of $c$ in a 512-slot table keyed by the address of `c.exps` and checked by a value snapshot (rebuilt after 2048 misses), so a loop over all auxiliary shells per pair no longer rebuilds them. `put_block` writes the block from the transposed product (compile-time column counts for 1, 3, 5, 6, 7 and 9 columns) and, when asked, the third centre by translational invariance in the same pass. Because no $l+1$ auxiliary shell is formed, an $l_c = 10$ auxiliary is allowed when $C$ is not differentiated (defect D7; the check now applies only when $C$ is in the mask).
 
 #### Fast bra derivative
 

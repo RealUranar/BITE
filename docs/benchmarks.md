@@ -2298,3 +2298,63 @@ NoSpherA2 XCW P1_test end to end (8 threads, shared node AKL029, n = 12 alternat
 logs) byte-identical. Slightly below the 3-5 % estimated in NEXT_W16 item 5: the dot kernels are about a third
 of that run and became 5-8 % faster. Left: J is now 44 % of the row time (the full-vector dot madd alone 11 %),
 the per-quartet overhead of small blocks remains; a shape-sorted store is still the larger step.
+
+## AKL007, 2026-12-13: RI three-centre derivative blocks, auxiliary data cached and wider product tiles (I71, backlog row 24)
+
+`DerivEngine::coulomb(a, b, P)` is 9.2 % of both DUSK gradient profiles (n-octane and iodobenzene, `audit/PROF_W16.md`).
+Profile first (`prof.sh` on ed054e7 = integration-w17, `scf` case `rigrad engine loop n-octane/def2-TZVP+jkfit`, 1 thread,
+shared node, `bench/20261213-074250-prof-i71-deriv-coulomb-rigrad_engine_loop_n_octane`; line attribution with
+`scratch-i71/lines.py`), as shares of all samples (the engine is 79 %, the bench's own contraction 17 %):
+- Hermite -> AO products 28 %: the bra product `gemm_wt_e` 15 % (5.7 % of it the one-column block of an s auxiliary,
+  4.1 % the three-column tail of a p auxiliary), the three shifted C products `gemm_wt_e_sh` 13 %.
+- `core3` itself 22 % (block transposes `put_block` 4-5 %, ket gather 6 %), seeds 13 % (Boys 6.6 %), R 3 %.
+- One-centre data of the auxiliary, rebuilt per call: 5.2 %; pair-key compare 1.5 %.
+- Per class (`ri3c classes`, 1 thread): (ss|s) K = 1 1 1 takes 0.36 us, the largest classes are small single-primitive
+  ones, so most products are one- or two-vector chains of a few FMAs per call (latency, not throughput).
+
+Change:
+- `DerivEngine` keeps the one-centre data of the third shell in a 512-slot table keyed by the address of `c.exps`, each
+  slot checked by a value snapshot like the pair key (edits and reused buffers are detected); after 2048 builds the
+  table and its arena are cleared. The result buffer only grows (a shrink-then-grow resize zero-filled the regrown part
+  whenever a larger block followed a smaller one).
+- `gemm_wt_e_sh3`: the three shifts of the C product in one pass (each E row loaded once, three independent
+  accumulator sets; column blocks of 4 / 3 / 2 / 1 with 1 / 1 / 2 / 3 row vectors).
+- The bra product (and the one-column product of `nuclear_deriv_groups`) takes up to 6 / 4 / 3 / 2 row vectors per
+  pass for column blocks of 1 / 2 / 3 / 4 (was 2), so a narrow block runs up to six independent chains.
+- Width-4 (AVX2) builds only; other widths keep the old tiles. Per element the same fmadd sequence from a zero
+  accumulator, so all blocks are bit-identical.
+
+Bit-identity: FNV-1a hashes of all output bits (`scratch-i71/probe.cpp`, 546 hashes, 4.9e9 values) equal for old and
+new: `DerivEngine::coulomb` over all pairs x all auxiliary shells, the single-use entry and the `DerivPair` +
+`ShellPairData` entry with each of the seven centre masks; water cc-pVTZ, benzene def2-TZVP, n-octane def2-SVP + jkfit
+and random shells (bra l <= 6, auxiliary l <= 8, K <= 3, general contraction); spherical and cartesian; omega 0, 0.3,
+-0.4 (0.25 for the random shells). `scratch-i71/probe2.cpp`: `nuclear_deriv_atoms`, `nuclear_gradient` and
+`coulomb_3c_gradient` (one thread) equal as well. New unit test (`test_engine.cpp`): in-place edits of the
+auxiliary shell (centre, exponent, coefficient, l, primitive count) and 2600 distinct auxiliary shells visited twice
+(collisions and table resets) equal the single-use kernel bit for bit.
+
+`ab.sh` n = 10, old = ed054e7, new = I71, shared node AKL009 (16 cpus, Xeon 8160, load about 30),
+`bench/20261213-081907-i71-rigrad-v2`, new / old with 95 % interval (median of the per-round minimum times):
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| engine loop n-octane/def2-TZVP | 0.875 [0.861, 0.889] (4.597 -> 4.018 s) | 0.859 [0.828, 0.892] (0.659 -> 0.563 s) |
+| engine loop benzene/def2-TZVP | 0.895 [0.877, 0.913] (1.271 -> 1.140 s) | 0.900 [0.860, 0.943] (0.177 -> 0.163 s) |
+| engine loop water/cc-pVTZ | 0.794 [0.642, 0.982] (0.036 -> 0.027 s) | 0.859 [0.803, 0.918] (0.0042 -> 0.0036 s) |
+
+6 faster, 0 slower. The loop includes the bench's contraction (17 % of its samples), so `DerivEngine::coulomb` alone
+gains about 15 %.
+
+DUSK end to end (unmodified DUSK built against w17 and against I71 as in `audit/E2E_W16.md`, `dusk_cli` 8 threads,
+n = 10 paired runs alternating the order, one Slurm job on a shared node, 16 cpus, AKL040; `scratch-i71/e2e`):
+
+| Run | w17 s (median) | I71 s (median) | I71 / w17 |
+|---|---|---|---|
+| n-octane B3LYP/def2-TZVP RI SCF + gradient | 8.11 | 8.01 | 0.986 [0.981, 0.991] |
+| iodobenzene PBE0/def2-TZVP ECP SCF + gradient | 4.66 | 4.64 | 0.996 [0.989, 1.003] |
+
+Gradients of old and new differ by at most 1.9e-15, the same as two runs of one build (DUSK's threaded sums).
+Not done: SIMD Boys in the seeds (the vector exp of the large-T branch is not bit-identical to `std::exp`); a
+cross-column (transposed W1) product layout (wastes three lanes for the common one-column s auxiliary); a bitwise key
+compare (`memcmp`) for the pair / auxiliary keys (about 1 %; it would also change which `-0.0` / `+0.0` inputs share
+cached data).
