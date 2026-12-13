@@ -8,6 +8,7 @@
 
 #include "core/portability.hpp"
 #include "drivers/options_check.hpp"
+#include "drivers/shell_check.hpp"
 #include "drivers/shell_pair_key.hpp"
 #include "integrals/kernels.hpp"
 
@@ -28,6 +29,8 @@ struct Engine::Impl {
 
   const kernel::ShellPairData& pair_data(const ShellView& a, const ShellView& b) {
     if (pair_key.matches(a, b)) return pair;
+    values(a, "a");  // a hit equals a shell checked before (drivers/shell_check.hpp)
+    values(b, "b");
     pair_key.clear();
     pair_ws.release(kernel::Workspace::Mark{});
     pair = kernel::make_shell_pair_data(a, b, ang, pair_ws);
@@ -41,6 +44,8 @@ struct Engine::Impl {
   drv::ShellPairKey ov_key;
   const kernel::OverlapPairData& overlap_pair_data(const ShellView& a, const ShellView& b) {
     if (ov_key.matches(a, b)) return ov_pair;
+    values(a, "a");
+    values(b, "b");
     ov_key.clear();
     ov_ws.release(kernel::Workspace::Mark{});
     ov_pair = kernel::make_overlap_pair_data(a, b, ang, ov_ws);
@@ -56,6 +61,7 @@ struct Engine::Impl {
   drv::ShellPairKey oc_key;
   const kernel::ShellPairData& one_centre_data(const ShellView& a) {
     if (oc_key.matches(a)) return oc;
+    values(a, "a");
     oc_key.clear();
     oc_ws.release(kernel::Workspace::Mark{});
     oc = kernel::make_one_centre_data(a, ang, oc_ws);
@@ -72,6 +78,9 @@ struct Engine::Impl {
     if (!s.center || !s.exps || !s.coefs)
       throw std::invalid_argument(std::string("bite::Engine: shell ") + name + ": null pointer in ShellView");
   }
+  /// Exponents finite and > 0, centre finite (after check; drivers/shell_check.hpp). Called where a shell is set
+  /// up: in the cache-miss path of a cached shell, on every call for the others.
+  static void values(const ShellView& s, const char* name) { drv::check_shell_values(s, "bite::Engine", name); }
   std::size_t d(const ShellView& s) const { return static_cast<std::size_t>(kernel::block_dim(s, ang)); }
   std::span<double> prepare(std::size_t n) {
     if (n > buf.size()) detail::guard_double_allocation(n);
@@ -92,6 +101,8 @@ int Engine::dim(const ShellView& s) const noexcept { return kernel::block_dim(s,
 std::span<const double> Engine::overlap(const ShellView& a, const ShellView& b) {
   Impl::check(a, "a");
   Impl::check(b, "b");
+  Impl::values(a, "a");
+  Impl::values(b, "b");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
   kernel::overlap(a, b, impl_->ang, impl_->ws, out.data());
   return out;
@@ -100,6 +111,8 @@ std::span<const double> Engine::overlap(const ShellView& a, const ShellView& b) 
 std::span<const double> Engine::kinetic(const ShellView& a, const ShellView& b) {
   Impl::check(a, "a");
   Impl::check(b, "b");
+  Impl::values(a, "a");
+  Impl::values(b, "b");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
   kernel::kinetic(a, b, impl_->ang, impl_->ws, out.data());
   return out;
@@ -109,6 +122,8 @@ std::span<const double> Engine::nuclear(const ShellView& a, const ShellView& b,
                                         std::span<const PointCharge> charges) {
   Impl::check(a, "a");
   Impl::check(b, "b");
+  Impl::values(a, "a");
+  Impl::values(b, "b");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
   kernel::nuclear(a, b, charges, impl_->ang, impl_->ws, out.data());
   return out;
@@ -118,6 +133,8 @@ std::span<const double> Engine::multipole(const ShellView& a, const ShellView& b
                                           const std::array<double, 3>& origin, int order) {
   Impl::check(a, "a");
   Impl::check(b, "b");
+  Impl::values(a, "a");
+  Impl::values(b, "b");
   if (order < 0 || order > 4)
     throw std::invalid_argument("bite::Engine::multipole: order must be in [0, 4]");
   auto out = impl_->prepare(static_cast<std::size_t>(kernel::multipole_ncomp(order)) * impl_->d(a) * impl_->d(b));
@@ -129,6 +146,7 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   drv::check_omega(omega, "bite::Engine::coulomb");
   Impl::check(a, "a");
   Impl::check(b, "b");
+  Impl::values(b, "b");  // a: in one_centre_data
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b));
   // bra one-centre data cached across calls, ket built per call; same builder as before, so bit-identical
   const kernel::ShellPairData& da = impl_->one_centre_data(a);
@@ -144,10 +162,13 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");
+  Impl::values(c, "c");  // a, b: in pair_data (or below on the direct path)
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b) * impl_->d(c));
   if (a.l == 0 && b.l == 0 && c.l == 0 && a.ncontr == 1 && b.ncontr == 1 && c.ncontr == 1 && omega == 0.0) {
     // segmented (ss|s): the ShellView kernel's direct path (no pair data) is the cheapest, and the
     // Engine stays bit-identical to the kernel call
+    Impl::values(a, "a");
+    Impl::values(b, "b");
     kernel::coulomb_3c(a, b, c, omega, impl_->ang, impl_->ws, out.data());
     return out;
   }
@@ -163,6 +184,8 @@ std::span<const double> Engine::coulomb(const ShellView& a, const ShellView& b, 
   Impl::check(b, "b");
   Impl::check(c, "c");
   Impl::check(d, "d");
+  Impl::values(c, "c");  // a, b: in pair_data
+  Impl::values(d, "d");
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b) * impl_->d(c) * impl_->d(d));
   // bra pair data cached across calls (the usual loop runs over ket pairs for a fixed bra pair; the
   // cache is shared with the (ab|c) entry point), ket pair data built per call; same values as the
@@ -178,6 +201,7 @@ std::span<const double> Engine::overlap_3c(const ShellView& a, const ShellView& 
   Impl::check(a, "a");
   Impl::check(b, "b");
   Impl::check(c, "c");
+  Impl::values(c, "c");  // a, b: in overlap_pair_data
   auto out = impl_->prepare(impl_->d(a) * impl_->d(b) * impl_->d(c));
   // pair data reused while consecutive calls share (a, b); bit-identical to kernel::overlap_3c
   const kernel::OverlapPairData& ab = impl_->overlap_pair_data(a, b);

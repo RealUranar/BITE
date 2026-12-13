@@ -106,7 +106,8 @@
 namespace bite {
 
 /// Per-thread shell-block derivative engine (same rules as Engine: not thread-safe, spans valid until the
-/// next computing call on the same engine, one per thread).
+/// next computing call on the same engine, one per thread; a ShellView with an exponent <= 0 or not finite, or a
+/// centre that is not finite, throws std::invalid_argument before any kernel runs).
 class DerivEngine {
  public:
   explicit DerivEngine(Angular angular);

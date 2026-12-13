@@ -63,6 +63,9 @@ are *not* orthogonalised. A contracted function with non-positive norm is reject
 (`std::invalid_argument`). `Basis` validates: `0 <= l <= 10`, at least one exponent, `ncontr >= 1`,
 `coefficients.size() == ncontr * nprim`, exponents finite, `> 0` and `<= max_exponent(l) = 10^(15 - l)` (above it
 the four-centre kernels overflow for some shell combinations), coefficients and centre finite.
+`Engine` and `DerivEngine` repeat the exponent rule (finite, `> 0`) and the centre rule for a `ShellView` built by
+hand (not the `max_exponent` limit and not the coefficients): such a view used to reach the kernels and, with
+`omega < 0`, could crash in the erfc Boys function.
 
 ## 3. Component orderings
 

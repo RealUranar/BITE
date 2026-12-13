@@ -22,6 +22,17 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- `Engine` and `DerivEngine` reject a hand-built `ShellView` (one not taken from a `Basis`) whose exponent is zero,
+  negative, NaN or infinite, or whose centre has a non-finite coordinate: `std::invalid_argument` naming the engine,
+  the shell argument and the value, before any kernel runs. **Input that was accepted before is now rejected.**
+  Before, such a view was computed: with omega < 0 a zero, NaN or infinite exponent or a NaN centre could crash the
+  process (SIGSEGV in the erfc Boys function), elsewhere the block held inf / NaN (or, for a zero exponent in the
+  one-electron classes, finite numbers without meaning). Views from a `Basis` are not affected (`Basis` rejects these
+  values already), and neither are the C API (its shells always come from a `bite_basis`) and the drivers that take a
+  `Basis`. Results for accepted input are bit-identical. Also (no interface change): a NaN that reaches the erfc Boys
+  function from other input, e.g. a NaN point of `point_potential` / `point_potential_hessian` /
+  `contract_point_potential` with omega < 0, now gives NaN in that point's rows, as with omega >= 0, instead of
+  crashing. What to change on your side: nothing, unless you pass such hand-built views to the engines.
 - C ABI status codes: a `std::length_error` (a count or size that cannot be represented, e.g. `npair`, `ncharge`
   or `natoms_list` near 2^62, or a dimension beyond the 32-bit BLAS range) and `std::bad_array_new_length` now give
   `BITE_ERR_INVALID_ARGUMENT` with a message starting `size too large:`; before, `std::length_error` gave

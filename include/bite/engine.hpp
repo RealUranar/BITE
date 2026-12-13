@@ -31,7 +31,10 @@
 //
 // The ShellViews must come from Basis objects whose Angular equals the one given to the Engine
 // (their coefficients carry the matching normalisation). All methods throw std::invalid_argument
-// on malformed shells / arguments and std::bad_alloc on allocation failure.
+// on malformed shells / arguments and std::bad_alloc on allocation failure. A hand-built ShellView
+// gets the checks the kernels need: an exponent that is zero, negative or not finite, or a centre
+// coordinate that is not finite, throws std::invalid_argument before any kernel runs (Basis rejects
+// these values already; checked where the engine sets the shell up, so a cached pair is checked once).
 #pragma once
 
 #include <array>
