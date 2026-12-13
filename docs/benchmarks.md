@@ -2359,6 +2359,60 @@ cross-column (transposed W1) product layout (wastes three lanes for the common o
 compare (`memcmp`) for the pair / auxiliary keys (about 1 %; it would also change which `-0.0` / `+0.0` inputs share
 cached data).
 
+## AKL007, 2026-12-13: RI three-centre derivative blocks, second pass: compile-time ket-gather loops (I76, backlog row 24)
+
+Profile of the I71 code (= integration-w20 for this kernel; `scf` case `rigrad engine loop n-octane/def2-TZVP+jkfit`, 1
+thread, gperftools, `scratch-i71/hash2/cpu.prof`, line attribution by the outermost function with `scratch-i76/pr.py`),
+as shares of all samples (the bench's own contraction is 17 %):
+- `core3` itself 20 %: the ket gather that builds W1 (`dst[h] += val * R[idx[h]]` over the ket groups, h < nhb1 = 4 / 10
+  / 20 for bra orders L + 1 = 1 / 2 / 3) about 10 %, the rest set-up and the R calls (`r_stage`, `r_box_fixed` 2-3 %).
+- Products: the three C shifts `gemm_wt_e_sh3` 14.8 %, the bra product `gemm_wt_e` 12.4 % (4.7 / 3.9 / 3.8 % for column
+  blocks of 4 / 3 / 1); with 12 (C) or 8 (bra) independent chains per pass for the wide blocks they are near the load /
+  FMA port limit by instruction count; one-vector chains remain only in the s- and p-auxiliary classes.
+- Seeds 13 % (`make_seeds` 6.7 %, scalar Boys 5.6 %, `sqrt`), block transposes `put_block` 4.9 %, auxiliary key compare
+  2.7 %.
+
+Change: the ket gather of one bra primitive pair moved into `w_accumulate<NH>`; `core3` calls it with NH = 4, 10, 20
+(compile-time loop length, fully unrolled for the short loops) and NH = 0 (runtime length) otherwise. Per W1 element the
+same multiplications and additions in the same order from the same zero, so the output is bit-identical. Not done:
+splitting a per-element FMA chain into several accumulators (changes the summation order, not bit-identical); a fused
+bra + C product for the one-column s auxiliary (more independent chains per pass; untried); a cross-call seed cache (the
+pair-dependent part, two divisions and a square root per primitive pair, would repeat across the auxiliary shells of
+equal elements, but needs a per-pair cache in `DerivEngine` and a value-checked key; about 3 % of the loop at best).
+
+Bit-identity: `scratch-i76/probe.cpp` (= the I71 probe) on integration-w20 and on I76: 456 of the 546 hash lines equal
+(every line the run wrote before the job hit its 40-minute limit on a loaded shared node: all molecular systems, i.e.
+`DerivEngine::coulomb` over all pairs x all auxiliary shells and the single-use and `DerivPair` + `ShellPairData`
+entries with each of the seven centre masks, water cc-pVTZ, benzene def2-TZVP, n-octane def2-SVP + jkfit, spherical and
+cartesian, omega 0 / 0.3 / -0.4; random shells (bra l <= 6, auxiliary l <= 8, K <= 3, general contraction) spherical
+reps 0-5 and cartesian reps 0-2; `scratch-i76/hash`). The base lines are also equal to the I71 run's
+(`scratch-i71/hash1/base.txt`). The cartesian random reps 3-5 were rerun on their own (`scratch-i76/probe_tail.cpp`,
+`scratch-i76/tail`): the remaining 90 lines equal as well (`cmp` rc 0), so all 546 hashes (4.9e9 values, the I71 set)
+match.
+
+`ab.sh` n = 12, old = integration-w20 (d22f859), new = I76 (d685d73), shared node (Xeon 8160), new / old with 95 %
+interval:
+
+| Case | 1 thread | 8 threads |
+|---|---|---|
+| engine loop n-octane/def2-TZVP | 0.965 [0.932, 0.999] (4.115 -> 3.915 s) | 1.003 [0.973, 1.035] (0.643 -> 0.646 s) |
+| engine loop benzene/def2-TZVP | 0.968 [0.927, 1.010] (1.166 -> 1.106 s) | 0.998 [0.958, 1.041] (0.187 -> 0.182 s) |
+| engine loop water/cc-pVTZ | 0.953 [0.940, 0.967] (0.0376 -> 0.0360 s) | 0.968 [0.944, 0.992] (0.0042 -> 0.0041 s) |
+
+n = 12, `--threads 8` (16 cpus, AKL009, load 47-60), `bench/20261213-160751-i76-rigrad-8t`. A first run with `--threads
+1` (2 cpus, AKL021, load 44-53, n = 10, `bench/20261213-150732-i76-rigrad-1t`) gave n-octane 0.960 [0.909, 1.014] and
+benzene 0.974 [0.933, 1.017] at 1 thread; both runs pooled (n = 22, 1 thread): n-octane 0.963 [0.936, 0.991], benzene
+0.971 [0.944, 0.998] (`scratch-i76/pool.py`). So about 3.5 % at 1 thread (about 4 % of `DerivEngine::coulomb` alone, the
+loop includes the bench's contraction) and no difference at 8 threads (not analysed).
+3 faster, 0 slower, 3 no difference.
+
+DUSK end to end (unmodified DUSK built against w20 and against I76, `dusk_cli` 8 threads, n-octane B3LYP/def2-TZVP RI
+SCF + gradient, n = 12 paired runs alternating the order, one Slurm job on a shared node; `scratch-i76/e2e`): w20 median
+9.96 s, I76 10.10 s, I76 / w20 1.034 [0.990, 1.080], no difference (AKL009, 16 cpus, loaded; rounds 7 and 8 of I76 at
+11.5 / 11.8 s). The expected effect is about 0.3 % (4 % of the 9 % engine share at 1 thread, less at 8), below what n =
+12 on a shared node resolves. Energies equal; gradients differ by at most 2.9e-15 (two runs of the w20 build: 1.6e-15,
+DUSK's threaded sums).
+
 ## AKL007, 2026-12-13: StoredJK::contract per-call cost: fold what was written, bounded window (I73, backlog row 13)
 
 Starting point: the fourth scan (`audit/NEXT_W18.md`, candidate 1) found a contraction with every quartet screened
