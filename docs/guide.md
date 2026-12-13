@@ -127,11 +127,12 @@ inherits is C++20, the include directories and the OpenMP compile flag.
   `bite_point_potential_plan_create_with_budget(&plan, basis, budget_bytes, opts)` caps the bytes of the pair
   data (see section 14); `create` keeps all of them. There is no gradient data (no C entry for
   `contract_point_potential_gradient`).
-* **Derivative-engine screening.** `bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, pair_q, pair_qd, aux_q,
-  aux_qd, aux_capacity, opts)` returns the factors of `coulomb_3c_deriv_bounds` (section 8) for a caller's own
-  `bite_deriv_engine_coulomb_3c` loop: bound(k, P) = max(`pair_qd[k] aux_q[P]`, `pair_q[k] aux_qd[P]`). Pairs
-  may be listed in either index order; `pair_q`/`pair_qd` have `npair` entries, `aux_q`/`aux_qd` at least
-  `nshell(aux)` (capacity `aux_capacity`, size query with `NULL, 0`).
+* **Derivative-engine screening.** `bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, pair_q, pair_qd,
+  pair_capacity, aux_q, aux_qd, aux_capacity, opts)` returns the factors of `coulomb_3c_deriv_bounds` (section 8)
+  for a caller's own `bite_deriv_engine_coulomb_3c` loop: bound(k, P) = max(`pair_qd[k] aux_q[P]`,
+  `pair_q[k] aux_qd[P]`). Pairs may be listed in either index order. `pair_q`/`pair_qd` need at least `npair`
+  entries (capacity `pair_capacity`), `aux_q`/`aux_qd` at least `nshell(aux)` (capacity `aux_capacity`); a smaller
+  capacity gives `BITE_ERR_BUFFER_TOO_SMALL`, and `NULL, 0` is a size query.
 
 ## 3. Defining a basis
 
