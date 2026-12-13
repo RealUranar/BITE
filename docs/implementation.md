@@ -869,7 +869,7 @@ $$\partial_{C_x}(ab|c) = -\sum_{k,h}E[k][h][\mathrm{row}]\,W_1[f][k, h + e_x] .$
 
 The minus sign comes from the dependence of $R$ on $\mathbf P - \mathbf C$ (header of `deriv_fast_coulomb.cpp`). For $(a|b)$, every $R$ index is shifted by $e_x$ to give $\partial_{A_x}$, and $\partial_B = -\partial_A$.
 
-Source: `src/integrals/deriv_fast_coulomb.cpp` lines 548–557
+Source: `src/integrals/deriv_fast_coulomb.cpp` lines 564–573
 ```cpp
   if (outC) {
     // W1 is read through the shift map (no shifted copy); the C block of x and its translational partner

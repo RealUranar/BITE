@@ -450,6 +450,47 @@ void make_seeds(const ShellPairData& ab, const ShellPairData& c, double omega, i
   }
 }
 
+// ---- W1[col][k, 0..nhb1) of one bra primitive pair k from its R tensors Rj[j*ncc + cc][nh0] -----------------------
+// W1[cc*nf + f][k, h'] = sum over the ket groups (j, x) that contain f, in group order, of val * R[idx[h']], from
+// zero. NH > 0: nhb1 == NH at compile time (i76: the short h loops of bra orders 1..3 unrolled). Per element the same
+// multiplications and additions in the same order as the runtime-length loop, so the result is bit-identical.
+template <int NH>
+inline void w_accumulate(const KetTable& kt, int nj, int ncc, int nf, int nh0, int nhb1_rt, std::size_t ktot1,
+                         const int* idx_all, const double* Rj, double* Wk, double* __restrict gath) noexcept {
+  const int nhb1 = NH > 0 ? NH : nhb1_rt;
+  const double* kv = kt.val;
+  const int* kf = kt.f;
+  for (int col = 0; col < ncc * nf; ++col) {
+    double* __restrict wz = Wk + sz(col) * ktot1;
+    for (int h = 0; h < nhb1; ++h) wz[h] = 0.0;
+  }
+  int gi = 0;
+  for (int j = 0; j < nj; ++j) {
+    const KetTable::Group* grp = kt.groups[j];
+    const int ng = kt.ngroups[j];
+    for (int x = 0; x < ng; ++x, ++gi) {
+      const int gb = grp[x].begin, ge = grp[x].end;
+      const int* __restrict idx = idx_all + sz(gi) * sz(nhb1);
+      for (int cc = 0; cc < ncc; ++cc) {
+        const double* __restrict R = Rj + sz(j * ncc + cc) * sz(nh0);
+        double* Wc = Wk + sz(cc) * sz(nf) * ktot1;
+        if (ge - gb == 1) {
+          const double val = kv[gb];
+          double* __restrict dst = Wc + sz(kf[gb]) * ktot1;
+          for (int h = 0; h < nhb1; ++h) dst[h] += val * R[idx[h]];
+          continue;
+        }
+        for (int h = 0; h < nhb1; ++h) gath[h] = R[idx[h]];
+        for (int e = gb; e < ge; ++e) {
+          const double val = kv[e];
+          double* __restrict dst = Wc + sz(kf[e]) * ktot1;
+          for (int h = 0; h < nhb1; ++h) dst[h] += val * gath[h];
+        }
+      }
+    }
+  }
+}
+
 // ---- (ab|c) derivative core ---------------------------------------------------------------------------
 // base: plain pair (geometry, E for the ket shift); bra: derivative view of the same pair (L = base.L + 1,
 // rows nb = bra->nrows) or null; c: one-centre data. Writes
@@ -499,8 +540,6 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
   make_seeds(base, c, omega, L1, seeds, R2, T, sc, m2a, F, ws);
 
   const int* idx_all = plan.idx.data();
-  const double* kv = kt.val;
-  const int* kf = kt.f;
   const double Cx = c.A[0], Cy = c.A[1], Cz = c.A[2];
   for (int k = 0; k < npp; ++k) {
     const double PC[3] = {base.Px[k] - Cx, base.Py[k] - Cy, base.Pz[k] - Cz};
@@ -511,34 +550,11 @@ void core3(const ShellPairData& base, const ShellPairData* bra, const ShellPairD
         md::hermite_r_box(L1 - 2 * j, sd + sz(ci) * sz(ns), PC, Rj + sz(ci) * sz(nh0), S);
       }
     double* Wk = W1 + sz(k) * sz(nhb1);
-    for (int col = 0; col < ncol; ++col) {
-      double* __restrict wz = Wk + sz(col) * sz(ktot1);
-      for (int h = 0; h < nhb1; ++h) wz[h] = 0.0;
-    }
-    int gi = 0;
-    for (int j = 0; j < nj; ++j) {
-      const KetTable::Group* grp = kt.groups[j];
-      const int ng = kt.ngroups[j];
-      for (int x = 0; x < ng; ++x, ++gi) {
-        const int gb = grp[x].begin, ge = grp[x].end;
-        const int* __restrict idx = idx_all + sz(gi) * sz(nhb1);
-        for (int cc = 0; cc < ncc; ++cc) {
-          const double* __restrict R = Rj + sz(j * ncc + cc) * sz(nh0);
-          double* Wc = Wk + sz(cc) * sz(nf) * sz(ktot1);
-          if (ge - gb == 1) {
-            const double val = kv[gb];
-            double* __restrict dst = Wc + sz(kf[gb]) * sz(ktot1);
-            for (int h = 0; h < nhb1; ++h) dst[h] += val * R[idx[h]];
-            continue;
-          }
-          for (int h = 0; h < nhb1; ++h) gath[h] = R[idx[h]];
-          for (int e = gb; e < ge; ++e) {
-            const double val = kv[e];
-            double* __restrict dst = Wc + sz(kf[e]) * sz(ktot1);
-            for (int h = 0; h < nhb1; ++h) dst[h] += val * gath[h];
-          }
-        }
-      }
+    switch (nhb1) {  // compile-time h-loop length for bra orders 1..3 (i76); same operations, same order
+      case 4: w_accumulate<4>(kt, nj, ncc, nf, nh0, nhb1, sz(ktot1), idx_all, Rj, Wk, gath); break;
+      case 10: w_accumulate<10>(kt, nj, ncc, nf, nh0, nhb1, sz(ktot1), idx_all, Rj, Wk, gath); break;
+      case 20: w_accumulate<20>(kt, nj, ncc, nf, nh0, nhb1, sz(ktot1), idx_all, Rj, Wk, gath); break;
+      default: w_accumulate<0>(kt, nj, ncc, nf, nh0, nhb1, sz(ktot1), idx_all, Rj, Wk, gath); break;
     }
   }
   if (bra) {
