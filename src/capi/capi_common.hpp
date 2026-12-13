@@ -54,7 +54,9 @@ inline void require(bool ok, const char* msg) {
   if (!ok) fail(BITE_ERR_INVALID_ARGUMENT, msg);
 }
 
-/// Runs f; maps every exception to a status code and the message of bite_last_error().
+/// Runs f; maps every exception to a status code and the message of bite_last_error(). Sizes that cannot be
+/// represented (std::length_error, e.g. a vector beyond max_size() or a dimension beyond the 32-bit BLAS range, and
+/// std::bad_array_new_length) are argument errors; any other std::bad_alloc is BITE_ERR_OUT_OF_MEMORY.
 template <class F>
 int guard(F&& f) noexcept {
   try {
@@ -63,6 +65,12 @@ int guard(F&& f) noexcept {
   } catch (const Error& e) {
     last_error() = e.msg;
     return e.code;
+  } catch (const std::bad_array_new_length&) {  // derived from bad_alloc: a size that cannot exist, not low memory
+    last_error() = "size too large: array length not representable";
+    return BITE_ERR_INVALID_ARGUMENT;
+  } catch (const std::length_error& e) {  // a count or size beyond the representable / BLAS range
+    last_error() = std::string("size too large: ") + e.what();
+    return BITE_ERR_INVALID_ARGUMENT;
   } catch (const std::bad_alloc&) {
     last_error() = "out of memory";
     return BITE_ERR_OUT_OF_MEMORY;

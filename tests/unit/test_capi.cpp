@@ -15,6 +15,8 @@
 #include "common/molecules.hpp"
 #include "bite/bite.h"
 #include "bite/bite.hpp"
+#include "capi/capi_common.hpp"  // the status guard (internal)
+#include "drivers/linalg.hpp"     // la::blas_int
 
 using namespace bite;
 using namespace bite::testing;
@@ -1132,17 +1134,21 @@ TEST_CASE("capi: coulomb_3c_deriv_bounds equals the C++ bounds bit for bit; erro
         c.nthreads = nthreads;
         const Coulomb3cDerivBounds want = coulomb_3c_deriv_bounds(o, pairs, x, opt);
         Vec pq(pairs.size(), -1.0), pqd(pairs.size(), -1.0), aq(x.nshell(), -1.0), aqd(x.nshell(), -1.0);
-        REQUIRE(bite_coulomb_3c_deriv_bounds(co.h, cpairs.data(), np, cx.h, pq.data(), pqd.data(), aq.data(),
+        REQUIRE(bite_coulomb_3c_deriv_bounds(co.h, cpairs.data(), np, cx.h, pq.data(), pqd.data(), np, aq.data(),
                                              aqd.data(), nx, &c) == BITE_OK);
         CHECK(same(want.pair_q, pq));
         CHECK(same(want.pair_qd, pqd));
         CHECK(same(want.aux_q, aq));
         CHECK(same(want.aux_qd, aqd));
-        if (omega == 0.0 && nthreads == 0) {  // NULL options = defaults; a larger capacity is fine
-          Vec aq2(x.nshell() + 3, -1.0), aqd2(x.nshell() + 3, -1.0);
-          REQUIRE(bite_coulomb_3c_deriv_bounds(co.h, cpairs.data(), np, cx.h, pq.data(), pqd.data(), aq2.data(),
-                                               aqd2.data(), nx + 3, nullptr) == BITE_OK);
-          CHECK(same(want.pair_q, pq));
+        if (omega == 0.0 && nthreads == 0) {  // NULL options = defaults; larger capacities are fine
+          Vec aq2(x.nshell() + 3, -1.0), aqd2(x.nshell() + 3, -1.0), pq2(pairs.size() + 2, -1.0),
+              pqd2(pairs.size() + 2, -1.0);
+          REQUIRE(bite_coulomb_3c_deriv_bounds(co.h, cpairs.data(), np, cx.h, pq2.data(), pqd2.data(), np + 2,
+                                               aq2.data(), aqd2.data(), nx + 3, nullptr) == BITE_OK);
+          CHECK(std::memcmp(pq2.data(), want.pair_q.data(), pairs.size() * sizeof(double)) == 0);
+          CHECK(std::memcmp(pqd2.data(), want.pair_qd.data(), pairs.size() * sizeof(double)) == 0);
+          CHECK(pq2.back() == -1.0);
+          CHECK(pqd2.back() == -1.0);
           CHECK(std::memcmp(aq2.data(), want.aux_q.data(), x.nshell() * sizeof(double)) == 0);
           CHECK(std::memcmp(aqd2.data(), want.aux_qd.data(), x.nshell() * sizeof(double)) == 0);
           CHECK(aq2.back() == -1.0);
@@ -1167,10 +1173,29 @@ TEST_CASE("capi: coulomb_3c_deriv_bounds equals the C++ bounds bit for bit; erro
   const int64_t pr[] = {1, 0, 0, 3};
   Vec pq(2, 7.0), pqd(2, 7.0), aq(static_cast<std::size_t>(nsx), 7.0), aqd(aq.size(), 7.0);
   const Vec untouched_p = pq, untouched_a = aq;
+  int64_t pcap = 2;  // pair_capacity of call()
   auto call = [&](const bite_basis* orb, const int64_t* pairs, int64_t npair, const bite_basis* aux, double* q,
                   double* qd, double* xq, double* xqd, int64_t cap, const bite_exec_options* opts) {
-    return bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, q, qd, xq, xqd, cap, opts);
+    return bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, q, qd, pcap, xq, xqd, cap, opts);
   };
+  // pair outputs: capacity below npair (one short, zero = size query, negative), checked before the pair list
+  for (const int64_t c : {int64_t{1}, int64_t{0}, int64_t{-1}}) {
+    pcap = c;
+    CHECK(call(co.h, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+          BITE_ERR_BUFFER_TOO_SMALL);
+    CHECK(std::string(bite_last_error()).find("pair_q buffer too small") != std::string::npos);
+  }
+  pcap = 0;
+  CHECK(call(co.h, pr, 2, cx.h, nullptr, nullptr, aq.data(), aqd.data(), nsx, nullptr) == BITE_ERR_BUFFER_TOO_SMALL);
+  CHECK(call(co.h, nullptr, 2, cx.h, nullptr, nullptr, aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_BUFFER_TOO_SMALL);
+  // an absurd npair with a matching capacity: the pair list cannot be represented (std::length_error inside);
+  // BITE_ERR_INVALID_ARGUMENT "size too large", not BITE_ERR_INTERNAL, and no memory is touched
+  pcap = int64_t{1} << 62;
+  CHECK(call(co.h, pr, int64_t{1} << 62, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
+        BITE_ERR_INVALID_ARGUMENT);
+  CHECK(std::string(bite_last_error()).find("size too large") != std::string::npos);
+  pcap = 2;
   // NULL handles
   CHECK(call(nullptr, pr, 2, cx.h, pq.data(), pqd.data(), aq.data(), aqd.data(), nsx, nullptr) ==
         BITE_ERR_INVALID_ARGUMENT);
@@ -1238,4 +1263,19 @@ TEST_CASE("capi: coulomb_3c_deriv_bounds equals the C++ bounds bit for bit; erro
   // an empty pair list needs no pair arrays; it still returns the auxiliary factors
   REQUIRE(call(co.h, nullptr, 0, cx.h, nullptr, nullptr, aq.data(), aqd.data(), nsx, nullptr) == BITE_OK);
   CHECK(aq[0] > 0.0);
+}
+
+TEST_CASE("capi: the status guard maps unrepresentable sizes to BITE_ERR_INVALID_ARGUMENT, allocation failure to OOM") {
+  using bite::capi::guard;
+  using bite::capi::last_error;
+  CHECK(guard([] { throw std::length_error("vector::reserve"); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(last_error() == "size too large: vector::reserve");
+  CHECK(guard([] { throw std::bad_array_new_length(); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(last_error().find("size too large") == 0);
+  CHECK(guard([] { throw std::bad_alloc(); }) == BITE_ERR_OUT_OF_MEMORY);
+  CHECK(guard([] { throw std::invalid_argument("x"); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(guard([] { throw std::runtime_error("x"); }) == BITE_ERR_INTERNAL);
+  CHECK(guard([] { bite::la::blas_int(std::size_t{1} << 32, "n"); }) == BITE_ERR_INVALID_ARGUMENT);
+  CHECK(last_error().find("32-bit BLAS") != std::string::npos);
+  CHECK(guard([] {}) == BITE_OK);
 }

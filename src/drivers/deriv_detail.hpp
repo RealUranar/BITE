@@ -32,4 +32,9 @@ void coulomb_2c_gradient_matrix(const Basis& aux, const double* G, int natom, do
 /// std::invalid_argument unless every shell has 0 <= atom < natom (message names `what`).
 void check_gradient_atoms(const Basis& b, int natom, const char* what);
 
+/// Size check of the K part of ri_jk_gradient (ri_jk_gradient.cpp; separate so that tests reach it without
+/// allocating): nbf * naux (row stride of the half-transformed tensor), nbf^2 (bound of rank^2) and nk * nbf
+/// (bound of the combined rank R, nk = terms with ck != 0) must fit the 32-bit BLAS int; std::length_error otherwise.
+void ri_jk_check_blas_sizes(std::size_t nbf, std::size_t naux, std::size_t nk);
+
 }  // namespace bite::detail

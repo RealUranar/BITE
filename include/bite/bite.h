@@ -81,10 +81,11 @@ extern "C" {
 /* ---- status codes ------------------------------------------------------------------------ */
 typedef enum bite_status {
   BITE_OK = 0,
-  BITE_ERR_INVALID_ARGUMENT = 1, /* null pointer, wrong input length, bad l/order/index, inconsistent bases */
+  BITE_ERR_INVALID_ARGUMENT = 1, /* null pointer, wrong input length, bad l/order/index, inconsistent bases,
+                                    a count or size too large to represent (C++ std::length_error) */
   BITE_ERR_BUFFER_TOO_SMALL = 2, /* output capacity smaller than the required number of elements */
   BITE_ERR_IO = 3,               /* basis, ECP or StoredJK file could not be read or parsed, element missing */
-  BITE_ERR_OUT_OF_MEMORY = 4,
+  BITE_ERR_OUT_OF_MEMORY = 4,    /* an allocation failed (std::bad_alloc), or a memory budget is exceeded */
   BITE_ERR_INTERNAL = 5          /* any other failure */
 } bite_status;
 
@@ -512,14 +513,16 @@ BITE_API int bite_deriv_engine_coulomb_4c(bite_deriv_engine* e, const bite_basis
  * (rigorous up to rounding and underflow, see bite/derivatives.hpp). Skipping a triple when
  * |weight| * bound * sum|Gamma over the block| < threshold changes every gradient element by less than the
  * threshold per skipped triple. pairs[2*npair]: shell indices of orb in [0, nshell(orb)), in EITHER order (i < j
- * allowed, unlike the other pair lists) and any list order. Outputs: pair_q, pair_qd [npair] each (Q_ab, Qd_ab per
- * listed pair); aux_q, aux_qd (Q_P, Qd_P per auxiliary SHELL) with capacity aux_capacity entries each, which must be
- * >= nshell(aux) (else BITE_ERR_BUFFER_TOO_SMALL; aux_q = aux_qd = NULL with 0 is a size query). opts: omega (must
- * be the omega of the engine calls) and nthreads; screening fields are validated but not used. Orb and aux must have
- * the same angular type, shells l <= 9. No atom indices are involved. Nothing is written on failure. */
+ * allowed, unlike the other pair lists) and any list order. Outputs: pair_q, pair_qd (Q_ab, Qd_ab per listed pair)
+ * with capacity pair_capacity entries each, which must be >= npair; aux_q, aux_qd (Q_P, Qd_P per auxiliary SHELL)
+ * with capacity aux_capacity entries each, which must be >= nshell(aux). A smaller capacity gives
+ * BITE_ERR_BUFFER_TOO_SMALL (NULL with capacity 0 is a size query). opts: omega (must be the omega of the engine
+ * calls) and nthreads; screening fields are validated but not used. Orb and aux must have the same angular type,
+ * shells l <= 9. No atom indices are involved. Nothing is written on failure. */
 BITE_API int bite_coulomb_3c_deriv_bounds(const bite_basis* orb, const int64_t* pairs, int64_t npair,
-                                          const bite_basis* aux, double* pair_q, double* pair_qd, double* aux_q,
-                                          double* aux_qd, int64_t aux_capacity, const bite_exec_options* opts);
+                                          const bite_basis* aux, double* pair_q, double* pair_qd,
+                                          int64_t pair_capacity, double* aux_q, double* aux_qd,
+                                          int64_t aux_capacity, const bite_exec_options* opts);
 /* ===== end of derivatives ===================================================================== */
 
 /* ===== contracted drivers (bite/density_fitting.hpp, bite/fock.hpp) ======================= *

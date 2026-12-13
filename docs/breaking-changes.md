@@ -22,6 +22,15 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ## Not yet released (after 808ff6a)
 
+- C ABI status codes: a `std::length_error` (a count or size that cannot be represented, e.g. `npair`, `ncharge`
+  or `natoms_list` near 2^62, or a dimension beyond the 32-bit BLAS range) and `std::bad_array_new_length` now give
+  `BITE_ERR_INVALID_ARGUMENT` with a message starting `size too large:`; before, `std::length_error` gave
+  `BITE_ERR_INTERNAL` and `std::bad_array_new_length` `BITE_ERR_OUT_OF_MEMORY`. A real allocation failure is still
+  `BITE_ERR_OUT_OF_MEMORY`. What to change on your side: nothing, unless you test for `BITE_ERR_INTERNAL` on such
+  inputs. C++: `ri_jk_gradient` throws `std::length_error` before any work when nbf x naux, nbf^2 or (terms with
+  ck != 0) x nbf exceeds INT_MAX (before, a product above 2^32 could wrap to a wrong positive BLAS dimension), and
+  the point-potential value paths check a shell pair's primitive pairs x Hermite functions like the gradient
+  paths do; results for accepted inputs are bit-identical.
 - Thread counts are bounded: `ExecOptions::nthreads` (C: `bite_exec_options::nthreads`), the `nthreads` argument of
   the `fourier.hpp` functions and `DensityFitter`'s `metric_threads` must be `<= bite::max_nthreads = 4096`, else
   `std::invalid_argument` (C API: `BITE_ERR_INVALID_ARGUMENT`), in every build (also `BITE_OPENMP=OFF`). Before,

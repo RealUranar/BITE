@@ -76,6 +76,11 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr int kHessianShifts[][3] = {{2, 0, 0}, {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}};
 
 inline size_t sz(int n) { return static_cast<size_t>(n); }
+/// The value paths pass nprim * nherm of a pair to the BLAS (gemv rows, gemm k); the gradient paths check the same
+/// product of their derivative pair data where they build it.
+inline void check_blas_rows(const kernel::ShellPairData& d, const char* what) {
+  la::blas_int(sz(d.nprim), sz(d.nherm), what);
+}
 inline size_t packed(size_t i, size_t j) { return i * (i + 1) / 2 + j; }
 
 struct PairInfo {
@@ -167,6 +172,7 @@ void run(const Basis& basis, size_t npts, const double* pts, const double* F, do
       const PairInfo& p = pairs[c0 + q];
       if (!pd[q]) {
         own[q] = kernel::make_shell_pair_data(S.v[p.i], S.v[p.j], S.ang, *arena[static_cast<size_t>(st.tid)]);
+        check_blas_rows(own[q], "bite::point_potential: shell pair nprim * nherm");
         pd[q] = &own[q];
       }
       if constexpr (contracted_hessian) {
@@ -599,6 +605,7 @@ PointPotentialPlan::Impl::Impl(const Basis& b, bool with_gradient, const ExecOpt
     if (capped) store[k] = Workspace(est_doubles(k));
     Workspace& ws = store[capped ? k : static_cast<size_t>(st.tid)];
     pd[k] = kernel::make_shell_pair_data(S.v[i], S.v[j], S.ang, ws);
+    check_blas_rows(pd[k], "bite::PointPotentialPlan: shell pair nprim * nherm");
     if (with_gradient) {
       deriv[k] = kernel::make_deriv_pair(S.v[i], S.v[j], S.ang, kGradNeed, ws).dab;
       if (detail::result_size({sz(deriv[k].nprim), sz(deriv[k].nherm)}) > sz(std::numeric_limits<int>::max()))

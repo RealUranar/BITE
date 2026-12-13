@@ -14,13 +14,34 @@
 // state is never changed). Callers inside their own parallel regions pass 1. Accelerate uses its temporary
 // single-threaded setting on macOS 15 and later. OpenBLAS uses the caller's existing thread settings.
 //
-// Sizes are int (LP64 BLAS); the wrappers throw std::invalid_argument for negative sizes.
+// Sizes are int (LP64 BLAS); the wrappers throw std::invalid_argument for negative sizes. A caller that
+// derives a size, leading dimension or product of sizes from size_t converts it with blas_int(), which throws
+// instead of wrapping to a wrong (possibly positive) int.
 #pragma once
 
 #include <cstddef>
+#include <limits>
+#include <stdexcept>
 #include <string>
 
 namespace bite::la {
+
+/// `n` as the int of the LP64 BLAS / LAPACK interface. Throws std::length_error naming `what` if n > INT_MAX.
+inline int blas_int(std::size_t n, const char* what) {
+  if (n > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    throw std::length_error(std::string(what) + " = " + std::to_string(n) +
+                            " exceeds the 32-bit BLAS integer range (2147483647)");
+  return static_cast<int>(n);
+}
+
+/// The product a * b as a BLAS int (no overflow in the product either); std::length_error naming `what` if
+/// a * b > INT_MAX.
+inline int blas_int(std::size_t a, std::size_t b, const char* what) {
+  if (b != 0 && a > static_cast<std::size_t>(std::numeric_limits<int>::max()) / b)
+    throw std::length_error(std::string(what) + " = " + std::to_string(a) + " x " + std::to_string(b) +
+                            " exceeds the 32-bit BLAS integer range (2147483647)");
+  return static_cast<int>(a * b);
+}
 
 /// true if the MKL path is compiled in.
 bool have_mkl() noexcept;

@@ -527,13 +527,15 @@ int bite_coulomb_4c_hessian(const bite_basis* orb, const int64_t* shell_atom, in
 
 // ---- element bounds for a caller's bite_deriv_engine_coulomb_3c loop (bite::coulomb_3c_deriv_bounds) ----------
 int bite_coulomb_3c_deriv_bounds(const bite_basis* orb, const int64_t* pairs, int64_t npair, const bite_basis* aux,
-                                 double* pair_q, double* pair_qd, double* aux_q, double* aux_qd, int64_t aux_capacity,
-                                 const bite_exec_options* opts) {
+                                 double* pair_q, double* pair_qd, int64_t pair_capacity, double* aux_q, double* aux_qd,
+                                 int64_t aux_capacity, const bite_exec_options* opts) {
   return guard([&] {
     const bite::Basis& o = B(orb, "orb");
     const bite::Basis& x = B(aux, "aux");
     const bite::ExecOptions op = exec_of(opts);
     const std::size_t np = count(npair, "npair");
+    check_out(pair_q, pair_capacity, np, "pair_q buffer");
+    check_out(pair_qd, pair_capacity, np, "pair_qd buffer");
     if (mul(np, 2) != 0) require(pairs != nullptr, "pairs is NULL");
     std::vector<bite::ShellPair> list;
     list.reserve(np);
@@ -546,7 +548,6 @@ int bite_coulomb_3c_deriv_bounds(const bite_basis* orb, const int64_t* pairs, in
               "shell index exceeds the supported range");
       list.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)});
     }
-    if (np != 0) require(pair_q != nullptr && pair_qd != nullptr, "pair_q / pair_qd is NULL");
     check_out(aux_q, aux_capacity, x.nshell(), "aux_q buffer");
     check_out(aux_qd, aux_capacity, x.nshell(), "aux_qd buffer");
     const bite::Coulomb3cDerivBounds b = bite::coulomb_3c_deriv_bounds(o, list, x, op);

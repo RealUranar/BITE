@@ -127,11 +127,12 @@ inherits is C++20, the include directories and the OpenMP compile flag.
   `bite_point_potential_plan_create_with_budget(&plan, basis, budget_bytes, opts)` caps the bytes of the pair
   data (see section 14); `create` keeps all of them. There is no gradient data (no C entry for
   `contract_point_potential_gradient`).
-* **Derivative-engine screening.** `bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, pair_q, pair_qd, aux_q,
-  aux_qd, aux_capacity, opts)` returns the factors of `coulomb_3c_deriv_bounds` (section 8) for a caller's own
-  `bite_deriv_engine_coulomb_3c` loop: bound(k, P) = max(`pair_qd[k] aux_q[P]`, `pair_q[k] aux_qd[P]`). Pairs
-  may be listed in either index order; `pair_q`/`pair_qd` have `npair` entries, `aux_q`/`aux_qd` at least
-  `nshell(aux)` (capacity `aux_capacity`, size query with `NULL, 0`).
+* **Derivative-engine screening.** `bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, pair_q, pair_qd,
+  pair_capacity, aux_q, aux_qd, aux_capacity, opts)` returns the factors of `coulomb_3c_deriv_bounds` (section 8)
+  for a caller's own `bite_deriv_engine_coulomb_3c` loop: bound(k, P) = max(`pair_qd[k] aux_q[P]`,
+  `pair_q[k] aux_qd[P]`). Pairs may be listed in either index order. `pair_q`/`pair_qd` need at least `npair`
+  entries (capacity `pair_capacity`), `aux_q`/`aux_qd` at least `nshell(aux)` (capacity `aux_capacity`); a smaller
+  capacity gives `BITE_ERR_BUFFER_TOO_SMALL`, and `NULL, 0` is a size query.
 
 ## 3. Defining a basis
 
@@ -598,6 +599,7 @@ block above the screening threshold (all pairs with screening off); `pair_blocks
 | `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0, non-finite or above `max_exponent(l)` = 10^(15 - l), wrong coefficient count, non-positive contraction norm: the message names the shell index); `omega` NaN, infinite or `|omega| > max_abs_omega` (1e100) in a Coulomb-class call; NaN screening threshold with screening enabled; `nthreads` (or `metric_threads`) above `max_nthreads` (4096); bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
 | `std::runtime_error` | unreadable or malformed basis-set file (with the line number); `Solver::Cholesky` on a metric that is not numerically positive definite |
 | `std::out_of_range` | element not in the `BasisSet` (`make_basis`), unknown `Z` in `element_symbol` |
+| `std::length_error` | a size that cannot be represented: a tensor beyond the addressable size (`coulomb_4c` with nbf > 65535), a dimension or product of dimensions beyond the 32-bit BLAS integer range (`ri_jk_gradient`: nbf x naux, nbf^2, K terms x nbf; `mo_eri`; one shell pair's primitive pairs x Hermite functions), a count beyond `std::vector::max_size()`; thrown before the work starts |
 | `std::bad_alloc` | tensors or workspaces too large |
 
 A failed driver leaves its output buffer in an unspecified state. Printed examples:
@@ -605,9 +607,12 @@ A failed driver leaves its output buffer in an unspecified state. Printed exampl
 have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for element Z=60`.
 
 **C ABI.** No exception crosses it. Every function returns an `int`: `BITE_OK` (0),
-`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `BITE_ERR_BUFFER_TOO_SMALL` (2),
-`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4),
-`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `bite_last_error()` returns the message
+`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases; also a count or
+size too large to represent, i.e. `std::length_error` and `std::bad_array_new_length`, message prefixed `size too large:`), `BITE_ERR_BUFFER_TOO_SMALL` (2),
+`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4: an allocation failed,
+or a memory budget is exceeded),
+`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky; up to integration-w16 also a `std::length_error`, for example from an absurd
+`npair` or `ncharge` such as 2^62). After a failure, `bite_last_error()` returns the message
 of the **calling thread** (valid until the next bite call on that thread; never NULL). It is the only
 error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
 `*_destroy(NULL)` is fine. Capacities and lengths are checked as described in section 2.1; the engine
@@ -766,7 +771,11 @@ the budget, the same pairs for every thread count) and each call builds the othe
 a plan. Both ways use the same builder, so the results are bit-identical to the unlimited plan for every budget
 (0 keeps none, the time is then about that of the calls without a plan); only the time grows, in proportion to
 the rebuilt share. `memory_bytes()` is the size actually held: the pair data (at most `budget_bytes`) plus the
-pair envelopes, which are always kept. With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
+pair envelopes, which are always kept. An unlimited plan builds its pair data in one growing arena per build thread
+(`opt.nthreads` of the constructor), each with its own block slack, so its `memory_bytes()` grows with that thread
+count: four waters / def2-SVP hold 3.96 MB built with 1 thread, 3.83 MB with 8, 4.75 MB with 32, 10.5 MB with 96
+(results identical). Build with fewer threads or set `budget_bytes` (one workspace per pair, the same size for every thread count) to bound
+it. With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
 (fresh memory). Build a new plan when the geometry changes. With the plan, a one-point call takes 0.52 of the time
 without it, an 8-point call 0.59, a 64-point call 0.86 and a 512-point call 0.98 (benzene / def2-SVP, one
 thread; `docs/benchmarks.md`, issue #29). From C: `bite_point_potential_plan_create`, `_evaluate`, `_contract`,

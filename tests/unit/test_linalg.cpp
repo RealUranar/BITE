@@ -6,11 +6,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include "common/portable_random.hpp"
 #include <vector>
 
+#include "drivers/deriv_detail.hpp"
 #include "drivers/linalg.hpp"
 
 using namespace bite;
@@ -342,4 +345,40 @@ TEST_CASE("linalg: fixed-tile Cholesky and inverse transpose are correct and hav
   const Vec Z = {1.0, 0.0, 2.0, 0.0};  // zero diagonal element
   Vec XZ(4);
   CHECK(la::inverse_transpose_lower_fixed(2, Z.data(), XZ.data(), 2) == 2);
+}
+
+TEST_CASE("linalg: blas_int converts or throws, never wraps; ri_jk_gradient checks its BLAS sizes up front") {
+  constexpr std::size_t imax = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  CHECK(la::blas_int(std::size_t{0}, "n") == 0);
+  CHECK(la::blas_int(imax, "n") == std::numeric_limits<int>::max());
+  CHECK_THROWS_AS(la::blas_int(imax + 1, "n"), std::length_error);
+  CHECK(la::blas_int(46340, 46340, "n^2") == 46340 * 46340);
+  CHECK(la::blas_int(imax, 1, "n") == std::numeric_limits<int>::max());
+  CHECK(la::blas_int(0, std::numeric_limits<std::size_t>::max(), "0 x huge") == 0);
+  CHECK_THROWS_AS(la::blas_int(46341, 46341, "n^2"), std::length_error);
+  // a product that would wrap to a small positive int (2^32 + 2^16 -> 2^16) or overflow size_t is refused
+  CHECK_THROWS_AS(la::blas_int(std::size_t{1} << 16, (std::size_t{1} << 16) + 1, "wrap"), std::length_error);
+  CHECK_THROWS_AS(la::blas_int(std::size_t{1} << 40, std::size_t{1} << 40, "overflow"), std::length_error);
+  try {
+    la::blas_int(std::size_t{100000}, std::size_t{30000}, "bite::x: nbf * naux");
+    FAIL("no exception");
+  } catch (const std::length_error& e) {
+    const std::string m = e.what();
+    CHECK(m.find("bite::x: nbf * naux") != std::string::npos);
+    CHECK(m.find("100000 x 30000") != std::string::npos);
+    CHECK(m.find("32-bit BLAS") != std::string::npos);
+  }
+  // ri_jk_gradient: nbf * naux (row stride of H), nbf^2 (rank^2), nk * nbf (combined rank); nothing is allocated
+  CHECK_NOTHROW(detail::ri_jk_check_blas_sizes(1000, 5000, 4));
+  CHECK_NOTHROW(detail::ri_jk_check_blas_sizes(100000, 30000, 0));  // no K term: the K part does not run
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(100000, 30000, 1), std::length_error);   // 3e9 > 2^31 - 1
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(65536, 65537, 1), std::length_error);    // 2^32 + 2^16 would wrap
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(50000, 10, 1), std::length_error);       // nbf^2 > 2^31 - 1
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(1000, 10, 3000000), std::length_error);  // nk * nbf
+  try {
+    detail::ri_jk_check_blas_sizes(100000, 30000, 1);
+    FAIL("no exception");
+  } catch (const std::length_error& e) {
+    CHECK(std::string(e.what()).find("ri_jk_gradient: nbf * naux") != std::string::npos);
+  }
 }
