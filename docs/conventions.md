@@ -64,8 +64,9 @@ are *not* orthogonalised. A contracted function with non-positive norm is reject
 `coefficients.size() == ncontr * nprim`, exponents finite, `> 0` and `<= max_exponent(l) = 10^(15 - l)` (above it
 the four-centre kernels overflow for some shell combinations), coefficients and centre finite.
 `Engine` and `DerivEngine` repeat the exponent rule (finite, `> 0`) and the centre rule for a `ShellView` built by
-hand (not the `max_exponent` limit and not the coefficients): such a view used to reach the kernels and, with
-`omega < 0`, could crash in the erfc Boys function.
+hand only for their cached shells (`a`, `b` of `coulomb(a,b,c[,d])` and `overlap_3c`, `a` of `Engine::coulomb(a,b)`;
+checked on a cache miss, so at no per-call cost). Elsewhere such a view is not detected and gives NaN / inf (or
+meaningless finite) blocks; with `omega < 0` it used to crash in the erfc Boys function, which is now NaN-safe.
 
 ## 3. Component orderings
 

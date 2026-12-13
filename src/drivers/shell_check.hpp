@@ -2,18 +2,15 @@
 //
 // Basis validates every shell once, at construction (exponents finite, > 0 and <= max_exponent(l), coefficients
 // and centre finite; bite/basis.hpp). Engine and DerivEngine take a ShellView per call and the view can be built by
-// hand, so they repeat the part of that rule the kernels need: every exponent finite and > 0 and the centre finite,
-// else std::invalid_argument naming the engine, the shell argument and the value. Such a view used to reach the
-// kernels: with omega < 0 a zero, NaN or infinite exponent or a NaN centre could crash in the erfc Boys function
-// (math::erfcx, NaN table index; erfcx itself is NaN-safe now), and zero, negative or non-finite values gave
-// inf / NaN blocks. Not repeated here: the upper limit max_exponent(l) (above it results degrade to NaN, nothing
-// crashes) and the coefficients (a NaN propagates).
-//
-// Cost: an engine checks a shell where it sets up the shell's data. For shells whose pair / one-centre data are
-// cached across calls (a, b of coulomb(a,b,c[,d]) and overlap_3c, a of coulomb(a,b)) that is the cache-miss path:
-// a hit means the shell equals, value by value, one checked before. The other shells are set up on every call and
-// are checked on every call: nprim + 3 compares, measured at 1-4 % of the cheapest blocks (an s-s overlap of
-// about 200 ns, an (ss|ss) block) and not measurable for the others (i72).
+// hand. They repeat the part of that rule the kernels need (every exponent finite and > 0, the centre finite, else
+// std::invalid_argument naming the engine, the shell argument and the value) only where it costs nothing per call:
+// in the cache-miss paths of the cached shells (a, b of coulomb(a,b,c[,d]) and overlap_3c, a of coulomb(a,b)).
+// A hit means the shell equals, value by value, one checked before. The other shells (the one-electron classes,
+// the derivative two-centre classes, c / d, b of coulomb(a,b), the Engine's segmented (ss|s) path at omega = 0)
+// are not checked: a per-call check measured 1-4 % on the cheapest blocks (i72). An invalid value there gives
+// NaN / inf blocks (or meaningless finite numbers, e.g. a zero exponent in the one-electron classes); it no longer
+// crashes: math::erfcx, where a NaN argument from such a view (omega < 0) used to index its table out of range, is
+// NaN-safe. Not repeated here either: max_exponent(l) and the coefficients.
 #pragma once
 
 #include <cfloat>
@@ -36,7 +33,7 @@ namespace bite::drv {
                                         : " is invalid; the centre must be finite"));
 }
 
-// out of line, so the check inlined at every engine call stays a few instructions and one branch
+// out of line: the inlined check stays a few instructions and one branch
 [[noreturn]] BITE_NOINLINE inline void throw_first_bad_shell_value(const ShellView& s, const char* who,
                                                                    const char* name) {
   for (int p = 0; p < s.nprim; ++p)

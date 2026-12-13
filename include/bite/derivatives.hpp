@@ -106,8 +106,8 @@
 namespace bite {
 
 /// Per-thread shell-block derivative engine (same rules as Engine: not thread-safe, spans valid until the
-/// next computing call on the same engine, one per thread; a ShellView with an exponent <= 0 or not finite, or a
-/// centre that is not finite, throws std::invalid_argument before any kernel runs).
+/// next computing call on the same engine, one per thread; an exponent <= 0 or not finite, or a non-finite centre,
+/// throws std::invalid_argument for a and b of coulomb(a,b,c[,d]) and overlap_3c, elsewhere it is not checked).
 class DerivEngine {
  public:
   explicit DerivEngine(Angular angular);

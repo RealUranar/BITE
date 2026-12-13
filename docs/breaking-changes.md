@@ -23,16 +23,18 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 ## Not yet released (after 808ff6a)
 
 - `Engine` and `DerivEngine` reject a hand-built `ShellView` (one not taken from a `Basis`) whose exponent is zero,
-  negative, NaN or infinite, or whose centre has a non-finite coordinate: `std::invalid_argument` naming the engine,
-  the shell argument and the value, before any kernel runs. **Input that was accepted before is now rejected.**
-  Before, such a view was computed: with omega < 0 a zero, NaN or infinite exponent or a NaN centre could crash the
-  process (SIGSEGV in the erfc Boys function), elsewhere the block held inf / NaN (or, for a zero exponent in the
-  one-electron classes, finite numbers without meaning). Views from a `Basis` are not affected (`Basis` rejects these
-  values already), and neither are the C API (its shells always come from a `bite_basis`) and the drivers that take a
-  `Basis`. Results for accepted input are bit-identical. Also (no interface change): a NaN that reaches the erfc Boys
-  function from other input, e.g. a NaN point of `point_potential` / `point_potential_hessian` /
-  `contract_point_potential` with omega < 0, now gives NaN in that point's rows, as with omega >= 0, instead of
-  crashing. What to change on your side: nothing, unless you pass such hand-built views to the engines.
+  negative, NaN or infinite, or whose centre has a non-finite coordinate, when it is a cached shell: `a` and `b` of
+  `coulomb(a,b,c)`, `coulomb(a,b,c,d)` and `overlap_3c` (both engines) and `a` of `Engine::coulomb(a,b)`. They throw
+  `std::invalid_argument` naming the engine, the shell argument and the value, before any kernel runs (checked on a
+  cache miss, also after an in-place edit of the caller's buffer). **Input that was accepted before is now rejected**
+  in these positions; before, it was computed (inf / NaN blocks, or with omega < 0 a crash). In every other position
+  (the one-electron classes, `DerivEngine::coulomb(a,b)`, `b` of `Engine::coulomb(a,b)`, `c` / `d`) such a view is
+  still not detected: it now gives NaN / inf (or meaningless finite) blocks where with omega < 0 a zero, NaN or
+  infinite exponent or a NaN centre used to crash the process (SIGSEGV in the erfc Boys function, now NaN-safe). The
+  same fix makes a NaN point of `point_potential` / `point_potential_hessian` / `contract_point_potential` with omega
+  < 0 give NaN rows, as with omega >= 0, instead of crashing. Views from a `Basis`, the C API (its shells always come
+  from a `bite_basis`) and the drivers that take a `Basis` are not affected; results for accepted input are
+  bit-identical. What to change on your side: nothing, unless you pass such hand-built views to the engines.
 - C ABI status codes: a `std::length_error` (a count or size that cannot be represented, e.g. `npair`, `ncharge`
   or `natoms_list` near 2^62, or a dimension beyond the 32-bit BLAS range) and `std::bad_array_new_length` now give
   `BITE_ERR_INVALID_ARGUMENT` with a message starting `size too large:`; before, `std::length_error` gave
