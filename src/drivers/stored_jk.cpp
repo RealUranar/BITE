@@ -1076,11 +1076,13 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     m.peak = 0;
   }
   // window on the chunks started ahead of the in-order fold (decides only WHEN a chunk runs): at most buffer_bytes
-  // of chunk buffers as in build_jk, and at most two chunks per thread, so that fast (screened) chunks do not run
-  // far ahead of the fold and each take a fresh buffer
+  // of chunk buffers as in build_jk, and at most 16 MiB of them or two chunks per thread (the larger), so that fast
+  // (screened) chunks do not run far ahead of the fold and each take a fresh buffer; small buffers (small bases)
+  // are not held back (with two chunks per thread alone, J of water cc-pVTZ at 8 threads took 1.26 times as long)
   const size_t buf_bytes = std::max<size_t>(1, (lenJ + lenK) * sizeof(double));
-  const size_t window =
-      std::clamp<size_t>(opt.buffer_bytes / buf_bytes, 1, 2 * static_cast<size_t>(drv::resolve_threads(nt_run)));
+  const size_t ahead =
+      std::max<size_t>(2 * static_cast<size_t>(drv::resolve_threads(nt_run)), (size_t{16} << 20) / buf_bytes);
+  const size_t window = std::clamp<size_t>(opt.buffer_bytes / buf_bytes, 1, ahead);
   auto chunk_body = [&](size_t c) {
     ValueWindow win(m);
     // block (p, q) of this chunk; streaming reads whole blocks from (p, q) on, in file order, when it is not in the window
