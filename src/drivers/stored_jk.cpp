@@ -7,15 +7,18 @@
 // Contraction: build_jk's quartet update over the stored blocks, chunks = fixed ranges of bra rows (from the
 // stored sizes only), per-chunk buffers folded in chunk order -> bit-identical for every thread count. Only the parts
 // of a chunk buffer the chunk can write (J of its bra pairs and ket prefixes, K rows of its bra shells) are folded,
-// and the folder clears them (PartFold); new buffers are allocated outside the fold's lock.
+// and the folder clears them (PartFold); new buffers are allocated outside the fold's lock. The element-wise final
+// steps (unpacking J, symmetrising J and K) run over the threads.
 // Quartets whose four shells have 1, 3 or 5 functions (s, p, spherical d) run a kernel compiled for that
 // shape (81 instantiations: block sums in registers, one update of J / K per block, FMA where available);
 // the others the general per-element update.
 // With one symmetric density in memory a bra row runs in row_one: the same arithmetic with independent
-// accumulators in four-double vector lanes, the screening test first over the row's kets; on x86-64 CPUs with
-// AVX-512 an x86-64-v4 clone of it (chosen once by CPUID; bit-identical). The value store has 3 doubles of
-// padding for the whole-vector loads at block ends. Kets stay in Schwarz order (grouping them by shape inside
-// segments of 64 kets was 1.2 times slower: locality of the J / K / D accesses of consecutive kets).
+// accumulators in four-double vector lanes, the screening test first over the row's kets (four at a time; skipped
+// for a row whose weakest ket passes with the bra weight alone), the kernels reading one precomputed record per
+// ket (KetRec); on x86-64 CPUs with AVX-512 an x86-64-v4 clone of it (chosen once by CPUID; bit-identical). The
+// value store has 3 doubles of padding for the whole-vector loads at block ends. Kets stay in Schwarz order
+// (grouping them by shape inside segments of 64 kets was 1.2 times slower: locality of the J / K / D accesses of
+// consecutive kets; I70 found the same for whole rows and segments of 16).
 #include "bite/stored_jk.hpp"
 
 #include <algorithm>
@@ -545,13 +548,19 @@ inline void dispatch_shape(size_t key, F& f) {
 #undef BITE_SJK_L
 }
 
+/// What the kernels need of ket pair q, built once per contraction: block offset cum[q], first functions of its
+/// shells, shape (kshape). The screening pass copies the records of the kets that pass, so a kernel reads one
+/// record instead of the pair, the shell offsets and cum (a dependent chain right after the shape jump).
+struct KetRec {
+  uint32_t cq, ok, ol, shape;
+};
+
 /// One bra row of the single-density in-memory path (see row_one): everything the ket loop reads, resolved once
 /// per row instead of through the contraction's captures per quartet.
 struct RowCtx {
   const double* v0;         // stored values of the row; ket block q at v0 + f_p * cum[q]
-  const uint64_t* cum;      // pair-packed offsets
+  const KetRec* krec;       // ket pair q: cum[q], first functions, shape
   const PairIJ* pairs;      // kept shell pairs
-  const size_t* off;        // first function of each shell
   const double* qv;         // Schwarz factors of the pairs
   const double* Dpair;      // screening: Dmax of the ket pair (J)
   const double* Mp;         // screening: max(Dmax[i][k], Dmax[j][k]) per shell k (K)
@@ -563,7 +572,7 @@ struct RowCtx {
   const double* D;          // density (n x n)
   double* Kacc;             // K accumulator of the chunk (n x n)
   size_t n, oi, oj;         // nbf, first function of the bra shells
-  uint32_t* keep;           // scratch: the kets of the row that pass the screening test
+  KetRec* keep;             // scratch: the kets of the row that pass the screening test
 };
 
 /// Kets q, q+1, ... of one bra row of shape FI x FJ, up to `end` or the first ket whose shape is not compiled
@@ -572,8 +581,10 @@ struct RowCtx {
 /// (bit-identical): the same operations on every accumulator in the same order, with independent accumulators in
 /// the lanes of four-double vectors (J: the four partial sums of the dot product, four bra rows' sums at a time, the
 /// column sums over c d; K: K[a][d], K[b][d] over d, K[a][c], K[b][c] over c). The screening test runs over the
-/// whole ket range first (no branch per ket) and the kernels over the kets that pass. The row data is resolved once
-/// per row and the ket shape switch is a jump per quartet into kernels inlined here.
+/// whole ket range first (no branch per ket; four kets at a time in vector lanes, the same comparisons per lane)
+/// and the kernels over the records of the kets that pass; r.scr is false for a row whose kets all pass (then no
+/// test at all). The row data is resolved once per row and the ket shape switch is a jump per quartet into
+/// kernels inlined here.
 template <size_t FI, size_t FJ>
 BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshape, size_t q, size_t end) {
   constexpr size_t FP = FI * FJ;
@@ -584,10 +595,9 @@ BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshap
   double* const Jb = wantJ ? r.Jacc + r.cp : nullptr;
   const double* const Dd = r.D;
   double* const Ka = r.Kacc;
-  auto quartet = [&]<size_t FK, size_t FL>(size_t k) BITE_SJK_ALWAYS_INLINE {
+  auto quartet = [&]<size_t FK, size_t FL>(const KetRec& kr) BITE_SJK_ALWAYS_INLINE {
     constexpr size_t SKL = FK * FL;
-    const PairIJ ket = r.pairs[k];  // screened by the caller
-    const size_t ok = r.off[ket.i], ol = r.off[ket.j], cq = static_cast<size_t>(r.cum[k]);
+    const size_t ok = kr.ok, ol = kr.ol, cq = kr.cq;  // screened by the caller
     const double* v = r.v0 + FP * cq;
     if (wantJ) {
       const double* Dk = r.Dp + cq;
@@ -740,8 +750,8 @@ BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshap
       for (size_t dd = 0; dd < FL; ++dd) Kr[ol + dd] += kbd(b, dd);
     }
   };
-  auto one_ket = [&](size_t k) BITE_SJK_ALWAYS_INLINE {
-    switch (kshape[k]) {
+  auto one_ket = [&](const KetRec& k) BITE_SJK_ALWAYS_INLINE {
+    switch (k.shape) {
       case 0: quartet.template operator()<1, 1>(k); break;
       case 1: quartet.template operator()<1, 3>(k); break;
       case 2: quartet.template operator()<1, 5>(k); break;
@@ -756,18 +766,47 @@ BITE_SIMD_INLINE size_t row_one_body(const RowCtx& r, const unsigned char* kshap
   };
   size_t e = q;
   if (!scr) {
-    for (; e < end && kshape[e] != 255; ++e) one_ket(e);
+    for (; e < end && kshape[e] != 255; ++e) one_ket(r.krec[e]);
     return e;
   }
   // the screening test of the per-quartet path, for every ket first, then the kernels for the kets that pass
-  uint32_t* const keep = r.keep;
+  KetRec* const keep = r.keep;
   size_t nk = 0;
-  for (; e < end && kshape[e] != 255; ++e) {
+  size_t stop = e;
+  while (stop < end && kshape[stop] != 255) ++stop;
+#if defined(__clang__) || defined(__GNUC__)
+  {
+    // per lane exactly the scalar test below (std::max(a, b) = a < b ? b : a, std::min(1, w) = w < 1 ? w : 1,
+    // qp * qv first): the same decisions, also for NaN
+    const v4d vwb = v4_set1(wb), vqp = v4_set1(qp), one = v4_set1(1.0), vtau = v4_set1(tau);
+    for (; e + 4 <= stop; e += 4) {
+      v4d w = v4_set1(0.0);
+      if (wantJ) {
+        const v4d dp = v4_load(r.Dpair + e);
+        w = vwb < dp ? dp : vwb;
+      }
+      if (wantK) {
+        const PairIJ k0 = r.pairs[e], k1 = r.pairs[e + 1], k2 = r.pairs[e + 2], k3 = r.pairs[e + 3];
+        const v4d mi = v4_make(r.Mp[k0.i], r.Mp[k1.i], r.Mp[k2.i], r.Mp[k3.i]);
+        const v4d mj = v4_make(r.Mp[k0.j], r.Mp[k1.j], r.Mp[k2.j], r.Mp[k3.j]);
+        w = w < mi ? mi : w;
+        w = w < mj ? mj : w;
+      }
+      const v4d t = vqp * v4_load(r.qv + e) * (w < one ? w : one);
+      const auto fail = t < vtau;
+      for (size_t l = 0; l < 4; ++l) {
+        keep[nk] = r.krec[e + l];
+        nk += fail[l] ? 0 : 1;
+      }
+    }
+  }
+#endif
+  for (; e < stop; ++e) {
     const PairIJ ket = r.pairs[e];
     double w = 0.0;
     if (wantJ) w = std::max(wb, r.Dpair[e]);
     if (wantK) w = std::max(std::max(w, r.Mp[ket.i]), r.Mp[ket.j]);
-    keep[nk] = static_cast<uint32_t>(e);
+    keep[nk] = r.krec[e];
     nk += qp * r.qv[e] * std::min(1.0, w) < tau ? 0 : 1;
   }
   for (size_t i = 0; i < nk; ++i) one_ket(keep[i]);
@@ -952,16 +991,19 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
 
   // One symmetric density with the values in memory: rows of compiled shapes go through row_one (same arithmetic).
   // shortcut: several densities, non-symmetric ones and streamed values keep the per-run kernels below
-  const bool one = m.file.empty() && ndens == 1 && ndk == 1;
+  // (KetRec holds cum and function offsets in 32 bits: always true for a store that fits in memory)
+  const bool one = m.file.empty() && ndens == 1 && ndk == 1 && m.cum.back() <= UINT32_MAX && n <= UINT32_MAX;
   const RowOne* const row_fns = one ? row_one_table() : nullptr;
-  std::vector<size_t> shell_off(ns);
-  for (size_t s = 0; s < ns; ++s) shell_off[s] = O.v[s].offset;
   std::vector<unsigned char> kshape(one ? m.pairs.size() : 0);
   for (size_t q = 0; q < kshape.size(); ++q) {
     const size_t r = O.dim[m.pairs[q].i], c = O.dim[m.pairs[q].j];
     const bool compiled = (r == 1 || r == 3 || r == 5) && (c == 1 || c == 3 || c == 5);
     kshape[q] = compiled ? static_cast<unsigned char>((r / 2) * 3 + c / 2) : 255;
   }
+  std::vector<KetRec> krec(kshape.size());
+  for (size_t q = 0; q < krec.size(); ++q)
+    krec[q] = KetRec{static_cast<uint32_t>(m.cum[q]), static_cast<uint32_t>(O.v[m.pairs[q].i].offset),
+                     static_cast<uint32_t>(O.v[m.pairs[q].j].offset), kshape[q]};
 
   // fixed chunks of whole bra rows, from the stored sizes only (thread-count and density independent)
   // shortcut: a chunk is at least one bra row (coarse balance if a few rows dominate), split rows if needed
@@ -1091,7 +1133,7 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     };
     double* buf = fold.acquire();
     std::vector<double> Mp(scr && wantK ? ns : 0);
-    std::vector<uint32_t> keep(one ? np : 0);
+    std::vector<KetRec> keep(one ? np : 0);
     for (size_t p = bounds[c]; p < bounds[c + 1]; ++p) {
       const PairIJ bra = m.pairs[p];
       const size_t I = bra.i, Jn = bra.j, di = O.dim[I], dj = O.dim[Jn];
@@ -1235,10 +1277,14 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
       auto shape = [](size_t f) -> int { return f == 1 ? 0 : f == 3 ? 1 : f == 5 ? 2 : -1; };
       const int sb = shape(di) < 0 || shape(dj) < 0 ? -1 : shape(di) * 3 + shape(dj);
       RowCtx row{};
+      // With J every ket's weight is w >= wb and the ket factors decrease along the row, so if the last ket passes
+      // the test with wb, all do (products of non-negative numbers round monotonically; a NaN wb gives min(1, w)
+      // = 1 everywhere): row_one then skips the test (the same kets run, bit-identical)
+      const bool all_pass = wantJ && end > 0 && !(m.q[p] * m.q[end - 1] * std::min(1.0, wb) < tau);
       if (one && sb >= 0)
-        row = RowCtx{m.val.get() + m.rowoff[p], m.cum.data(), m.pairs.data(), shell_off.data(), m.q.data(),
-                     Dpair.data(), Mp.data(), m.q[p], wb, tau, scr, wantJ, wantK, Dp.data(), buf,
-                     static_cast<size_t>(m.cum[p]), Ds.data(), buf + lenJ, n, oi, oj, keep.data()};
+        row = RowCtx{m.val.get() + m.rowoff[p], krec.data(), m.pairs.data(), m.q.data(), Dpair.data(), Mp.data(),
+                     m.q[p], wb, tau, scr && !all_pass, wantJ, wantK, Dp.data(), buf, static_cast<size_t>(m.cum[p]),
+                     Ds.data(), buf + lenJ, n, oi, oj, keep.data()};
       size_t q = 0;
       for (const KetRun& run : ket_runs) {
         if (q == end) break;
@@ -1290,33 +1336,34 @@ static void contract_impl(const StoredJK::Impl& m, size_t ndens, const double* D
     wcv.notify_all();
   });
 
+  // the element-wise final steps, rows (pairs) spread over the threads (no sums across them)
   std::vector<double> Afull;  // new J: unpack the packed accumulators to the (lower shell pair) matrix positions
   if (wantJ) {
     Afull.assign(ndens * n2, 0.0);
-    for (size_t d = 0; d < ndens; ++d)
-      for (size_t p = 0; p < np; ++p) {
-        const size_t di = O.dim[m.pairs[p].i], dj = O.dim[m.pairs[p].j];
+    parallel_for(np, nt, [&](size_t p, ThreadState&) {
+      const size_t di = O.dim[m.pairs[p].i], dj = O.dim[m.pairs[p].j];
+      for (size_t d = 0; d < ndens; ++d)
         for (size_t a = 0; a < di; ++a)
           for (size_t b = 0; b < dj; ++b)
             Afull[d * n2 + (O.v[m.pairs[p].i].offset + a) * n + O.v[m.pairs[p].j].offset + b] = acc[d * S + m.cum[p] + a * dj + b];
-      }
+    });
   }
-  for (size_t d = 0; d < ndens; ++d) {
+  parallel_for(ndens * n, nt, [&](size_t da, ThreadState&) {
+    const size_t d = da / n, a = da % n;
     const size_t plane = densities.antisymmetric_plane(d);
     const double* anti = plane == JKDensityParts::symmetric_only ? nullptr : acc.data() + lenJ + plane * n2;
-    for (size_t a = 0; a < n; ++a)
-      for (size_t b = 0; b < n; ++b) {
-        if (wantJ) {
-          const double* A = Afull.data() + d * n2;
-          J[d * n2 + a * n + b] = 0.25 * (A[a * n + b] + A[b * n + a]);
-        }
-        if (wantK) {
-          const double* A = acc.data() + lenJ + d * n2;
-          K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
-          if (anti) K[d * n2 + a * n + b] += 0.125 * (anti[a * n + b] - anti[b * n + a]);
-        }
+    for (size_t b = 0; b < n; ++b) {
+      if (wantJ) {
+        const double* A = Afull.data() + d * n2;
+        J[d * n2 + a * n + b] = 0.25 * (A[a * n + b] + A[b * n + a]);
       }
-  }
+      if (wantK) {
+        const double* A = acc.data() + lenJ + d * n2;
+        K[d * n2 + a * n + b] = 0.125 * (A[a * n + b] + A[b * n + a]);
+        if (anti) K[d * n2 + a * n + b] += 0.125 * (anti[a * n + b] - anti[b * n + a]);
+      }
+    }
+  });
 }
 
 void StoredJK::contract(size_t ndens, const double* D, double* J, double* K, const ExecOptions& opt) const {

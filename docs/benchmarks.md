@@ -2257,3 +2257,44 @@ Xeon 8160), new / old with 95 % interval (median of the per-round minimum times)
 6 faster, 0 slower. With J(c) at about 55 % of the RI-J build, the build gains about 3 %. Left: the slot copy and
 the `Ca` clear per chunk (about 5 % of J(c)); reading a per-call slot-space array in place would need zero padding
 per chunk, so that a neighbouring shell's inf / NaN coefficient cannot reach a pair through the padding lanes.
+
+## AKL007, 2026-12-13: StoredJK::contract, ket records and screening (I70, backlog row 13)
+
+Profile first (`prof.sh` on 5fe3a1c = integration-w16, `StoredJK contract J+K P1_test`, shared nodes; counters with
+`perf_event_open` in a probe, `scratch-i70/probe2.cpp`; `bench/20261213-020258-prof-i70-storedjk-contract-...`).
+P1_test J + K, one symmetric density, 1 thread: 15.6 M quartets of 24 values per call, 11.3 instructions,
+6.8 cycles (IPC 1.66), 5.5 loads and 1.0 stores per stored value; 21 % of the cycles stalled (17 % memory),
+ports 0 / 1 about a third busy, 0.75 branch misses per quartet (the ket shape jump), the front end delivers
+enough (0.27 empty slots per cycle). So neither FMA throughput nor latency of one chain bounds it but the
+per-quartet overhead of small blocks (an s|s ket quartet takes about 45 cycles for one value). J only 0.445 s
+(the stream at 7.2 GB/s), K only 0.62 s, J + K 0.77 s. Samples by region: J dot 35 %, K arithmetic 28 %, K
+scatter 10 %, ket set-up 10 %, screening 4.6 %. 8 threads: inside the parallel region 0.98-0.99 efficiency (no
+partitioning problem); the serial set-up and final steps are about 3.5 % of a difference-density call.
+Change (bit-identical for finite inputs, 110 / 110 outputs of the I41 set equal, 1 thread == 8 threads; with NaN in the density only the sign bit of a NaN in the K output may differ, because the K symmetrisation operand order changed): (1) a record per ket pair
+(`KetRec`: cum offset, first functions, shape) built once per call; the screening pass copies the records of the
+kets that pass and the kernel reads one record after the shape jump instead of pair -> shell offsets -> cum;
+(2) a row whose weakest ket passes the test with the bra weight alone (J: every weight is >= wb, ket factors
+decrease along the row, products of non-negative doubles round monotonically) skips the test; (3) the test runs
+four kets at a time in vector lanes (the same comparisons per lane); (4) the element-wise J unpack and the
+symmetrisation of J / K run over the threads. Probe, paired rounds n = 12 against the base (shared node,
+`scratch-i70/q5`): P1_test J + K 0.934 [0.919, 0.950] (1 thread), 0.920 [0.880, 0.962] (8 threads); 1e-6
+difference density 0.947 [0.926, 0.969] / 0.932 [0.891, 0.974]. Alone, (2) gave 0.94-0.96 and (1) 0.94-1.01.
+Tried and not kept: kets sorted by shape (whole row or segments of 16 / 64) 1.35-1.6 times slower although the
+branch misses go to ~0 (locality of the J / K / D accesses, as I46 found); `-fno-unroll-loops` for the row
+kernels 1.9 times slower; vector read-modify-write for the J axpy and the K scatter of 5-function segments no
+gain (0.94 / 0.92 like without); keeping the work arrays and chunk buffers between calls (about 800 page faults
+and 10-38 ms system time per 1-thread call) no difference beyond noise (0.917-0.947 with, 0.931-0.955 without,
+same job): the faults persisted with it (store pages, not the work arrays), so not kept.
+
+`ab.sh` n = 12, old = 5fe3a1c (integration-w16), new = I70 (1449263), shared node (`bench/20261213-031157-i70-sjk`,
+AKL010, Xeon 8160; noisy: other jobs on the node), new / old with 95 % interval: P1_test J + K 0.947 [0.921, 0.974]
+(1 thread) and 0.953 [0.897, 1.011] (8 threads); 1e-6 difference density 0.957 [0.924, 0.991] / 0.975 [0.924,
+1.030]; benzene nonsymmetric_k with a symmetric density 0.941 [0.904, 0.979] (1 thread); 3 faster, 0 slower, 23 no
+difference (all other rows 0.93-1.07 with intervals across 1; the non-symmetric and several-density paths are
+unchanged code apart from the parallel final steps).
+
+NoSpherA2 XCW P1_test end to end (8 threads, shared node AKL029, n = 12 alternating old / new,
+`build/e2e-i70/runs`): wall 12.72 -> 12.34 s (medians), 0.972 [0.967, 0.978]; all outputs (fchk, wfn, tscb,
+logs) byte-identical. Slightly below the 3-5 % estimated in NEXT_W16 item 5: the dot kernels are about a third
+of that run and became 5-8 % faster. Left: J is now 44 % of the row time (the full-vector dot madd alone 11 %),
+the per-quartet overhead of small blocks remains; a shape-sorted store is still the larger step.
