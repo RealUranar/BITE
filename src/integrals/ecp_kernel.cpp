@@ -1286,7 +1286,7 @@ void cart_block_impl(const ShellView& a, const ShellView& b, const EcpPotential&
         const std::vector<EcpTerm>& terms = pot.semilocal[static_cast<std::size_t>(l)];
         if (terms.empty()) continue;
         const std::size_t nm = static_cast<std::size_t>(2 * l + 1);
-        const std::size_t nam = static_cast<std::size_t>(na) * nm, nbm = static_cast<std::size_t>(nb) * nm;
+        const std::size_t nam = static_cast<std::size_t>(na) * nm;
         const std::size_t nlm = static_cast<std::size_t>(side == 0 ? nla : nlb) * nm;
         // b (and the lower shell of b) in the transposed layout (scaled_transposed), a (and its lower shell) as projected
         Pa.assign(2 * nam, 0.0);

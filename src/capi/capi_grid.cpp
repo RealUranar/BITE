@@ -120,6 +120,10 @@ int bite_contract_point_potential(const bite_basis* basis, int64_t npts, const d
   });
 }
 
+}  // extern "C"
+
+// Outside extern "C" on purpose: with /EHsc (clang-cl, MSVC) a C-linkage function is assumed never to throw,
+// so guard's handlers around a call to it were dropped and the exception escaped the C ABI.
 namespace {
 int plan_create(bite_point_potential_plan** out, const bite_basis* basis, const bite_exec_options* opts,
                 std::size_t budget) {
@@ -130,6 +134,8 @@ int plan_create(bite_point_potential_plan** out, const bite_basis* basis, const 
   return BITE_OK;
 }
 }  // namespace
+
+extern "C" {
 
 int bite_point_potential_plan_create(bite_point_potential_plan** out, const bite_basis* basis,
                                      const bite_exec_options* opts) {
