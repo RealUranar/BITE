@@ -169,7 +169,8 @@ inline Shell random_shell(Rng& r, int l, const GenParams& gp, const Vec3& centre
   const double per = static_cast<double>(ncart(l));
   while (ncontr > 1 && std::pow(per * ncontr, gp.arity) > gp.max_block) --ncontr;
   s.ncontr = ncontr;
-  s.exponents = random_exponents(r, nprim, gp.emin, gp.emax);
+  // the upper end is capped at the supported maximum for l (bite::max_exponent; Basis rejects larger exponents)
+  s.exponents = random_exponents(r, nprim, gp.emin, std::min(gp.emax, bite::max_exponent(l)));
   s.coefficients = random_coefficients(r, nprim, ncontr);
   return s;
 }

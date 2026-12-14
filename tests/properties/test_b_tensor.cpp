@@ -2,7 +2,7 @@
 // of b_tensor_pairs:
 //   * against T X with T = coulomb_3c_packed and X = inverse_root() in plain loops (Cholesky and eigen path)
 //   * Q slices equal the columns of the full output exactly
-//   * identical bits at 1 and 4 threads (given the same X)
+//   * identical bits (X and B) at 1, 2, 3 and 8 threads on the Cholesky path
 #include <doctest.h>
 
 #include <algorithm>
@@ -19,10 +19,6 @@
 
 using namespace bite;
 using namespace bite::testing;
-
-namespace bite::drv {  // the previous transformation (src/drivers/density_fit.cpp)
-void b_tensor_packed_v1(const DensityFitter& df, const Basis& orb, double* out);
-}  // namespace bite::drv
 
 namespace {
 
@@ -179,24 +175,28 @@ TEST_CASE("large Cholesky Q slices match the full batched transform across tile 
   }
 }
 
-TEST_CASE("b_tensor: identical bits at 1 and 4 threads") {
+TEST_CASE("b_tensor: identical bits at 1, 2, 3 and 8 threads (Cholesky path, metric threads following exec)") {
+  // naux > 256: the fixed-tile factorisation runs over more than one tile
   const Sys s;
-  const DensityFitter f1(s.aux, fit_opts(1, FitOptions::Solver::Auto)), f4(s.aux, fit_opts(4, FitOptions::Solver::Auto));
-  // X comes from LAPACK and may differ in the last bits between thread counts: the batched code is bit-identical
-  // given X, so with a different X only closeness is required (and said)
-  const std::span<const double> X1 = f1.inverse_root(), X4 = f4.inverse_root();
-  const bool same_x = std::memcmp(X1.data(), X4.data(), X1.size() * sizeof(double)) == 0;
-  if (!same_x) MESSAGE("inverse roots differ in the last bits between 1 and 4 threads: comparing to rounding only");
-  auto check = [&](const Vec& a, const Vec& b) {
-    if (same_x) CHECK(same_bits(a, b));
-    else CHECK(max_diff(a, b) <= 1e-9 * max_abs_of(a));
-  };
-  check(f1.b_tensor_packed(s.orb), f4.b_tensor_packed(s.orb));
+  REQUIRE(s.aux.nbf() > 256);
+  const DensityFitter f1(s.aux, fit_opts(1, FitOptions::Solver::Auto));
+  REQUIRE(f1.info().method == FitInfo::Method::Cholesky);
+  const Vec b1 = f1.b_tensor_packed(s.orb);
   const std::vector<ShellPair> pairs = coulomb_3c_significant_pairs(s.orb, s.aux, f1.options().exec);
-  Vec p1(pair_blocks_size(s.orb, s.aux, pairs)), p4(p1.size());
+  Vec p1(pair_blocks_size(s.orb, s.aux, pairs));
   f1.b_tensor_pairs(s.orb, pairs, 3, 200, p1.data());
-  f4.b_tensor_pairs(s.orb, pairs, 3, 200, p4.data());
-  check(p1, p4);
+  const std::span<const double> X1 = f1.inverse_root();
+  for (int nt : {2, 3, 8}) {
+    const DensityFitter f(s.aux, fit_opts(nt, FitOptions::Solver::Auto));
+    CAPTURE(nt);
+    const std::span<const double> X = f.inverse_root();
+    REQUIRE(X.size() == X1.size());
+    CHECK(std::memcmp(X.data(), X1.data(), X1.size_bytes()) == 0);
+    CHECK(same_bits(f.b_tensor_packed(s.orb), b1));
+    Vec p(p1.size());
+    f.b_tensor_pairs(s.orb, pairs, 3, 200, p.data());
+    CHECK(same_bits(p, p1));
+  }
 }
 
 TEST_CASE("eigen B transforms skip the dropped modes and preserve their zero columns") {
@@ -248,17 +248,4 @@ TEST_CASE("fixed metric threading reproduces the inverse root, B tensor and fit 
     CHECK(same_bits(f1.fit(s.orb, D), f4.fit(s.orb, D)));
   }
   CHECK_THROWS_AS(DensityFitter(s.aux, {}, -1), std::invalid_argument);
-}
-
-TEST_CASE("b_tensor: packed transform agrees with the 64-row dtrmm version (v1)") {
-  const Sys s;
-  for (FitOptions::Solver solver : {FitOptions::Solver::Cholesky, FitOptions::Solver::Eigen}) {
-    const DensityFitter fit(s.aux, fit_opts(2, solver));
-    const Vec B = fit.b_tensor_packed(s.orb);
-    Vec V(B.size());
-    drv::b_tensor_packed_v1(fit, s.orb, V.data());
-    const double rel = max_diff(B, V) / max_abs_of(B);
-    MESSAGE("packed: max |new - v1| / max |new| = " << rel);
-    CHECK(rel <= 1e-12);
-  }
 }

@@ -110,6 +110,7 @@ struct ShellPairData {
   // ---- significant primitive pairs (SoA, length nprim) -------------------------------------
   int nprim = 0;
   const double* p = nullptr;       ///< a + b
+  const double* wq = nullptr;      ///< one-centre: wj[0][0][k] / p[k] (J-engine lane scale; null: compute it)
   const double* inv_2p = nullptr;  ///< 1 / (2p)
   const double* Px = nullptr;      ///< centre P (three arrays)
   const double* Py = nullptr;
@@ -119,6 +120,13 @@ struct ShellPairData {
   const int* prim_a = nullptr;     ///< primitive index in shell a
   const int* prim_b = nullptr;     ///< primitive index in shell b (one-centre: 0)
   double bound_max = 0.0;          ///< max over ALL non-zero pairs before screening (0: empty pair)
+  /// min / max of bound and p over the nprim kept pairs (coulomb_4c's quartet pre-test), set by the two-centre
+  /// builder; valid only while ext_p == p, ext_bound == bound and ext_n == nprim (a copy with other arrays or
+  /// another count has them recomputed by the user)
+  double ext_bmin = 0.0, ext_bmax = 0.0, ext_pmin = 0.0, ext_pmax = 0.0;
+  const double* ext_p = nullptr;
+  const double* ext_bound = nullptr;
+  int ext_n = -1;
 
   // ---- Hermite expansion --------------------------------------------------------------------
   int L = 0;              ///< la + lb
@@ -147,9 +155,11 @@ struct ShellPairData {
 
 /// Builds the pair data of shells (a, b) for output type ang (see header). Arrays come from ws.
 /// threshold: relative primitive-pair screening threshold (0 = keep every non-zero pair).
+/// with_e = false leaves E, Eu and wc null (primitive arrays, bounds and E1 only): for single-use callers
+/// that never read the Hermite -> AO block (make_deriv_pair for an A-only or B-only derivative).
 /// Throws std::invalid_argument for l outside [0, 10].
 ShellPairData make_shell_pair_data(const ShellView& a, const ShellView& b, Angular ang, Workspace& ws,
-                                   double threshold = kPairThreshold);
+                                   double threshold = kPairThreshold, bool with_e = true);
 
 /// One-centre variant for a single (auxiliary) shell (see header). Arrays come from ws.
 /// with_hermite = false (default) leaves E and E1 null: the 2c/3c kernels only need the primitive

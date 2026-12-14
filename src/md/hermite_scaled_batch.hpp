@@ -34,4 +34,26 @@ void hermite_r_batch_scaled(int L, std::size_t n, const double* alpha, const dou
                             const double* PCz, const double* scale, double* R, std::size_t ldr,
                             double* scratch) noexcept;
 
+/// Scratch doubles for hermite_r_batch_scaled_sorted(L, n, ...).
+constexpr std::size_t hermite_r_batch_scaled_sorted_scratch(int L, std::size_t n) noexcept {
+  return hermite_r_batch_scaled_scratch(L, n) + static_cast<std::size_t>(L + 3) * hermite_lanes_padded(n);
+}
+
+/// As hermite_r_batch_scaled (bit-identical R), but when the lanes mix the two Boys branches (T below / above
+/// math::boys_switch_T(L)) in many vector groups, the Boys values are computed on the lanes reordered so that the
+/// grid-branch lanes come first: boys_batch_simd evaluates both branches for every group that mixes them, which
+/// for lanes of one bra pair against many auxiliary centres (J-engine) is nearly every group. Every lane's Boys value
+/// is the same in any order (lane-wise arithmetic); the recursion reads them through the inverse permutation.
+void hermite_r_batch_scaled_sorted(int L, std::size_t n, const double* alpha, const double* PCx, const double* PCy,
+                                   const double* PCz, const double* scale, double* R, std::size_t ldr,
+                                   double* scratch) noexcept;
+
+/// Stage m0 of the recursion: R[h*ldr + i] = scale[i] R^{(m0)}_h(alpha[i], PC[i]), h < nherm(L), i.e. the table of
+/// hermite_r_batch_scaled_sorted for L built from the seeds s_n = scale (-2 alpha)^(m0+n) F_(m0+n) (the derivatives of
+/// (-2 alpha)^m0 F_m0(alpha |PC|^2)); only the Boys orders m0..m0+L are evaluated (math::boys_batch_simd_range: the
+/// values of boys_batch_simd(m0 + L)). m0 = 0 is hermite_r_batch_scaled_sorted. Scratch: as for L + m0.
+void hermite_r_batch_scaled_sorted_m0(int L, int m0, std::size_t n, const double* alpha, const double* PCx,
+                                      const double* PCy, const double* PCz, const double* scale, double* R,
+                                      std::size_t ldr, double* scratch) noexcept;
+
 }  // namespace bite::md

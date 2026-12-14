@@ -86,7 +86,29 @@ Vec cint_multipole(const ref::CintEnv& env, const Origin& o, int order, std::siz
   int shls[2] = {env.shell_index(0, ia), env.shell_index(0, ib)};
   CINTIntegralFunction* f = order == 3 ? (ang == Angular::Spherical ? int1e_rrr_sph : int1e_rrr_cart)
                                        : (ang == Angular::Spherical ? int1e_rrrr_sph : int1e_rrrr_cart);
-  f(raw.data(), nullptr, shls, atm.data(), env.natm(), bas.data(), env.nbas(), e.data(), nullptr, nullptr);
+  // An explicit cache instead of cache == NULL. With NULL, CINT1e_drv mallocs int1e_cache_size() doubles
+  // and never checks the result; that size counts the gctrj buffer as nf * (nf * nctr_i * nctr_j) * n_comp,
+  // nf times what CINT1e_loop uses (nf * nctr_i * nctr_j * n_comp). For la = lb = 8 with general
+  // contractions and 81 components that is up to ~10 GB per call (peak resident memory of the whole test:
+  // ~70 MB). Where such a request fails (no overcommit on Windows on a busy machine, ulimit -v) malloc
+  // returns NULL and libcint writes through it: SIGSEGV in CINTOpt_log_max_pgto_coeff (backlog F3,
+  // reproduced deterministically with ulimit -v 8000000).
+  // shortcut: the size below mirrors int1e_cache_size / CINT1e_loop / c2s_*_1e of the libcint fork at bffd551
+  // (the overcounted term replaced by the one actually used, plus slack); ASan runs of this test check it.
+  const auto ncart_of = [&](int k) {
+    const int l = bas[static_cast<std::size_t>(BAS_SLOTS * shls[k] + ANG_OF)];
+    return static_cast<std::size_t>((l + 1) * (l + 2) / 2);
+  };
+  const std::size_t nf = ncart_of(0) * ncart_of(1),
+                    nctr = static_cast<std::size_t>(bas[static_cast<std::size_t>(BAS_SLOTS * shls[0] + NCTR_OF)]) *
+                           static_cast<std::size_t>(bas[static_cast<std::size_t>(BAS_SLOTS * shls[1] + NCTR_OF)]),
+                    ncomp_cint = static_cast<std::size_t>(nl);
+  const auto query = static_cast<std::size_t>(
+      f(nullptr, nullptr, shls, atm.data(), env.natm(), bas.data(), env.nbas(), e.data(), nullptr, nullptr));
+  const std::size_t over = (nf - 1) * nf * nctr * ncomp_cint;  // overcounted part of the gctrj term
+  const std::size_t need = std::max(query > over ? query - over : query, nf * nctr * ncomp_cint + 16 * nf) + 64;
+  std::vector<double> cache(std::min(need, query));
+  f(raw.data(), nullptr, shls, atm.data(), env.natm(), bas.data(), env.nbas(), e.data(), nullptr, cache.data());
   const int nc = kernel::multipole_ncomp(order);
   Vec out(static_cast<std::size_t>(nc) * da * db);
   double mx = 0.0;

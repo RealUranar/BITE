@@ -8,9 +8,11 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "bite/config.hpp"
+#include "drivers/parallel.hpp"
 
 #if BITE_HAVE_MKL
 #include <mkl_cblas.h>
@@ -417,6 +419,12 @@ void trmm_right_upper(int m, int n, const double* U, double* B) {
 
 bool have_mkl() noexcept { return BITE_HAVE_MKL != 0; }
 
+void release_buffers() noexcept {
+#if BITE_HAVE_MKL
+  mkl_free_buffers();
+#endif
+}
+
 void trsv_lower(int n, const double* L, bool trans, double* b) {
   require_size(n);
   if (!trans) {
@@ -592,6 +600,90 @@ double cholesky_condition(int n, const double* L, double anorm1, int nthreads) {
   return anorm1 * inverse_norm1_estimate(n, [&](double* x) { cholesky_solve(n, 1, L, x, nthreads); });
 }
 
+namespace {
+// shortcut: tile sizes of the thread-count independent factorisation and inversion from one sweep on one CPU type
+// (AKL007 Xeon 8160, docs/benchmarks.md "fixed-tile metric factorisation"); any value keeps the bits independent of
+// the thread count, they only have to depend on n alone
+constexpr int kFixedTile = 256;    // cholesky_fixed_tiles: square tiles
+constexpr int kFixedRows = 64;     // cholesky_fixed_tiles: rows per panel solve
+constexpr int kInverseRows = 64;   // inverse_transpose_lower_fixed: rows of X per solve
+}  // namespace
+
+int cholesky_fixed_tiles(int n, double* A, int nthreads) {
+  require_size(n);
+  const int nb = kFixedTile, pr = kFixedRows;
+  if (n <= nb) return cholesky(n, A, 1);
+  for (int i = 0; i < n; ++i)
+    if (!std::isfinite(A[at(i, i, n)])) return i + 1;
+#if !BITE_HAVE_ACCELERATE
+  // as cholesky(): LAPACKE_dpotrf rejects a NaN anywhere in the lower triangle with an argument error, which the
+  // tiles below would only see for the diagonal tiles
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < i; ++j)
+      if (std::isnan(A[at(i, j, n)])) throw std::invalid_argument("bite::la::cholesky: invalid argument to dpotrf");
+#endif
+  const int nt = (n + nb - 1) / nb;
+  std::vector<double> D;
+  std::vector<std::pair<int, int>> upd;
+  for (int k = 0; k < nt; ++k) {
+    const int k0 = k * nb, kw = std::min(nb, n - k0);
+    // diagonal tile: sequential dpotrf on a contiguous copy
+    D.assign(static_cast<size_t>(kw) * static_cast<size_t>(kw), 0.0);
+    for (int i = 0; i < kw; ++i) std::copy(A + at(k0 + i, k0, n), A + at(k0 + i, k0 + i + 1, n), D.data() + at(i, 0, kw));
+    if (const int info = cholesky(kw, D.data(), 1); info != 0) return k0 + info;
+    for (int i = 0; i < kw; ++i) std::copy(D.data() + at(i, 0, kw), D.data() + at(i, i + 1, kw), A + at(k0 + i, k0, n));
+    if (k + 1 == nt) break;
+    // tiles below: A[i,k] <- A[i,k] L_kk^-T, in fixed pieces of pr rows
+    const double* Lkk = A + at(k0, k0, n);
+    const int r0 = k0 + kw, npiece = (n - r0 + pr - 1) / pr;
+    drv::parallel_tasks(static_cast<size_t>(npiece), nthreads, [&](size_t p, drv::ThreadState&) {
+      const int i0 = r0 + static_cast<int>(p) * pr, iw = std::min(pr, n - i0);
+      BlasThreads g(1);
+      cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, iw, kw, 1.0, Lkk, n, A + at(i0, k0, n),
+                  n);
+    });
+    // trailing tiles (i, j), k < j <= i: A[i,j] -= A[i,k] A[j,k]^T (each tile by one call, updates in k order)
+    upd.clear();
+    for (int i = k + 1; i < nt; ++i)
+      for (int j = k + 1; j <= i; ++j) upd.emplace_back(i, j);
+    drv::parallel_tasks(upd.size(), nthreads, [&](size_t t, drv::ThreadState&) {
+      const int i0 = upd[t].first * nb, j0 = upd[t].second * nb;
+      const int iw = std::min(nb, n - i0), jw = std::min(nb, n - j0);
+      BlasThreads g(1);
+      if (i0 == j0)
+        cblas_dsyrk(CblasRowMajor, CblasLower, CblasNoTrans, iw, kw, -1.0, A + at(i0, k0, n), n, 1.0, A + at(i0, i0, n), n);
+      else
+        cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, iw, jw, kw, -1.0, A + at(i0, k0, n), n, A + at(j0, k0, n), n,
+                    1.0, A + at(i0, j0, n), n);
+    });
+  }
+  for (int i = 0; i + 1 < n; ++i) std::fill(A + at(i, i + 1, n), A + at(i + 1, 0, n), 0.0);
+  return 0;
+}
+
+int inverse_transpose_lower_fixed(int n, const double* L, double* X, int nthreads) {
+  require_size(n);
+  for (int i = 0; i < n; ++i) {
+    const double d = L[at(i, i, n)];
+    if (d == 0.0 || !std::isfinite(d)) return i + 1;
+  }
+  const int rb = kInverseRows, nblk = (n + rb - 1) / rb;
+  // rows J = [j0, j0 + jw) of X: X[J, j0:] L[j0:, j0:]^T = I[J, j0:] (X[J, :j0] = 0); largest blocks first
+  drv::parallel_tasks(static_cast<size_t>(nblk), nthreads, [&](size_t b, drv::ThreadState&) {
+    const int j0 = static_cast<int>(b) * rb, jw = std::min(rb, n - j0);
+    double* Xb = X + at(j0, 0, n);
+    std::fill(Xb, Xb + static_cast<size_t>(jw) * static_cast<size_t>(n), 0.0);
+    for (int r = 0; r < jw; ++r) Xb[at(r, j0 + r, n)] = 1.0;
+    {
+      BlasThreads g(1);
+      cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit, jw, n - j0, 1.0, L + at(j0, j0, n), n,
+                  Xb + j0, n);
+    }
+    for (int r = 1; r < jw; ++r) std::fill(Xb + at(r, j0, n), Xb + at(r, j0 + r, n), 0.0);
+  });
+  return 0;
+}
+
 #else  // Built-in implementation
 
 int cholesky(int n, double* A, int) { return fallback::cholesky(n, A); }
@@ -613,6 +705,15 @@ void trmm_right_upper_tiled_range(int m, int n, const double* U, double* B, int,
   if (q0 != q1) fallback::trmm_right_upper(m, n, U, B);
 }
 int invert_lower(int n, double* A, int) { return fallback::invert_lower(n, A); }
+int cholesky_fixed_tiles(int n, double* A, int) { return fallback::cholesky(n, A); }
+int inverse_transpose_lower_fixed(int n, const double* L, double* X, int) {
+  require_size(n);
+  std::vector<double> Y(L, L + static_cast<size_t>(n) * static_cast<size_t>(n));
+  if (const int info = fallback::invert_lower(n, Y.data()); info != 0) return info;
+  for (int P = 0; P < n; ++P)
+    for (int Q = 0; Q < n; ++Q) X[at(P, Q, n)] = Q >= P ? Y[at(Q, P, n)] : 0.0;
+  return 0;
+}
 int eigh(int n, double* A, double* w, int) { return fallback::eigh(n, A, w); }
 double cholesky_condition(int n, const double* L, double anorm1, int) {
   return fallback::cholesky_condition(n, L, anorm1);

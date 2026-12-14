@@ -2,6 +2,7 @@
 // C ABI, density-contracted drivers, derivative drivers and gradient helpers - every element / block
 // against the ShellView-level routes (Engine / DerivEngine), which the kernel classes check against the
 // oracles.
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -96,7 +97,8 @@ void fill_basis(Rng& r, BasisSet& bs, const System& sys, int nshell, int maxl, A
     const int at = r.i(0, static_cast<int>(sys.atoms.size()) - 1);
     Shell s = random_shell(r, random_l(r, maxl), gp, sys.atoms[static_cast<std::size_t>(at)]);
     s.atom = at;
-    if (r.chance(0.15)) s.exponents[0] = r.chance(0.5) ? 1e-3 * r.u(1, 3) : 1e6 * r.u(1, 5);  // extreme primitive
+    if (r.chance(0.15))  // extreme primitive (tight ones capped at the supported maximum, bite::max_exponent)
+      s.exponents[0] = r.chance(0.5) ? 1e-3 * r.u(1, 3) : std::min(1e6 * r.u(1, 5), bite::max_exponent(s.l));
     bs.sh.push_back(s);
   }
   bs.build();
@@ -824,7 +826,9 @@ void case_drvderiv(Ctx& cx, Rng& r) {
   const int natom = static_cast<int>(sys.atoms.size());
   const int L = 2 * maxL(orb) + 1;
   DerivEngine de(ang);
-  const ExecOptions o1 = exec(1, w, {}), ok = exec(nt, w, {});
+  // The drv_deriv checks compare against an unscreened reference, so the threaded run must not screen either: the default
+  // absolute screening (1e-14) legitimately drops elements like 4.7e-18 (seed 1 case 129 maxl 5 failed with rel.err 8e-9).
+  const ExecOptions o1 = exec(1, w, {}), ok = exec(nt, w, Screening::off());
   // ---- overlap / kinetic: ip1 drivers vs DerivEngine, and gradients from them
   for (int kind = 0; kind < 2; ++kind) {
     const std::string nm = kind == 0 ? "S" : "T";

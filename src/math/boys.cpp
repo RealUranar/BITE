@@ -141,7 +141,7 @@ constexpr Switch kSwitch{};
 // Core kernel shared by the scalar and the batch entry points (identical arithmetic, so the two
 // are bit-for-bit equal). F_m is written to F[m*stride].
 inline void boys_one(const Table& tab, int mmax, double T, double* F, std::size_t stride) noexcept {
-  if (T < kSwitch.t[mmax]) {
+  if (T < kSwitch.t[mmax] && T >= 0.0) {  // T < 0 (invalid input): the branch below, NaN (no negative row)
     const int i = static_cast<int>(T * kInvH + 0.5);
     const double md = i * kH - T;  // -d, exact (Sterbenz / T0 = 0)
     // p_k = (-d)^k / k!

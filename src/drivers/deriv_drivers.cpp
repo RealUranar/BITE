@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "core/result_buffer.hpp"
+#include "drivers/deriv_detail.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "bite/config.hpp"
 #include "integrals/deriv_kernels.hpp"
@@ -625,6 +627,7 @@ void multipole_deriv(const Basis& basis, const std::array<double, 3>& origin, in
 }
 
 void coulomb_2c_deriv(const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_2c_deriv");
   const Shells S(aux);
   require_deriv_l(S);
   OneCentre one;
@@ -651,23 +654,28 @@ void nuclear_charge_deriv(const Basis& basis, std::span<const PointCharge> charg
 }
 
 void coulomb_3c_deriv_orb(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_deriv_orb");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 0, 0, out, opt);
 }
 void coulomb_3c_deriv_aux(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_deriv_aux");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 0, 1, out, opt);
 }
 void overlap_3c_deriv_orb(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_deriv_orb");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 1, 0, out, opt);
 }
 void overlap_3c_deriv_aux(const Basis& orb, const Basis& aux, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::overlap_3c_deriv_aux");
   const Shells O(orb), X(aux);
   run3_ip(O, X, 1, 1, out, opt);
 }
 
 void coulomb_4c_deriv(const Basis& orb, double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_4c_deriv");
   const Shells O(orb);
   run4_ip1(O, out, opt);
 }
@@ -794,6 +802,7 @@ void nuclear_gradient(const Basis& basis, std::span<const PointCharge> charges, 
 
 void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, const double* c, int natom,
                          double* out, const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_gradient");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);
   check_atoms(O, natom, "coulomb_3c");
@@ -884,6 +893,7 @@ void coulomb_3c_gradient(const Basis& orb, const Basis& aux, const double* D, co
 
 void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, int natom, double* out,
                          const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_2c_gradient");
   const Shells S(aux);
   check_atoms(S, natom, "coulomb_2c");
   const size_t m = S.nbf;
@@ -914,6 +924,178 @@ void coulomb_2c_gradient(const Basis& aux, const double* c, const double* c2, in
             }
           g[3 * static_cast<size_t>(atoms[cen]) + x] += s;
         }
+    }
+  });
+}
+
+// ---- element bounds for a consumer's DerivEngine::coulomb (ab|P) loop (derivatives.hpp) --------------------
+
+Coulomb3cDerivBounds coulomb_3c_deriv_bounds(const Basis& orb, std::span<const ShellPair> pairs, const Basis& aux,
+                                             const ExecOptions& opt) {
+  drv::check_exec(opt, "bite::coulomb_3c_deriv_bounds");
+  const Shells O(orb), X(aux);
+  require_same_angular(O, X);
+  require_deriv_l(O);
+  require_deriv_l(X);
+  for (const ShellPair& p : pairs)
+    if (p.i >= O.size() || p.j >= O.size())
+      throw std::invalid_argument("bite::coulomb_3c_deriv_bounds: shell index out of range");
+  Coulomb3cDerivBounds b;
+  const size_t np = pairs.size(), nx = X.size();
+  b.pair_q.resize(np);
+  b.pair_qd.resize(np);
+  b.aux_q.resize(nx);
+  b.aux_qd.resize(nx);
+  // the factors of coulomb_3c_gradient / coulomb_3c_deriv_aux (Q_P, Qd_P) and of coulomb_4c_gradient (Q_ab, Qd_ab)
+  drv::parallel_for(nx, opt.nthreads, [&](size_t k, ThreadState& st) {
+    Workspace::Scope sc(st.ws);
+    b.aux_q[k] = drv::schwarz_aux(kernel::make_one_centre_data(X.v[k], X.ang, st.ws), opt.omega, st.ws);
+    const kernel::DerivShell ds = kernel::make_deriv_shell(X.v[k], st.ws);
+    double q = drv::schwarz_aux(kernel::make_one_centre_data(ds.plus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+    if (ds.has_minus)
+      q += X.v[k].l * drv::schwarz_aux(kernel::make_one_centre_data(ds.minus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+    b.aux_qd[k] = cart2sph_rowsum(X.v[k].l, X.ang) * q;
+  });
+  drv::parallel_for(np, opt.nthreads, [&](size_t r, ThreadState& st) {
+    Workspace::Scope sc(st.ws);
+    const kernel::DerivPair dp = kernel::make_deriv_pair(O.v[pairs[r].i], O.v[pairs[r].j], O.ang, kernel::kPairNeedAll, st.ws);
+    b.pair_q[r] = view_schwarz(dp.base, opt.omega, st.ws);
+    b.pair_qd[r] = std::max(view_schwarz(dp.da, opt.omega, st.ws), view_schwarz(dp.db, opt.omega, st.ws));
+  });
+  return b;
+}
+
+// ---- weighted passes for the RI-J/K gradient (drivers/deriv_detail.hpp) -------------------------------------
+
+void detail::check_gradient_atoms(const Basis& b, int natom, const char* what) { check_atoms(Shells(b), natom, what); }
+
+void detail::coulomb_3c_gradient_weighted(const Basis& orb, const Basis& aux, int natom, double* out,
+                                          const ExecOptions& opt, const PairWeightFill& fill) {
+  const Shells O(orb), X(aux);
+  require_same_angular(O, X);
+  check_atoms(O, natom, "ri_jk");
+  check_atoms(X, natom, "ri_jk");
+  const size_t m = X.nbf;
+  require_out(out, 3 * static_cast<size_t>(natom));
+  require_deriv_l(O);
+  require_deriv_l(X);
+  OneCentre aux1;
+  aux1.build(X, opt.nthreads);
+  // screening factors as in coulomb_3c_gradient
+  const double tau = screen_tau(opt);
+  std::vector<double> qp, qdp;
+  std::vector<drv::Envelope> envO;
+  if (tau > 0.0) {
+    qp.resize(X.size());
+    qdp.resize(X.size());
+    envO.resize(O.size());
+    for (size_t i = 0; i < O.size(); ++i) envO[i] = drv::shell_envelope(O.v[i], O.ang);
+    parallel_tasks(X.size(), opt.nthreads, [&](size_t k, ThreadState& st) {
+      Workspace::Scope sc(st.ws);
+      qp[k] = drv::schwarz_aux(aux1.d[k], opt.omega, st.ws);
+      const kernel::DerivShell ds = kernel::make_deriv_shell(X.v[k], st.ws);
+      double q = drv::schwarz_aux(kernel::make_one_centre_data(ds.plus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+      if (ds.has_minus)
+        q += X.v[k].l *
+             drv::schwarz_aux(kernel::make_one_centre_data(ds.minus, Angular::Cartesian, st.ws), opt.omega, st.ws);
+      qdp[k] = cart2sph_rowsum(X.v[k].l, X.ang) * q;
+    });
+  }
+  run_rows(O.size(), natom, out, opt, [&](size_t i, ThreadState& st, double* g) {
+    const ShellView& sa = O.v[i];
+    for (size_t j = 0; j <= i; ++j) {
+      const ShellView& sb = O.v[j];
+      const size_t di = O.dim[i], dj = O.dim[j], drow = di * dj;
+      st.w.resize(drow * m);
+      double* w = st.w.data();
+      if (!fill(i, j, w)) continue;
+      // Pair on one atom: its total derivative is -dC, so only the auxiliary centre is needed (plain pair, no
+      // derivative bra); otherwise dA (derivative bra) and dC (Hermite shift), dB = -(dA + dC).
+      const bool one_atom = sa.atom == sb.atom;
+      const unsigned mask = one_atom ? kernel::kDerivC : (kernel::kDerivA | kernel::kDerivC);
+      Workspace::Scope scope(st.pair_ws);
+      double qab = 0.0, qdab = 0.0;
+      if (tau > 0.0) {
+        qab = drv::schwarz_envelope(drv::pair_envelope(envO[i], envO[j]));
+        const kernel::DerivShell ds = kernel::make_deriv_shell(sa, st.pair_ws);
+        double q = drv::schwarz_envelope(drv::pair_envelope(drv::shell_envelope(ds.plus, Angular::Cartesian), envO[j]));
+        if (ds.has_minus)
+          q += sa.l * drv::schwarz_envelope(drv::pair_envelope(drv::shell_envelope(ds.minus, Angular::Cartesian), envO[j]));
+        qdab = cart2sph_rowsum(sa.l, O.ang) * q;
+      }
+      kernel::DerivPair pd{};
+      bool have = false;  // pair data built lazily
+      for (size_t k = 0; k < X.size(); ++k) {
+        const ShellView& sc = X.v[k];
+        if (one_atom && sc.atom == sa.atom) continue;  // all three centres on one atom: zero total derivative
+        const size_t dk = X.dim[k], off = sc.offset;
+        if (tau > 0.0) {
+          double wsum = 0.0;
+          for (size_t r = 0; r < drow; ++r)
+            for (size_t f = 0; f < dk; ++f) wsum += std::fabs(w[r * m + off + f]);
+          if (2.0 * (qdab * qp[k] + qab * qdp[k]) * wsum < tau) continue;
+        }
+        if (!have) {
+          pd = kernel::make_deriv_pair(sa, sb, O.ang, one_atom ? kernel::kPairNeedBase : kernel::kPairNeedA, st.pair_ws);
+          have = true;
+        }
+        // shortcut: the full derivative block is formed and contracted with the weights; folding the weight block
+        // into the Hermite expansion (as the J-engine does for a factorised weight) was not tried.
+        const size_t blk = drow * dk;
+        st.blk.resize((one_atom ? 3 : 6) * blk);
+        kernel::coulomb_3c_deriv(pd, aux1.d[k], opt.omega, mask, st.ws, st.blk.data());
+        double gA[3] = {0, 0, 0}, gC[3] = {0, 0, 0};
+        for (size_t x = 0; x < 3; ++x) {
+          const double* bA = one_atom ? nullptr : st.blk.data() + x * blk;
+          const double* bC = st.blk.data() + ((one_atom ? 0 : 3) + x) * blk;
+          double sA = 0.0, sC = 0.0;
+          for (size_t r = 0; r < drow; ++r) {
+            const double* wr = w + r * m + off;
+            for (size_t f = 0; f < dk; ++f) {
+              if (bA) sA += wr[f] * bA[r * dk + f];
+              sC += wr[f] * bC[r * dk + f];
+            }
+          }
+          gA[x] = sA;
+          gC[x] = sC;
+        }
+        for (size_t x = 0; x < 3; ++x) {
+          if (one_atom) {
+            g[3 * static_cast<size_t>(sa.atom) + x] -= gC[x];
+          } else {
+            g[3 * static_cast<size_t>(sa.atom) + x] += gA[x];
+            g[3 * static_cast<size_t>(sb.atom) + x] -= gA[x] + gC[x];
+          }
+          g[3 * static_cast<size_t>(sc.atom) + x] += gC[x];
+        }
+      }
+    }
+  });
+}
+
+void detail::coulomb_2c_gradient_matrix(const Basis& aux, const double* G, int natom, double* out,
+                                        const ExecOptions& opt) {
+  const Shells S(aux);
+  check_atoms(S, natom, "ri_jk");
+  const size_t m = S.nbf;
+  require_out(G, m * m);
+  require_out(out, 3 * static_cast<size_t>(natom));
+  require_deriv_l(S);
+  OneCentre one;
+  one.build(S, opt.nthreads);
+  run_rows(S.size(), natom, out, opt, [&](size_t i, ThreadState& st, double* g) {
+    const ShellView& sa = S.v[i];
+    for (size_t j = 0; j < i; ++j) {  // diagonal pairs and pairs on one atom: zero total derivative (dB = -dA)
+      const ShellView& sb = S.v[j];
+      if (sa.atom == sb.atom) continue;
+      const size_t di = S.dim[i], dj = S.dim[j], blk = di * dj;
+      st.blk.resize(6 * blk);
+      kernel::coulomb_2c_deriv(one.d[i], one.d[j], opt.omega, st.ws, st.blk.data());
+      for (size_t x = 0; x < 3; ++x) {
+        const double s = contract2(st.blk.data() + x * blk, G, m, sa.offset, di, sb.offset, dj, false);
+        g[3 * static_cast<size_t>(sa.atom) + x] += s;
+        g[3 * static_cast<size_t>(sb.atom) + x] -= s;
+      }
     }
   });
 }

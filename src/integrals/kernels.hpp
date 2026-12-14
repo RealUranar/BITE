@@ -27,7 +27,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
+#include <vector>
 
 #include "bite/basis.hpp"
 #include "integrals/overlap_pair.hpp"
@@ -119,6 +121,46 @@ void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef
                      std::span<const ShellPairData* const> cs, const std::size_t* col_off, double omega, Workspace& ws,
                      double* Vh, std::size_t ldh, double* Jrow);
 
+/// The auxiliary shells of many J-engine calls in compact form, built once (make_jaux_set): the overloads
+/// below read the per-shell and per-primitive data of the auxiliary shells from contiguous arrays instead of
+/// following a pointer to every shell's pair data for every bra pair. All shells must be one-centre data of
+/// one Angular type; they keep the given order (index t; col[t] = offset of shell t in gamma / coef). The
+/// pair data pointed to must outlive the set.
+struct JAuxSet {
+  Angular ang = Angular::Spherical;
+  std::vector<const ShellPairData*> cs;
+  std::vector<std::size_t> col;
+  std::vector<int> l, kind;  ///< kind: 0 no primitives, 1 batched scheme, 2 AO-block route
+  std::vector<int> so;       ///< first primitive slot of shell t (batched shells only; so[size()] = all slots)
+  std::vector<double> q, cx, cy, cz, wq;  ///< per slot: exponent, centre, wj / p (+ 8 finite padding slots)
+  std::vector<double> q0;                 ///< p[0] of every shell
+  std::size_t size() const noexcept { return cs.size(); }
+};
+JAuxSet make_jaux_set(std::span<const ShellPairData* const> cs, std::span<const std::size_t> col_off);
+/// coulomb_3c_jdens / coulomb_3c_jpot for the shells sel[0..n) of set (indices into it): the same results as the
+/// list overloads with the list set.cs[sel[i]] and offsets set.col[sel[i]] (bit-identical).
+void coulomb_3c_jdens(const ShellPairData& ab, std::size_t nd, const double* Dh, std::size_t ldh, const double* Dp,
+                      const JAuxSet& set, std::span<const std::uint32_t> sel, std::size_t ldg, double omega,
+                      Workspace& ws, double* gamma);
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
+                     std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh, std::size_t ldh,
+                     double* Jrow);
+/// The coefficients of coulomb_3c_jpot folded into the ket-table groups of every batched shell of a JAuxSet,
+/// once per coefficient set instead of once per (bra pair, auxiliary shell): v[d*ld + off[t] + g] =
+/// sum_e Int_e coef[d*ldc + set.col[t] + f_e] over the entries of degree group g (all j, table order) of
+/// ket_table(set.l[t], set.ang), the per-pair sum in the same order.
+struct JCoefFold {
+  std::size_t nd = 0, ld = 0;
+  std::vector<std::size_t> off;  ///< set.size() + 1 entries
+  std::vector<double> v;
+};
+JCoefFold fold_jcoef(const JAuxSet& set, std::size_t nd, const double* coef, std::size_t ldc);
+/// coulomb_3c_jpot (JAuxSet overload) reading the batched shells' coefficients from fold (built by fold_jcoef
+/// from the same set, coef and ldc, nd <= fold.nd): bit-identical to it; coef is still read by the AO-block route.
+void coulomb_3c_jpot(const ShellPairData& ab, std::size_t nd, const double* coef, std::size_t ldc, const JAuxSet& set,
+                     const JCoefFold& fold, std::span<const std::uint32_t> sel, double omega, Workspace& ws, double* Vh,
+                     std::size_t ldh, double* Jrow);
+
 // ---- pair-reusing three-centre overlap (integrals/overlap_pair.hpp, overlap_3c.cpp) ----------
 // Same results (bit-identical: the ShellView kernel is implemented through it) and output layout as
 // overlap_3c(a, b, c, ...); Angular comes from the pair data. Build the pair once
@@ -137,13 +179,20 @@ void overlap_3c(const OverlapPairData& ab, std::span<const ShellView> cs, std::s
 inline constexpr double kQuartetThreshold = 1e-18;
 /// (ab|cd) for two prebuilt two-centre pairs (make_shell_pair_data)   out[a][b][c][d]
 /// threshold: relative primitive-quartet screening threshold (0 = no quartet screening).
+/// scale: out = scale * (ab|cd) (one multiplication per element after the integral; exact for powers of two).
 void coulomb_4c(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws, double* out,
-                double threshold = kQuartetThreshold);
+                double threshold = kQuartetThreshold, double scale = 1.0);
 /// Reduce a derivative quartet against the undifferentiated Cartesian or spherical pair weights [ab][cd].
 /// Exactly one pair has component-expanded rows: [component][ab] for the bra or [component][cd] for the ket.
 /// Writes one scalar per component, without copying the full quartet out of the kernel.
 void contract_coulomb_4c_deriv(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
                               const double* weights, int ncomp, bool bra, double* out);
+/// Both pairs component-expanded (second derivatives, one centre in the bra and one in the ket; hess_4c.hpp):
+/// rows [cb][ab] of the bra (ncomp_bra components) and [ck][cd] of the ket (ncomp_ket). Writes
+///   out[cb * ncomp_ket + ck] = sum_{ab, cd} weights[ab][cd] (ab|cd)[cb ab][ck cd].
+/// std::invalid_argument if the rows are not multiples of the component counts.
+void contract_coulomb_4c_deriv2(const ShellPairData& ab, const ShellPairData& cd, double omega, Workspace& ws,
+                                const double* weights, int ncomp_bra, int ncomp_ket, double* out);
 /// Diagonal of (ab|ab) for a prebuilt pair (Schwarz factors):  diag[r] = (ab|ab)[r][r],  r < dim(a) dim(b)
 /// (coulomb_4c.cpp; exploits bra = ket: half the primitive quartets and no outer product; no primitive-
 /// quartet screening). Equal to the diagonal of coulomb_4c(ab, ab, omega, ws, out, 0.0) up to rounding.

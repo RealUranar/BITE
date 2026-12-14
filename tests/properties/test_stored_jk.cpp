@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -216,6 +218,65 @@ TEST_CASE("StoredJK: bit-identical for 1 and 4 threads (build and contraction)")
   CHECK(bit_equal(a.K, c.K));
 }
 
+TEST_CASE("StoredJK: partly screened difference densities fold exactly the parts their chunks write") {
+  // Two waters 10 A apart: a difference density on one of them (and much smaller or none on the other) leaves
+  // whole bra rows and parts of others without a quartet, so the chunks write (and the fold adds) only a part of
+  // their buffers, which are reused by later chunks and calls. Bit-identical for every thread count and window
+  // (buffer_bytes 8: one chunk ahead of the fold), equal to build_jk with the same screening, the same bits in
+  // repeated calls on one object and through the streaming form (per-quartet path).
+  const auto at = water_dimer_far();
+  const Basis orb = load_basis(at, "def2-svp");
+  const std::size_t n = orb.nbf(), n2 = n * n, h = n / 2;  // functions of the first water: 0 .. h-1
+  const StoredJK s = make(orb, opts());
+  const Vec D0 = core_density(orb, at);
+  auto part = [&](double fa, double fb) {
+    Vec d(n2, 0.0);
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < n; ++b) d[a * n + b] = D0[a * n + b] * (a < h && b < h ? fa : a >= h && b >= h ? fb : 0.0);
+    return d;
+  };
+  const Vec dA = part(1e-8, 0.0), dAB = part(1e-6, 1e-12), tiny = part(1e-30, 1e-30);
+  const auto file = temp_file("sjk_part");
+  std::string why;
+  auto str = StoredJK::create_streaming(file, orb, opts(), StoredJK::min_stream_buffer_bytes(orb, opts()) * 4, &why);
+  REQUIRE_MESSAGE(str.has_value(), why);
+  for (const Vec* dD : {&dA, &dAB, &tiny})
+    for (int nd : {1, 2})
+      for (bool nsk : {false, true}) {
+        Vec D = *dD;
+        if (nd == 2) D = cat(*dD, part(0.0, 1e-9));
+        if (nsk) D[1] += 1e-10;  // non-symmetric
+        ExecOptions o1 = opts(0.0, nsk), o4 = o1, o3 = o1;
+        o1.screening.threshold = o4.screening.threshold = o3.screening.threshold = 1e-11;
+        o1.nthreads = 1;
+        o4.nthreads = 4;
+        o3.nthreads = 3;
+        o3.buffer_bytes = 8;
+        for (int what = 0; what < 3; ++what) {
+          const bool wj = what != 1, wk = what != 0;
+          INFO("density " << (dD == &dA ? "A" : dD == &dAB ? "AB" : "tiny") << " nd " << nd << " nsk " << nsk << " J " << wj
+                          << " K " << wk);
+          const JKResult a = run(s, D, wj, wk, o1), b = run(s, D, wj, wk, o4), c = run(s, D, wj, wk, o3);
+          run(s, D0, true, true, o4);  // a full call in between: buffers written everywhere
+          const JKResult d = run(s, D, wj, wk, o4), e = run(*str, D, wj, wk, o4);
+          for (const JKResult* x : {&b, &c, &d, &e}) {
+            CHECK(bit_equal(a.J, x->J));
+            CHECK(bit_equal(a.K, x->K));
+          }
+          const JKResult ref = build_jk(orb, D, wj, wk, o4);
+          if (dD == &tiny && nd == 1 && !nsk) {  // every quartet skipped
+            CHECK(max_abs(a.J) == 0.0);
+            CHECK(max_abs(a.K) == 0.0);
+          } else {
+            if (wj) CHECK(rel_err(a.J, ref.J) <= 1e-12);
+            if (wk) CHECK(rel_err(a.K, ref.K) <= 1e-12);
+          }
+        }
+      }
+  str.reset();
+  std::filesystem::remove(file);
+}
+
 TEST_CASE("StoredJK: bytes_needed and the memory budget") {
   const Basis orb = load_basis(water(), "def2-svp");
   for (const ExecOptions& o : {opts(), opts(-0.4)}) {
@@ -422,5 +483,49 @@ TEST_CASE("StoredJK streaming: bit-identical to the in-memory form, values in me
   };
   CHECK(slurp(cpath) == slurp(path));
   std::filesystem::remove(cpath);
+  std::filesystem::remove(path);
+}
+
+// The row kernels (one symmetric density, values in memory) against the per-run kernels of the streaming form
+// (the scalar order of the same arithmetic) with a non-finite density: +inf, -inf or NaN at one symmetric pair of
+// positions, all positions in turn, so also at the tail of the 5 / 9 / 15 / 25-value ket blocks of the J dot product
+// (an unused vector lane must not turn 0 * inf into NaN). NaNs compare as NaN (payloads may differ), the rest bit
+// for bit.
+TEST_CASE("StoredJK: row kernels bit-identical to the scalar order with inf / NaN in the density") {
+  std::mt19937_64 rng(7);
+  const Basis orb = random_basis(rng, {{2, 1, 1}, {1, 2, 1}, {0, 2, 1}, {2, 2, 1}}, Angular::Spherical, 1.0);
+  const std::size_t n = orb.nbf();
+  ExecOptions o;
+  o.nthreads = 1;
+  const StoredJK mem = make(orb, o);
+  const auto path = temp_file("bite_stored_jk_nonfinite");
+  mem.save(path);
+  std::string why;
+  auto st = StoredJK::open_streaming(path, orb, o, 2 * std::filesystem::file_size(path), &why);
+  REQUIRE_MESSAGE(st.has_value(), why);
+  auto same = [](const Vec& a, const Vec& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+      if (!(std::isnan(a[i]) && std::isnan(b[i])) && std::memcmp(&a[i], &b[i], sizeof(double)) != 0) return false;
+    return true;
+  };
+  const Vec D0 = random_density(orb, 5);
+  int bad = 0, nonfinite = 0;
+  for (const double z : {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()})
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = i; j < n; ++j) {
+        Vec D = D0;
+        D[i * n + j] = D[j * n + i] = z;
+        for (const int nt : {1, 4}) {
+          ExecOptions c = o;
+          c.nthreads = nt;
+          const JKResult a = run(mem, D, true, true, c), b = run(*st, D, true, true, c);
+          if (!same(a.J, b.J) || !same(a.K, b.K)) ++bad;
+          for (double x : a.J) nonfinite += std::isfinite(x) ? 0 : 1;
+        }
+      }
+  CHECK(nonfinite > 0);
+  CHECK(bad == 0);
   std::filesystem::remove(path);
 }

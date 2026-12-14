@@ -27,6 +27,7 @@
 
 #include "bite/basis.hpp"
 #include "bite/config.hpp"
+#include "drivers/options_check.hpp"
 #include "integrals/workspace.hpp"
 
 #if BITE_HAVE_OPENMP
@@ -151,14 +152,21 @@ class ArenaPool {
     }
     return std::make_unique<kernel::Workspace>();
   }
-  void release(std::unique_ptr<kernel::Workspace> w) {
+  /// Never throws (it runs in ~PooledArena, also while a std::bad_alloc unwinds): an arena the pool cannot take
+  /// -- the pool is full, or its list cannot grow (after clear() it has no capacity, so the first arena returned
+  /// allocates) -- is dropped, i.e. freed outside the lock by w's destructor.
+  void release(std::unique_ptr<kernel::Workspace> w) noexcept {
     if (!w) return;
     w->release(kernel::Workspace::Mark{});
     const std::size_t c = w->capacity();
     std::lock_guard<std::mutex> lk(m_);
-    if (held_ + c > kPoolDoubles) return;  // dropped (freed outside the lock by w's destructor)
+    if (held_ + c > kPoolDoubles) return;  // dropped
+    try {
+      free_.push_back(std::move(w));
+    } catch (...) {  // std::bad_alloc growing free_: push_back had no effect, w still owns the arena (dropped)
+      return;
+    }
     held_ += c;
-    free_.push_back(std::move(w));
   }
   /// Frees every pooled arena (arenas in use stay with their owners and return later).
   void clear() {
@@ -215,12 +223,16 @@ std::size_t retained_bytes();
 /// Test hook (drivers.cpp): coulomb_4c behaves as if its packed scratch buffer could not be allocated and
 /// takes the direct-scatter fallback. Not for production use.
 void force_4c_fallback(bool on);
+/// Test hook (point_potential.cpp): pair-data doubles per chunk of the point-potential drivers; 0 restores the
+/// default (256 MiB). Small values force many chunks on small bases. GLOBAL, process-wide setting read at the
+/// start of every point-potential call (affects calls on all threads): test-only, not for production use.
+void set_point_potential_chunk_doubles(std::size_t doubles);
 
 /// A Workspace taken from (and returned to) detail::ArenaPool.
 class PooledArena {
  public:
   PooledArena() : w_(detail::ArenaPool::get().acquire()) {}
-  ~PooledArena() { detail::ArenaPool::get().release(std::move(w_)); }
+  ~PooledArena() { detail::ArenaPool::get().release(std::move(w_)); }  // release() is noexcept
   PooledArena(PooledArena&& o) noexcept = default;
   PooledArena& operator=(PooledArena&&) = delete;
   PooledArena(const PooledArena&) = delete;
@@ -240,8 +252,11 @@ inline double shell_cost(const ShellView& s) {
   return w;
 }
 
-/// Threads of the team for an ExecOptions::nthreads value (>= 1; 1 without OpenMP).
+/// Threads of the team for an ExecOptions::nthreads value (>= 1; 1 without OpenMP). Every thread count of the
+/// drivers passes here, so a value above bite::max_nthreads is rejected (std::invalid_argument, in every build)
+/// before a team is started; entry points that validate their options up front (check_exec) report it earlier.
 inline int resolve_threads(int nthreads) {
+  check_nthreads(nthreads, "bite");
 #if BITE_HAVE_OPENMP
   int nt = nthreads > 0 ? nthreads : omp_get_max_threads();
 #else

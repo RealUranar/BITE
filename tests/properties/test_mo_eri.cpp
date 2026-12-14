@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "bite/drivers.hpp"
+#include "drivers/mo_eri_plan.hpp"
 
 using namespace bite;
 
@@ -55,6 +57,83 @@ TEST_CASE("mo_eri: rectangular transforms agree with a dense AO reference") {
             }
     }
   }
+}
+
+TEST_CASE("mo_eri: path choice bounds the symmetric pass's high buffer and its BLAS leading dimension") {
+  constexpr std::size_t big = std::size_t{1} << 22;
+  // The high buffer (batch_rows * n134) stays within max(maxdim * n234, max(out / 2, 2^22)) and n134 fits an int.
+  for (std::size_t d : {1, 6, 15, 28})
+    for (std::size_t n1 : {1, 10, 300, 5000})
+      for (std::size_t n2 : {1, 3, 300})
+        for (std::size_t n34 : {1, 49, 900}) {
+          const std::size_t n234 = n2 * n34, n134 = n1 * n34, out = n1 * n234;
+          const drv::MoEriPlan plan = drv::mo_eri_plan(d, n234, n134, out);
+          CHECK(plan.batch_rows >= d);
+          if (plan.symmetric) CHECK(plan.batch_rows * n134 <= std::max(d * n234, std::max(out / 2, big)));
+          if (n1 <= n2) CHECK(plan.symmetric);
+        }
+  // (a) nmo2 = 1, cartesian g shells: the symmetric pass would hold 15 times the output
+  CHECK_FALSE(drv::mo_eri_plan(15, 256, 1200 * 256, 1200 * 256).symmetric);
+  CHECK(drv::mo_eri_plan(15, 256, 1000 * 256, 1000 * 256).symmetric);  // 15 * 256000 doubles <= 2^22
+  // (b) nmo1 * nmo3 * nmo4 beyond INT_MAX with nmo2 = 4: within the memory budget, but not a BLAS int
+  const std::size_t over = std::size_t{1} << 31;
+  CHECK_FALSE(drv::mo_eri_plan(1, 4, over, 4 * over).symmetric);
+  CHECK(drv::mo_eri_plan(1, 4, over - 1, 4 * (over - 1)).symmetric);
+}
+
+TEST_CASE("mo_eri: the fourth-index slab stays within its bound for any shell sizes") {
+  // transform_fourth groups c shells greedily (a group takes the next shell while the function count stays within
+  // the cap; the first shell always) and holds bra_size * group * nd doubles; bra_size <= maxdim^2.
+  for (std::size_t d : {1, 3, 5, 7, 10, 15, 21})
+    for (std::size_t nbf : {1, 7, 58, 114, 600})
+      for (std::size_t nmo4 : {1, 2, 9, 93, 600})
+        for (std::size_t nd = 1; nd <= d; ++nd) {
+          const std::size_t cap = drv::mo_eri_slab_functions(d, nbf, nmo4, nd);
+          CHECK(cap >= d);
+          std::size_t worst = 0;
+          for (std::size_t seed = 0; seed < 4; ++seed) {  // shell sizes 1..d in several patterns
+            std::size_t nf = 0;
+            for (std::size_t i = 0; i < 64; ++i) {
+              const std::size_t dim = 1 + (i * (seed + 1) + seed) % d;
+              if (nf > 0 && nf + dim > cap) nf = 0;
+              nf += dim;
+              worst = std::max(worst, nf);
+            }
+          }
+          CHECK(d * d * worst * nd <= drv::mo_eri_slab_bound(d, nbf, nmo4));
+          CHECK(drv::mo_eri_slab_bound(d, nbf, nmo4) <= std::max(d * d * d * d, d * d * nbf * nmo4 / 8));
+        }
+}
+
+TEST_CASE("mo_eri: nmo2 = 1 with many first-index columns (fallback path) agrees with the symmetric path") {
+  // Cartesian g shell (15 functions) plus an s shell; nmo1 = 1200, nmo2 = 1, nmo3 = nmo4 = 16 takes the
+  // shell-ordered path (checked above for these extents); the first 8 columns alone take the symmetric pass.
+  const Basis basis({{4, {0.0, 0.1, 0.0}, {0.9}, {1.0}, 1, 0}, {0, {0.4, -0.3, 0.2}, {0.7, 0.3}, {0.5, 0.4}, 1, 1}},
+                    Angular::Cartesian);
+  const std::size_t n = basis.nbf();
+  REQUIRE(n == 16);
+  constexpr std::size_t m1 = 1200, m2 = 1, m3 = 16, m4 = 16, part = 8;
+  CHECK_FALSE(drv::mo_eri_plan(15, m2 * m3 * m4, m1 * m3 * m4, m1 * m2 * m3 * m4).symmetric);
+  CHECK(drv::mo_eri_plan(15, m2 * m3 * m4, part * m3 * m4, part * m2 * m3 * m4).symmetric);
+  std::vector<double> a(n * m1), b(n * m2), c(n * m3), d(n * m4), a_part(n * part);
+  double phase = 0.1;
+  for (auto* coeff : {&a, &b, &c, &d})
+    for (double& value : *coeff) {
+      value = 0.5 * std::sin(phase);
+      phase += 0.6;
+    }
+  for (std::size_t mu = 0; mu < n; ++mu)
+    for (std::size_t p = 0; p < part; ++p) a_part[mu * part + p] = a[mu * m1 + p];
+  ExecOptions opt;
+  opt.screening.threshold = 1e-5;
+  const std::size_t n234 = m2 * m3 * m4;
+  std::vector<double> out(m1 * n234), head(part * n234);
+  mo_eri(basis, {m1, a}, {m2, b}, {m3, c}, {m4, d}, out, opt);
+  mo_eri(basis, {part, a_part}, {m2, b}, {m3, c}, {m4, d}, head, opt);
+  double scale = 0.0;
+  for (double v : head) scale = std::max(scale, std::abs(v));
+  REQUIRE(scale > 0.0);
+  for (std::size_t i = 0; i < head.size(); ++i) CHECK(std::abs(out[i] - head[i]) < 1e-13 * scale);
 }
 
 TEST_CASE("mo_eri: validates extents and handles empty axes and basis") {

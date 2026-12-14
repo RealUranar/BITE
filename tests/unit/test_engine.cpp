@@ -10,6 +10,7 @@
 
 #include "common/molecules.hpp"
 #include "bite/bite.hpp"
+#include "integrals/deriv_kernels.hpp"
 #include "integrals/kernels.hpp"
 
 using namespace bite;
@@ -140,6 +141,76 @@ TEST_CASE("Engine caches detect edits to shell buffers in place") {
     if (step == 0) center[1] += 0.5;
     if (step == 1) exponent *= 1.5;
     if (step == 2) coefficient *= 0.5;
+  }
+}
+
+TEST_CASE("DerivEngine auxiliary cache: in-place edits, reused buffers, many shells") {
+  // DerivEngine::coulomb(a, b, c) keeps the one-centre data of c in a direct-mapped table keyed by the address of
+  // c.exps and checked by value (i71). Every result must equal the kernel's single-use entry bit for bit.
+  for (Angular ang : {Angular::Spherical, Angular::Cartesian}) {
+    const Basis orb({{0, {0.0, 0.1, 0.2}, {3.0, 0.7}, {0.4, 0.7}},
+                     {2, {0.9, -0.2, 0.3}, {1.1}, {1.0}}}, ang);
+    const ShellView a = orb.shell(0), b = orb.shell(1);
+    kernel::Workspace ws;
+    auto ref = [&](const ShellView& x, const ShellView& y, const ShellView& z) {
+      Vec r(9 * bd(x, ang) * bd(y, ang) * bd(z, ang));
+      kernel::coulomb_3c_deriv(x, y, z, 0.0, ang, kernel::kDerivA | kernel::kDerivB | kernel::kDerivC, ws, r.data());
+      return r;
+    };
+    auto fix = [&](ShellView& v) {
+      v.nfunc_per_contr = ang == Angular::Spherical ? nsph(v.l) : ncart(v.l);
+      v.nfunc = v.ncontr * v.nfunc_per_contr;
+    };
+    DerivEngine eng(ang);
+    // (1) one caller buffer edited in place between calls: centre, exponent, coefficient, l, primitive count
+    double center[] = {0.4, 0.5, -0.6};
+    double exps[] = {0.9, 0.3};
+    double coefs[] = {1.0, 0.5};
+    ShellView c{};
+    c.l = 1;
+    c.nprim = 1;
+    c.ncontr = 1;
+    c.center = center;
+    c.exps = exps;
+    c.coefs = coefs;
+    fix(c);
+    for (int step = 0; step < 6; ++step) {
+      CHECK(to_vec(eng.coulomb(a, b, c)) == ref(a, b, c));
+      CHECK(to_vec(eng.coulomb(b, a, c)) == ref(b, a, c));
+      if (step == 0) center[2] += 0.25;
+      if (step == 1) exps[0] *= 1.5;
+      if (step == 2) coefs[0] *= -0.5;
+      if (step == 3) c.l = 3;
+      if (step == 4) c.nprim = 2;
+      fix(c);
+    }
+    // (2) more distinct shells than the table holds and than the rebuild limit (2048 builds), visited twice in
+    // two orders: slot collisions, table resets, and pointers to the same data from two shells
+    const int n = 2600;
+    std::vector<std::array<double, 3>> ex(static_cast<std::size_t>(n));
+    std::vector<double> co(static_cast<std::size_t>(n), 1.0);
+    std::vector<ShellView> cs(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+      const std::size_t k = static_cast<std::size_t>(i);
+      ex[k] = {0.2 + 0.001 * i, 0.0, 0.0};
+      cs[k] = c;
+      cs[k].l = i % 4;
+      cs[k].nprim = 1;
+      cs[k].exps = ex[k].data();
+      cs[k].coefs = &co[k];
+      cs[k].center = i % 3 ? center : ex[(k + 1) % ex.size()].data();
+      fix(cs[k]);
+    }
+    int bad = 0;
+    for (int pass = 0; pass < 2; ++pass)
+      for (int i = 0; i < n; ++i) {
+        const ShellView& z = cs[static_cast<std::size_t>(pass ? n - 1 - i : (i * 7) % n)];
+        if (to_vec(eng.coulomb(a, b, z)) != ref(a, b, z)) ++bad;
+      }
+    CHECK(bad == 0);
+    // (3) a moved-from engine's successor keeps working with the cache
+    DerivEngine moved(std::move(eng));
+    CHECK(to_vec(moved.coulomb(a, b, cs[5])) == ref(a, b, cs[5]));
   }
 }
 

@@ -131,7 +131,8 @@ class OrderedFold {
  public:
   OrderedFold(size_t nchunks, size_t len, double* target) : len_(len), target_(target), slot_(nchunks, nullptr) {}
 
-  /// A zeroed buffer of len doubles.
+  /// A zeroed buffer of len doubles. A new buffer is allocated (and its pages faulted in) outside the lock: under
+  /// it, every thread handing in or taking a buffer waited for the page faults of another's allocation.
   double* acquire() {
     double* b = nullptr;
     {
@@ -139,12 +140,16 @@ class OrderedFold {
       if (!free_.empty()) {
         b = free_.back();
         free_.pop_back();
-      } else {
-        store_.push_back(std::make_unique<double[]>(len_));
-        b = store_.back().get();
       }
     }
-    std::fill(b, b + len_, 0.0);
+    if (b) {
+      std::fill(b, b + len_, 0.0);
+      return b;
+    }
+    auto fresh = std::make_unique<double[]>(len_);  // value-initialised: zero
+    b = fresh.get();
+    std::lock_guard<std::mutex> lk(m_);
+    store_.push_back(std::move(fresh));
     return b;
   }
 
@@ -190,6 +195,8 @@ inline bool nonsymmetric(const double* D, size_t n) {
 
 // The first ndens planes hold the symmetric parts. Additional planes hold only the nonzero
 // antisymmetric parts, in density order. J uses the first ndens planes and K uses all of them.
+// shortcut: a non-symmetric density costs a second K plane and four more K updates per integral (backlog row 3;
+// one loop over the block for both parts was tried on 2026-12-11 and gave no speed-up).
 struct JKDensityParts {
   static constexpr size_t symmetric_only = SIZE_MAX;
   size_t count;
@@ -210,12 +217,20 @@ struct JKDensityParts {
       double* const symmetric = values.data() + d * n2;
       double* const antisymmetric = plane == symmetric_only ? nullptr : values.data() + plane * n2;
       const double* const original = D + d * n2;
-      for (size_t a = 0; a < n; ++a)
-        for (size_t b = 0; b < n; ++b) {
-          const double ab = original[a * n + b], ba = original[b * n + a];
-          symmetric[a * n + b] = 0.5 * (ab + ba);
-          if (antisymmetric) antisymmetric[a * n + b] = 0.5 * (ab - ba);
-        }
+      // two loops: with the null test inside, clang (x86-64-v3) vectorises the antisymmetric store as a masked
+      // store (vmaskmovpd) with an all-false mask to the null pointer, a microcode assist per vector on Intel
+      // (2026-12-13, I73: 1.4 ms instead of 0.07 ms for nbf 280, every JK call)
+      if (antisymmetric) {
+        for (size_t a = 0; a < n; ++a)
+          for (size_t b = 0; b < n; ++b) {
+            const double ab = original[a * n + b], ba = original[b * n + a];
+            symmetric[a * n + b] = 0.5 * (ab + ba);
+            antisymmetric[a * n + b] = 0.5 * (ab - ba);
+          }
+      } else {
+        for (size_t a = 0; a < n; ++a)
+          for (size_t b = 0; b < n; ++b) symmetric[a * n + b] = 0.5 * (original[a * n + b] + original[b * n + a]);
+      }
     }
   }
 

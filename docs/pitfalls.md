@@ -225,12 +225,13 @@ print(np.round(v / np.abs(v).max(), 3))   # [ 0.333  1.  0.625  0.5  -0.25 ]: xy
 
 ## 3. Signs and definitions
 
-Source: `include/bite/engine.hpp` lines 26–29
+Source: `include/bite/engine.hpp` lines 26–30
 ```cpp
 // Conventions of the integrals: kinetic = <a|-1/2 nabla^2|b>; nuclear = <a| -sum_C q_C/|r-R_C| |b>
 // (q_C = +Z_C gives the usual attractive potential; an empty charge list gives zeros); multipole
 // = <a|(x-Ox)^i (y-Oy)^j (z-Oz)^k|b>, 0 <= order <= 4; coulomb is 1/r12 for omega = 0,
-// erf(omega r12)/r12 for omega > 0 and erfc(|omega| r12)/r12 for omega < 0.
+// erf(omega r12)/r12 for omega > 0 and erfc(|omega| r12)/r12 for omega < 0; omega must be finite with
+// |omega| <= max_abs_omega (bite/drivers.hpp), else std::invalid_argument.
 ```
 
 ### S1. Derivatives are centre derivatives
@@ -472,8 +473,9 @@ silently to an eigen-decomposition pseudo-inverse (`density_fitting.hpp:93-101`)
 atoms displaced by 1e-7 bohr: `method = EigenPseudoInverse`, condition inf, 113 eigenvectors dropped, note "metric not
 positive definite: Cholesky failed at column 116 of 226". Normal water/jkfit: Cholesky, condition 5.5e7.
 **Quick check:** read `info()` / `bite_fitter_info` once per auxiliary basis and log `method`, `condition`, `ndropped`.
-MKL factorisation may vary in the last bits across MKL thread counts. Pass `1` as the metric thread
-count to `DensityFitter` to hold the factorisation and inverse-root operations fixed. RI-J
+On the Cholesky path the factorisation and the inverse root are bit-identical for every thread count
+(fixed tiles). The eigen path (MKL `dsyevd`) may vary in the last bits across MKL thread counts: pass
+`1` as the metric thread count to `DensityFitter` to hold it fixed. RI-J
 (`coulomb_matrix`) uses Coulomb three-index integrals for either fit metric.
 
 ## 8. Numerical limits
@@ -498,9 +500,10 @@ shells l ≤ 9 (an exception, not silent).
 ## 9. Reproducibility, threads, memory
 
 ### R1. Reproducibility
-Driver results are bit-identical across integral thread counts when the metric factorisation is held fixed.
-For MKL, `properties.test_b_tensor` checks this by fixing the metric thread count at one. Use a numerical
-tolerance when comparing different metric thread counts, builds, or BLAS backends.
+Driver results are bit-identical across thread counts. This includes the density-fitting B tensor and
+fit coefficients on the Cholesky path (`properties.test_b_tensor` compares 1, 2, 3 and 8 threads with
+`memcmp`); on the eigen path of an ill-conditioned metric hold the metric thread count at one. Use a
+numerical tolerance when comparing builds or BLAS backends.
 
 ### R2. Threads and engines
 **From source.**

@@ -138,3 +138,58 @@ TEST_CASE("coulomb_4c screening never drops a significant contribution (wide exp
   std::fflush(stdout);
   CHECK(quartet_screened >= total / 6);  // the test really exercises the quartet screening
 }
+
+// The output scale of coulomb_4c (StoredJK's orbit factor) is one multiplication of the finished element, and the
+// extremes the two-centre pair builder stores for the quartet pre-test equal what the kernel computes without them:
+// both bit-identical to the plain call, over l <= 3 (incl. (ss|ss)), general contractions, both angular types, erfc.
+TEST_CASE("coulomb_4c output scale and stored primitive extremes are exact") {
+  std::mt19937_64 rng(6565);
+  kernel::Workspace ws;
+  int scaled = 0;
+  for (int it = 0; it < 48; ++it) {
+    const int la = it % 4, lb = (it / 4) % 3, lc = (it / 2) % 4, ld = (it / 3) % 2;
+    const Angular ang = (it % 2) ? Angular::Cartesian : Angular::Spherical;
+    Shell a = wide_shell(rng, la, 1 + it % 6, 1 + it % 2, 1e-1, 1e4);
+    Shell b = wide_shell(rng, lb, 1 + (it / 2) % 4, 1, 1e-1, 1e3);
+    Shell c = wide_shell(rng, lc, 1 + (it / 3) % 5, 1 + (it / 5) % 2, 1e-1, 1e4);
+    Shell d = wide_shell(rng, ld, 1 + it % 3, 1, 1e-1, 1e3);
+    a.center = {0.0, 0.0, 0.0};
+    b.center = {0.4, -0.3, 0.5};
+    c.center = {1.1 + 0.1 * it, 0.7, -0.9};
+    d.center = (it % 4 == 0) ? c.center : std::array<double, 3>{c.center[0] - 0.7, c.center[1] + 0.2, c.center[2]};
+    const Basis bs({a, b, c, d}, ang);
+    kernel::Workspace::Scope scope(ws);
+    const kernel::ShellPairData ab = kernel::make_shell_pair_data(bs.shell(0), bs.shell(1), ang, ws);
+    const kernel::ShellPairData cd = kernel::make_shell_pair_data(bs.shell(2), bs.shell(3), ang, ws);
+    // stored extremes = the extremes of the arrays
+    for (const kernel::ShellPairData* d : {&ab, &cd}) {
+      REQUIRE(d->ext_n == d->nprim);
+      REQUIRE(d->ext_p == d->p);
+      REQUIRE(d->ext_bound == d->bound);
+      CHECK(d->ext_bmin == *std::min_element(d->bound, d->bound + d->nprim));
+      CHECK(d->ext_bmax == *std::max_element(d->bound, d->bound + d->nprim));
+      CHECK(d->ext_pmin == *std::min_element(d->p, d->p + d->nprim));
+      CHECK(d->ext_pmax == *std::max_element(d->p, d->p + d->nprim));
+    }
+    kernel::ShellPairData ab_plain = ab, cd_plain = cd;  // copies without the stored extremes
+    ab_plain.ext_n = -1;
+    cd_plain.ext_p = nullptr;
+    const std::size_t n = dim(bs.shell(0), ang) * dim(bs.shell(1), ang) * dim(bs.shell(2), ang) * dim(bs.shell(3), ang);
+    Vec v(n), w(n), x(n);
+    for (double omega : {0.0, -0.4}) {
+      for (double thr : {kernel::kQuartetThreshold, 1e-6}) {
+        kernel::coulomb_4c(ab, cd, omega, ws, v.data(), thr);
+        kernel::coulomb_4c(ab_plain, cd_plain, omega, ws, w.data(), thr);
+        CHECK(v == w);
+        for (double s : {2.0, 8.0, 3.0, -0.5}) {
+          kernel::coulomb_4c(ab, cd, omega, ws, x.data(), thr, s);
+          bool same = true;
+          for (std::size_t i = 0; i < n; ++i) same = same && (x[i] == v[i] * s);
+          CHECK(same);
+          ++scaled;
+        }
+      }
+    }
+  }
+  CHECK(scaled == 48 * 2 * 2 * 4);
+}

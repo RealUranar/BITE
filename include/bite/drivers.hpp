@@ -44,11 +44,12 @@
 //     values are the same bits.
 //   * The vector-returning overloads value-initialise their result serially; for very large tensors
 //     prefer the pointer API with a buffer the caller allocated (and touched) once.
-//   * Without OpenMP (BITE_OPENMP=OFF) the drivers run serially and ignore nthreads.
+//   * Without OpenMP (BITE_OPENMP=OFF) the drivers run serially and ignore nthreads (but still reject
+//     nthreads > max_nthreads).
 //   * Bases combined in one call must have the same Angular, else std::invalid_argument is thrown.
 //   * Other exceptions: std::bad_alloc (the vector overloads; or workspace growth), and
 //     std::invalid_argument for bad arguments (null `out` with a non-empty tensor, multipole
-//     order outside [0,4]).
+//     order outside [0,4], nthreads > max_nthreads).
 #pragma once
 
 #include <array>
@@ -93,8 +94,9 @@ namespace bite {
 /// Rigorous is small for 1/r and erf (the 1/R^{l+1} far field of (ab|P) is rarely below 1e-14) and
 /// largest for erfc with large |omega|. Other drivers treat Estimate like Rigorous.
 ///
-/// Screening::off() (or enabled = false, or threshold <= 0) computes every unique shell tuple:
-/// bit-exact unscreened reference.
+/// Screening::off() (or enabled = false, or threshold <= 0, or threshold = +inf) computes every unique shell
+/// tuple: bit-exact unscreened reference. A NaN threshold with enabled = true is rejected
+/// (std::invalid_argument) by every driver that screens.
 struct Screening {
   enum class Mode : std::uint8_t { Rigorous, Estimate };
   bool enabled = true;
@@ -108,13 +110,34 @@ struct Screening {
   }
 };
 
+/// Largest |omega| accepted by every Coulomb-class driver (ExecOptions::omega) and by the per-call omega of
+/// Engine / DerivEngine. A NaN, infinite or larger omega throws std::invalid_argument. Nothing useful is excluded:
+/// from |omega| ~ 1e8 on, erf(omega r)/r equals 1/r and erfc(|omega| r)/r vanishes to double precision for every
+/// supported exponent (bite/basis.hpp, max_exponent), and the bound keeps omega^2 and its products with exponents
+/// finite. One-electron drivers ignore omega and do not check it. At the other end, 0 < omega < ~1e-155: omega^2
+/// underflows, the erf integrals lose relative accuracy and from ~1e-162 on are exact zeros; their absolute value
+/// is below 1e-150 there (erf(omega r)/r ~ 2 omega / sqrt(pi)), so the absolute error is too.
+inline constexpr double max_abs_omega = 1e100;
+
+/// Largest ExecOptions::nthreads (and DensityFitter metric_threads) accepted; a larger value throws
+/// std::invalid_argument (C API: BITE_ERR_INVALID_ARGUMENT) in every build, also without OpenMP. A fixed bound
+/// rather than omp_get_thread_limit(), which is INT_MAX unless OMP_THREAD_LIMIT is set and so excludes nothing:
+/// results are bit-identical for every thread count, more threads than cores only add overhead, and 4096 is above
+/// the hardware threads of any current shared-memory node, while far larger values (1e5) made libomp abort the
+/// process ("OMP: Error #34") instead of returning an error. Zero and negative values keep meaning "OpenMP default".
+inline constexpr int max_nthreads = 4096;
+
 struct ExecOptions {
-  int nthreads = 0;       ///< threads of the OpenMP team; <= 0: the OpenMP default (omp_get_max_threads)
-  double omega = 0.0;     ///< range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r
+  int nthreads = 0;       ///< threads of the team, <= max_nthreads; <= 0: the OpenMP default (omp_get_max_threads)
+  /// range separation of the Coulomb classes: 0 = 1/r, >0 erf(w r)/r, <0 erfc(|w| r)/r; finite, |w| <= max_abs_omega
+  double omega = 0.0;
   Screening screening{};  ///< see Screening (default: rigorous Schwarz, threshold 1e-14)
   /// build_jk: cap (bytes) on its per-chunk accumulation buffers alive at a time (each 8 x ndens x nbf^2 per
   /// requested J / K; at least one is always allowed). Fewer buffers than threads idle some threads; the
   /// results do not depend on it (bit-identical). Default 4 GiB.
+  /// coulomb_4c_hessian: cap (bytes) on its derivative pair views. If the views of all kept shell pairs exceed it,
+  /// they are built in phases over blocks of ket tiles instead of once (slower; threads wait while the cap admits no
+  /// further work; one tile of 32 ket pairs and one bra pair are always allowed); the results do not depend on it.
   std::size_t buffer_bytes = std::size_t{4} << 30;
   /// build_jk: false (default) builds K from (D + D^T)/2. true: K[mu][nu] = sum (mu la|nu si) D[la][si] for D
   /// exactly as passed. Each nonsymmetric density adds one antisymmetric K contraction. The integrals are
@@ -162,6 +185,13 @@ struct MOCoefficients {
 /// the AO basis as in coulomb_4c. In rigorous mode the resulting error in an MO element is bounded
 /// by threshold times the product of the four corresponding coefficient-column 1-norms, up to rounding.
 /// The result is bit-identical across thread counts for a fixed choice of coefficient matrices.
+/// One integral pass over the bra shell pairs a >= b (bra and ket pair symmetry). Working memory, in
+/// doubles, with d and T as for mo_eri_half below and R = max(d, min(64, M / ((nmo1 + nmo2) * nmo3 * nmo4)))
+/// rows per update of out, M = max(out.size() / 2, 2^22):
+///   d * nbf * nmo3 * nmo4 + R * (nmo1 + nmo2) * nmo3 * nmo4 + T * (d^2 * nbf * nmo4 + d^4).
+/// That pass is used when R * nmo1 * nmo3 * nmo4 <= max(d * nmo2 * nmo3 * nmo4, M) and nmo1 * nmo3 * nmo4
+/// fits an int. Otherwise (nmo1 much larger than nmo2) mo_eri is mo_eri_half followed by the first-index
+/// product, with the memory of mo_eri_half and about twice the integral work.
 void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficients c3, MOCoefficients c4,
             std::span<double> out, const ExecOptions& opt = {});
 
@@ -171,8 +201,10 @@ void mo_eri(const Basis& orb, MOCoefficients c1, MOCoefficients c2, MOCoefficien
 /// a_size * nmo2 * nmo3 * nmo4 doubles. The buffer is reused once sink returns; sink runs on the
 /// calling thread, outside any parallel region, and an exception from it propagates. With an empty MO
 /// axis sink still sees every shell, with an empty block; an empty basis gives no call.
-/// mo_eri(c1, ...) equals, up to rounding, out[p] = sum_mu c1[mu][p] block_mu over all shells, and is
-/// computed exactly that way, so screening, error bound and thread-count determinism are those of mo_eri.
+/// mo_eri(c1, ...) equals, up to rounding, out[p] = sum_mu c1[mu][p] block_mu over all shells, with the
+/// same screened AO quartets and error bound; mo_eri uses the bra pair symmetry, which this shell-ordered
+/// stream cannot, so mo_eri_half evaluates each quartet about twice as often. The blocks are
+/// bit-identical across thread counts.
 /// Working memory, in doubles, with d = largest shell's function count and T = threads:
 ///   d * nbf * nmo3 * nmo4 + d * nmo2 * nmo3 * nmo4 + T * (d^2 * nbf * nmo4 + d^4),
 /// plus the shell-pair table of coulomb_4c and the per-thread kernel workspace.
@@ -223,7 +255,9 @@ std::vector<double> coulomb_4c(const Basis& orb, const ExecOptions& opt = {});
 // ---- memory kept between calls ------------------------------------------------------------------------
 /// Frees every buffer the library keeps alive between driver calls (see "Memory kept between calls" above
 /// and docs/guide.md): the scratch workspace of every thread that ran a driver (up to 64 MiB each), the
-/// pair-data arena pool (up to 256 MiB) and the coulomb_4c scratch buffer (up to 512 MiB). The next driver
+/// pair-data arena pool (up to 256 MiB) and the coulomb_4c scratch buffer (up to 512 MiB); in MKL builds
+/// also the idle work buffers MKL keeps per thread after the dense linear algebra of the density-fitting
+/// drivers (mkl_free_buffers(), which also frees idle buffers of the caller's own MKL calls). The next driver
 /// call allocates afresh (slightly slower: new pages). Thread-safe; meant to be called while no driver is
 /// running (a buffer in use by a concurrent call is skipped and kept).
 void release_memory();

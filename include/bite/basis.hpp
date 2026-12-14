@@ -61,6 +61,21 @@ namespace bite {
 /// Highest supported angular momentum.
 inline constexpr int max_angular_momentum = 10;
 
+/// Largest primitive exponent (bohr^-2) accepted for a shell of angular momentum l: 10^(15 - l), i.e. 1e15 for s
+/// down to 1e5 for l = 10. Basis throws std::invalid_argument above it (max_exponent returns 0 for l outside
+/// [0, max_angular_momentum]). Above such values the kernels leave the double range and return NaN / inf without
+/// an error. The four-centre Coulomb integrals and their derivatives fail first, and for MIXED shells: a tight
+/// low-l shell raises the pair exponent that the angular momentum of the other shell multiplies (a p shell at
+/// 1e16 with an l = 10 shell at 1e7 overflows; a lone l = 10 shell from 1e8 on). Measured with every pair
+/// (l1, l2) of shells on one or two centres, both angular types, all integral classes and omega 0, -0.3, 1e100:
+/// all finite at 10 x the limit, first failures at 100 x. Real basis sets stay far below (largest exponents in
+/// the DUSK / NoSpherA2 libraries: s 6.6e7, p-f 9.9e6, g 2.1e4, h 1.0e3, i 200, k 53, l = 8 18; Gaussian
+/// finite-nucleus models up to ~6e9).
+constexpr double max_exponent(int l) noexcept {
+  constexpr double table[max_angular_momentum + 1] = {1e15, 1e14, 1e13, 1e12, 1e11, 1e10, 1e9, 1e8, 1e7, 1e6, 1e5};
+  return (l >= 0 && l <= max_angular_momentum) ? table[l] : 0.0;
+}
+
 enum class Angular : std::uint8_t { Cartesian, Spherical };
 enum class Normalization : std::uint8_t { Unit, Primitive, Raw };
 

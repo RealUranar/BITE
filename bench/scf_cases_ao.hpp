@@ -116,6 +116,124 @@ void scf_cases_ao_threads(Ctx& c) {
 #endif
 }
 
+//   "ao_d3 <sys> <all|list> @<N>t vs d2": cost of the third derivatives. ao_values at deriv 3 ("bite" fields) against
+//      deriv 2 ("libcint" fields) on the same 256-point blocks as part 1 (shell lists from ao_shell_radii(1e-10)),
+//      called from N = 1 and 8 OpenMP threads over the blocks (schedule(dynamic, 1), 4 passes over the blocks per
+//      run, one output buffer per thread), the two orders interleaved, minimum of 7 runs. Before timing, the first
+//      10 components of every block at deriv 3 are compared with deriv 2 bit for bit (memcmp). Systems: benzene
+//      def2-TZVP (l <= 3) and cc-pVQZ (g on C). 8 threads need OpenMP (skipped otherwise).
+void scf_cases_ao_d3(Ctx& c) {
+  struct Sys {
+    const char* label;
+    const char* orb;
+  };
+  for (const Sys& s : {Sys{"benzene/def2-TZVP", "def2-tzvp"}, Sys{"benzene/cc-pVQZ", "cc-pvqz"}}) {
+    const auto name_of = [&](bool screened, int nt) {
+      return std::string("ao_d3 ") + s.label + (screened ? " list" : " all") + " @" + std::to_string(nt) + "t";
+    };
+    bool any = false;
+    for (bool screened : {false, true})
+      for (int nt : {1, 8})
+        any = any || c.opt.filter.empty() || ("scf/" + name_of(screened, nt) + " vs d2").find(c.opt.filter) != std::string::npos;
+    if (!any) continue;
+    const std::vector<Atom> atoms = testing::benzene();
+    const Basis b = load_basis(atoms, s.orb);
+    const std::vector<AoBlock> blocks = ao_blocks(b, atoms);
+    const std::size_t nbf = b.nbf();
+    for (bool screened : {false, true}) {
+      std::size_t maxsz = 0;
+      double work = 0.0;
+      for (const AoBlock& B : blocks) {
+        const std::size_t np = B.pts.size() / 3, nb = screened ? B.nbf_list : nbf;
+        maxsz = std::max(maxsz, static_cast<std::size_t>(ao_ncomp(3)) * np * nb);
+        work += static_cast<double>(np * nb);
+      }
+      const auto run = [&](const AoBlock& B, int deriv, double* o) {
+        const std::size_t np = B.pts.size() / 3;
+        if (screened) ao_values(b, B.shells, np, B.pts.data(), deriv, o);
+        else ao_values(b, np, B.pts.data(), deriv, o);
+      };
+      bool same = true;
+      {
+        std::vector<double> o3(maxsz), o2(maxsz);
+        for (const AoBlock& B : blocks) {
+          run(B, 3, o3.data());
+          run(B, 2, o2.data());
+          const std::size_t n2 = static_cast<std::size_t>(ao_ncomp(2)) * (B.pts.size() / 3) * (screened ? B.nbf_list : nbf);
+          same = same && std::memcmp(o3.data(), o2.data(), n2 * sizeof(double)) == 0;
+        }
+      }
+      for (int nt : {1, 8}) {
+        const std::string name = name_of(screened, nt);
+        if (!c.opt.filter.empty() && ("scf/" + name + " vs d2").find(c.opt.filter) == std::string::npos) continue;
+#if !BITE_HAVE_OPENMP
+        if (nt > 1) {
+          std::printf("[scf  ] %s: skipped (built without OpenMP)\n", name.c_str());
+          continue;
+        }
+#endif
+        constexpr int passes = 4;
+        const int reps = c.opt.quick ? 2 : 7;
+        std::vector<std::vector<double>> bufs(static_cast<std::size_t>(nt), std::vector<double>(maxsz));
+        const auto pass = [&](int deriv) {
+          const long nk = static_cast<long>(blocks.size()) * passes;
+          std::vector<double> sink(static_cast<std::size_t>(nt), 0.0);
+          const double t0 = now_s();
+#if BITE_HAVE_OPENMP
+#pragma omp parallel num_threads(nt)
+#endif
+          {
+#if BITE_HAVE_OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            std::vector<double>& o = bufs[static_cast<std::size_t>(tid)];
+            double sk = 0.0;
+#if BITE_HAVE_OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (long k = 0; k < nk; ++k) {
+              run(blocks[static_cast<std::size_t>(k) % blocks.size()], deriv, o.data());
+              sk += o[0];
+            }
+            sink[static_cast<std::size_t>(tid)] = sk;
+          }
+          const double t = now_s() - t0;
+          for (double v : sink) detail::g_sink += v;
+          return t;
+        };
+        pass(3);  // warm-up (first touch of the buffers)
+        pass(2);
+        std::vector<double> t3, t2;
+        for (int r = 0; r < reps; ++r) {
+          t3.push_back(pass(3));
+          t2.push_back(pass(2));
+        }
+        Result res;
+        res.suite = "scf";
+        res.name = name + " vs d2";
+        res.n_tuples = res.n_timed = blocks.size() * passes;
+        res.n_integrals = work * passes;
+        res.gt_min = *std::min_element(t3.begin(), t3.end());
+        res.gt_med = detail::median(t3);
+        res.lc_min = *std::min_element(t2.begin(), t2.end());
+        res.lc_med = detail::median(t2);
+        res.ratio = res.gt_min / res.lc_min;
+        const double nsw = 1e9 / (work * passes);
+        std::printf("[scf  ] %-42s d3 %6.2f ns/(pt*bf) [med %6.2f]  d2 %6.2f [med %6.2f]  d3/d2 %.3f  N=%d  "
+                    "d0-d2 prefix %s\n",
+                    name.c_str(), nsw * res.gt_min, nsw * res.gt_med, nsw * res.lc_min, nsw * res.lc_med, res.ratio, reps,
+                    same ? "bit-identical" : "MISMATCH");
+        std::fflush(stdout);
+        if (!same) c.failures.push_back("scf/" + name);
+        c.results.push_back(std::move(res));
+      }
+    }
+  }
+}
+
 void scf_cases_ao(Ctx& c) {
   scf_cases_ao_threads(c);
+  scf_cases_ao_d3(c);
 }

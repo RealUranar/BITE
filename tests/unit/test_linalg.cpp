@@ -5,10 +5,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
+#include <limits>
 #include <random>
+#include <stdexcept>
+#include <string>
 #include "common/portable_random.hpp"
 #include <vector>
 
+#include "drivers/deriv_detail.hpp"
 #include "drivers/linalg.hpp"
 
 using namespace bite;
@@ -266,5 +271,114 @@ TEST_CASE("linalg: trmm_right_upper equals the general product with the upper tr
     CHECK(d1 <= 1e-13 * n);
     CHECK(d2 <= 1e-13 * n);
     CHECK(d3 <= 1e-13 * n);
+  }
+}
+
+TEST_CASE("linalg: fixed-tile Cholesky and inverse transpose are correct and have the same bits for every thread count") {
+  // 600 = two full 256 tiles and a ragged one
+  for (int n : {5, 300, 600}) {
+    const std::size_t un = static_cast<std::size_t>(n);
+    const Vec A = spd(n, 1e6, 77u + static_cast<unsigned>(n));
+    Vec L = A;
+    REQUIRE(la::cholesky_fixed_tiles(n, L.data(), 1) == 0);
+    double amax = 0.0, res = 0.0;
+    std::size_t nonzero = 0;  // strict upper triangle of L, then strict lower triangle of X
+    for (double v : A) amax = std::max(amax, std::fabs(v));
+    for (std::size_t i = 0; i < un; ++i)
+      for (std::size_t j = 0; j < un; ++j) {
+        if (j > i) nonzero += L[i * un + j] != 0.0;
+        if (j > i) continue;
+        double s = 0.0;
+        for (std::size_t k = 0; k <= j; ++k) s += L[i * un + k] * L[j * un + k];
+        res = std::max(res, std::fabs(s - A[i * un + j]));
+      }
+    CAPTURE(n);
+    CHECK(res <= 1e-13 * amax);
+    CHECK(nonzero == 0);
+    Vec X(un * un, -1.0);
+    REQUIRE(la::inverse_transpose_lower_fixed(n, L.data(), X.data(), 1) == 0);
+    double d = 0.0;  // L^T X = I
+    for (std::size_t i = 0; i < un; ++i)
+      for (std::size_t j = 0; j < un; ++j) {
+        if (j < i) nonzero += X[i * un + j] != 0.0;
+        double s = 0.0;
+        for (std::size_t k = i; k <= j; ++k) s += L[k * un + i] * X[k * un + j];
+        d = std::max(d, std::fabs(s - (i == j ? 1.0 : 0.0)));
+      }
+    CHECK(d <= 1e-10);
+    CHECK(nonzero == 0);
+    for (int nt : {2, 3, 8}) {
+      Vec Lt = A, Xt(un * un, -1.0);
+      REQUIRE(la::cholesky_fixed_tiles(n, Lt.data(), nt) == 0);
+      REQUIRE(la::inverse_transpose_lower_fixed(n, Lt.data(), Xt.data(), nt) == 0);
+      CAPTURE(nt);
+      CHECK(std::memcmp(Lt.data(), L.data(), un * un * sizeof(double)) == 0);
+      CHECK(std::memcmp(Xt.data(), X.data(), un * un * sizeof(double)) == 0);
+    }
+  }
+  // failure reports as la::cholesky: leading minor of order 501 (third tile), the small cases in one tile
+  Vec A = spd(600, 1e3, 5u);
+  A[500 * 600 + 500] = -1.0;
+  Vec F = A;
+  CHECK(la::cholesky_fixed_tiles(600, A.data(), 4) == 501);
+  CHECK(la::fallback::cholesky(600, F.data()) == 501);
+  Vec S = {4, 2, 0, 0, 2, 5, 3, 0, 0, 3, 1, 0, 0, 0, 0, 1};
+  CHECK(la::cholesky_fixed_tiles(4, S.data(), 2) == 3);
+  Vec N = spd(300, 10.0, 6u);
+  N[280 * 300 + 280] = std::nan("");
+  CHECK(la::cholesky_fixed_tiles(300, N.data(), 2) == 281);
+  // NaN off the diagonal tiles: same argument error as la::cholesky (LAPACKE NaN check) where LAPACKE is used
+  Vec P = spd(600, 10.0, 7u), Q = P;
+  P[599 * 600 + 3] = std::nan("");
+  Q[599 * 600 + 3] = std::nan("");
+  if (la::have_mkl()) {
+    CHECK_THROWS_AS(la::cholesky(600, Q.data(), 1), std::invalid_argument);
+    CHECK_THROWS_AS(la::cholesky_fixed_tiles(600, P.data(), 4), std::invalid_argument);
+  } else {
+    bool threw_ref = false, threw_fixed = false;
+    int r_ref = 0, r_fixed = 0;
+    try { r_ref = la::cholesky(600, Q.data(), 1); } catch (const std::invalid_argument&) { threw_ref = true; }
+    try { r_fixed = la::cholesky_fixed_tiles(600, P.data(), 4); } catch (const std::invalid_argument&) { threw_fixed = true; }
+    CHECK(threw_ref == threw_fixed);
+    if (!threw_ref) CHECK((r_ref == 0) == (r_fixed == 0));
+  }
+  const Vec Z = {1.0, 0.0, 2.0, 0.0};  // zero diagonal element
+  Vec XZ(4);
+  CHECK(la::inverse_transpose_lower_fixed(2, Z.data(), XZ.data(), 2) == 2);
+}
+
+TEST_CASE("linalg: blas_int converts or throws, never wraps; ri_jk_gradient checks its BLAS sizes up front") {
+  constexpr std::size_t imax = static_cast<std::size_t>(std::numeric_limits<int>::max());
+  CHECK(la::blas_int(std::size_t{0}, "n") == 0);
+  CHECK(la::blas_int(imax, "n") == std::numeric_limits<int>::max());
+  CHECK_THROWS_AS(la::blas_int(imax + 1, "n"), std::length_error);
+  CHECK(la::blas_int(46340, 46340, "n^2") == 46340 * 46340);
+  CHECK(la::blas_int(imax, 1, "n") == std::numeric_limits<int>::max());
+  CHECK(la::blas_int(0, std::numeric_limits<std::size_t>::max(), "0 x huge") == 0);
+  CHECK_THROWS_AS(la::blas_int(46341, 46341, "n^2"), std::length_error);
+  // a product that would wrap to a small positive int (2^32 + 2^16 -> 2^16) or overflow size_t is refused
+  CHECK_THROWS_AS(la::blas_int(std::size_t{1} << 16, (std::size_t{1} << 16) + 1, "wrap"), std::length_error);
+  CHECK_THROWS_AS(la::blas_int(std::size_t{1} << 40, std::size_t{1} << 40, "overflow"), std::length_error);
+  try {
+    la::blas_int(std::size_t{100000}, std::size_t{30000}, "bite::x: nbf * naux");
+    FAIL("no exception");
+  } catch (const std::length_error& e) {
+    const std::string m = e.what();
+    CHECK(m.find("bite::x: nbf * naux") != std::string::npos);
+    CHECK(m.find("100000 x 30000") != std::string::npos);
+    CHECK(m.find("32-bit BLAS") != std::string::npos);
+  }
+  // ri_jk_gradient: nbf * naux (row stride of H), nbf^2 (rank^2), nk * nbf (combined rank); nothing is allocated
+  CHECK_NOTHROW(detail::ri_jk_check_blas_sizes(1000, 5000, 4));
+  CHECK_NOTHROW(detail::ri_jk_check_blas_sizes(100000, 30000, 0));  // no K term: the K part does not run
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(100000, 30000, 1), std::length_error);   // 3e9 > 2^31 - 1
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(65536, 65537, 1), std::length_error);    // 2^32 + 2^16 would wrap
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(50000, 10, 1), std::length_error);       // nbf^2 > 2^31 - 1
+  CHECK_THROWS_AS(detail::ri_jk_check_blas_sizes(1000, 10, 3000000), std::length_error);  // nk * nbf
+  try {
+    detail::ri_jk_check_blas_sizes(100000, 30000, 1);
+    FAIL("no exception");
+  } catch (const std::length_error& e) {
+    CHECK(std::string(e.what()).find("ri_jk_gradient: nbf * naux") != std::string::npos);
   }
 }

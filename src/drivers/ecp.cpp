@@ -8,9 +8,11 @@
 
 #include "core/result_buffer.hpp"
 #include "drivers/parallel.hpp"
+#include "drivers/options_check.hpp"
 #include "drivers/screening.hpp"
 #include "integrals/ecp_kernel.hpp"
 #include "math/cart2sph.hpp"
+#include "drivers/ecp_detail.hpp"
 
 namespace bite {
 
@@ -18,55 +20,7 @@ namespace {
 
 using drv::ThreadState;
 
-void check_terms(const std::vector<EcpTerm>& terms, std::size_t ic) {
-  for (const EcpTerm& t : terms)
-    if (t.power < 0 || t.power > 2 || !std::isfinite(t.exponent) || !(t.exponent > 0.0) ||
-        !std::isfinite(t.coefficient))
-      throw std::invalid_argument("bite::ecp: centre " + std::to_string(ic) +
-                                  ": every term needs power 0, 1 or 2, a finite exponent > 0 and a finite coefficient");
-}
-
-void validate(const Basis& basis, std::span<const EcpCenter> centers) {
-  if (basis.max_l() > max_angular_momentum) throw std::invalid_argument("bite::ecp: basis l > 10");
-  for (std::size_t ic = 0; ic < centers.size(); ++ic) {
-    const EcpCenter& c = centers[ic];
-    const EcpPotential& p = c.potential;
-    if (p.lmax < 0 || p.lmax > ecpk::kMaxLmax)
-      throw std::invalid_argument("bite::ecp: centre " + std::to_string(ic) + ": lmax must be in [0, " +
-                                  std::to_string(ecpk::kMaxLmax) + "]");
-    if (p.semilocal.size() != static_cast<std::size_t>(p.lmax))
-      throw std::invalid_argument("bite::ecp: centre " + std::to_string(ic) + ": semilocal must have lmax entries");
-    for (double x : c.position)
-      if (!std::isfinite(x)) throw std::invalid_argument("bite::ecp: centre position not finite");
-    check_terms(p.local, ic);
-    for (const auto& t : p.semilocal) check_terms(t, ic);
-  }
-}
-
-std::size_t cdim(const ShellView& s) { return static_cast<std::size_t>(s.ncontr) * static_cast<std::size_t>(ncart(s.l)); }
-
-// cartesian block [ka][ca][kb][cb] -> spherical [ka][sa][kb][sb] via tmp [ka][sa][kb][cb]
-void to_sph(const ShellView& a, const ShellView& b, const double* in, double* tmp, double* out) {
-  const std::size_t ka = static_cast<std::size_t>(a.ncontr), kb = static_cast<std::size_t>(b.ncontr);
-  math::cart2sph_transform(a.l, ka, kb * static_cast<std::size_t>(ncart(b.l)), in, tmp);
-  math::cart2sph_transform(b.l, ka * static_cast<std::size_t>(nsph(a.l)) * kb, 1, tmp, out);
-}
-
-// Shells l+1 (coefficients 2 a c) and l-1 (coefficients c) of a for its centre derivative.
-struct DerivShells {
-  std::vector<double> cp;
-  ShellView plus{}, minus{};
-  explicit DerivShells(const ShellView& s) {
-    cp.resize(static_cast<std::size_t>(s.ncontr) * static_cast<std::size_t>(s.nprim));
-    for (int k = 0; k < s.ncontr; ++k)
-      for (int p = 0; p < s.nprim; ++p) cp[static_cast<std::size_t>(k * s.nprim + p)] = 2.0 * s.exps[p] * s.coefs[k * s.nprim + p];
-    plus = s;
-    plus.l = s.l + 1;
-    plus.coefs = cp.data();
-    minus = s;
-    minus.l = s.l - 1;
-  }
-};
+using namespace drv::ecpd;
 
 // ---- screening ------------------------------------------------------------------------------------------------
 // Rigorous bound of |<a|U_C|b>| over all functions of two shells (envelopes |f(r)| <= M exp(-alpha |r - P|^2),
@@ -129,74 +83,12 @@ double cart2sph_rowsum(int l, Angular ang) {
   return m;
 }
 
-// d/dX (X = centre of a if side == 0, of b if side == 1) of the cartesian block of one centre:
-// out[x][ka][ca][kb][cb] (cartesian components of the ORIGINAL shells).
-void deriv_block(const ShellView& a, const ShellView& b, int side, const EcpCenter& c, double* out, ecpk::Scratch& s,
-                 std::vector<double>& bp, std::vector<double>& bm) {
-  const ShellView& d = side == 0 ? a : b;
-  DerivShells ds(d);
-  const ShellView& ap = side == 0 ? ds.plus : a;
-  const ShellView& bpv = side == 0 ? b : ds.plus;
-  bp.assign(cdim(ap) * cdim(bpv), 0.0);
-  if (d.l > 0) {
-    const ShellView& am = side == 0 ? ds.minus : a;
-    const ShellView& bmv = side == 0 ? b : ds.minus;
-    bm.assign(cdim(am) * cdim(bmv), 0.0);
-    ecpk::cart_block_shifted(ap, bpv, ds.minus, side, c.potential, c.position.data(), bp.data(), bm.data(), s);
-  } else {
-    ecpk::cart_block(ap, bpv, c.potential, c.position.data(), bp.data(), s);
-  }
-  const int na = ncart(a.l), nb = ncart(b.l), l = d.l;
-  const std::size_t blk = cdim(a) * cdim(b);
-  for (int x = 0; x < 3; ++x)
-    for (int ka = 0; ka < a.ncontr; ++ka)
-      for (int ca = 0; ca < na; ++ca)
-        for (int kb = 0; kb < b.ncontr; ++kb)
-          for (int cb = 0; cb < nb; ++cb) {
-            int pw[3];
-            cart_powers(l, side == 0 ? ca : cb, pw[0], pw[1], pw[2]);
-            // index of the component c +- e_x in the l+1 / l-1 shell
-            auto comp = [&](int delta) {
-              int q[3] = {pw[0], pw[1], pw[2]};
-              q[x] += delta;
-              return cart_index(q[0], q[1], q[2]);
-            };
-            double v;
-            if (side == 0) {
-              const int np = ncart(l + 1), nm = l > 0 ? ncart(l - 1) : 0;
-              v = bp[((static_cast<std::size_t>(ka) * np + comp(1)) * b.ncontr + kb) * nb + cb];
-              if (pw[x] > 0) v -= pw[x] * bm[((static_cast<std::size_t>(ka) * nm + comp(-1)) * b.ncontr + kb) * nb + cb];
-            } else {
-              const int np = ncart(l + 1), nm = l > 0 ? ncart(l - 1) : 0;
-              v = bp[((static_cast<std::size_t>(ka) * na + ca) * b.ncontr + kb) * np + comp(1)];
-              if (pw[x] > 0) v -= pw[x] * bm[((static_cast<std::size_t>(ka) * na + ca) * b.ncontr + kb) * nm + comp(-1)];
-            }
-            out[x * blk + ((static_cast<std::size_t>(ka) * na + ca) * b.ncontr + kb) * nb + cb] = v;
-          }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Per-thread workspace, kept in the thread's ThreadState (ThreadState::ecp) so that release_memory() frees it.
-struct EcpWork final : drv::Retained {
-  ecpk::Scratch s;
-  std::vector<double> bp, bm, dc, tmp, ds;
-  std::size_t doubles() const noexcept override {
-    std::size_t n = s.ang_doubles + s.local.capacity() + bp.capacity() + bm.capacity() +
-                    dc.capacity() + tmp.capacity() + ds.capacity();
-    for (const std::vector<double>& v : s.v) n += v.capacity();
-    return n;
-  }
-};
-EcpWork& ecp_work(ThreadState& st) {
-  if (!st.ecp) st.ecp = std::make_unique<EcpWork>();
-  return static_cast<EcpWork&>(*st.ecp);
-}
-
 // cart_block (cached angular tables) and screening per (shell pair, ECP centre): centres are visited in list
 // order and centre C is skipped while the running sum of the ecp_bound values of the skipped centres of this shell pair stays below the threshold, so every
 // element differs from the unscreened one by less than the threshold (up to the rounding of the bound). The
 // decision depends only on the pair, so results stay bit-identical for every thread count.
 void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* out, const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::ecp");
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
   if (n != 0 && out == nullptr) throw std::invalid_argument("bite::ecp: output pointer is null");
@@ -245,9 +137,13 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
   });
 }
 
-// shortcut: 4 kernel calls (shells l+-1 of both functions) per shell pair and centre; they share the cached angular
-// tables (Scratch::ang) but not the radial nodes (the degree M, hence the interval, differs between l+1 and l-1),
-// and D is not folded in early.
+// shortcut: one kernel call per shell pair and centre (ecpk::cart_block_deriv: the l+1, l and l-1 projections of each
+// shell in one pass over shared radial nodes; two calls, one per side, when a function sits on the ECP atom); D is not
+// folded in early.
+// Exact bookkeeping: the derivative gs of one side is added to that function's atom and subtracted from c.atom (the
+// ECP atom's term is -(gs[0] + gs[1])). For a function on the ECP atom (same atom index, same position) both indices
+// are the same, so its gs cancels exactly (local and semi-local parts alike) and is not computed (gs = 0 for that
+// side); a pair with both functions on the ECP atom contributes nothing and is skipped.
 // Screening: per shell pair, centre C is skipped while the running sum over the skipped centres of
 //     G_C = sum_e |w_e| (bound <dA a|U_C|b> + bound <a|U_C|dB b>)      (w: the density weights of the pair)
 // stays below the threshold. G_C bounds |gs[0][x]| + |gs[1][x]|, so the skipped part of one shell pair changes every
@@ -255,6 +151,7 @@ void ecp_impl(const Basis& basis, std::span<const EcpCenter> centers, double* ou
 // (number of shell pairs) x threshold per component.
 void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, const double* D, int natom, double* out,
                        const ExecOptions& opt) {
+  drv::check_screening(opt.screening, "bite::ecp_gradient");
   validate(basis, centers);
   const std::size_t n = basis.nbf(), ns = basis.nshell();
   if (natom < 0) throw std::invalid_argument("bite::ecp_gradient: natom must be >= 0");
@@ -320,12 +217,28 @@ void ecp_gradient_impl(const Basis& basis, std::span<const EcpCenter> centers, c
             continue;
           }
         }
-        double gs[2][3];
-        for (int side = 0; side < 2; ++side) {
+        const auto on_centre = [&](const ShellView& sv) {
+          return c.atom >= 0 && sv.atom == c.atom && sv.center[0] == c.position[0] && sv.center[1] == c.position[1] &&
+                 sv.center[2] == c.position[2];
+        };
+        const bool on[2] = {on_centre(a), on_centre(b)};
+        if (on[0] && on[1]) continue;
+        double gs[2][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+        const bool both = !on[0] && !on[1];
+        if (both) {
           dc.assign(3 * blk, 0.0);
-          deriv_block(a, b, side, c, dc.data(), s, bp, bm);
+          w.dc1.assign(3 * blk, 0.0);
+          deriv_blocks_both(a, b, c, dc.data(), w.dc1.data(), s, w.blk4);
+        }
+        for (int side = 0; side < 2; ++side) {
+          if (on[side]) continue;
+          if (!both) {
+            dc.assign(3 * blk, 0.0);
+            deriv_block(a, b, side, c, dc.data(), s, bp, bm);
+          }
+          const double* dside = both && side == 1 ? w.dc1.data() : dc.data();
           for (int x = 0; x < 3; ++x) {
-            const double* v = dc.data() + static_cast<std::size_t>(x) * blk;
+            const double* v = dside + static_cast<std::size_t>(x) * blk;
             if (sph) {
               tmp.resize(blk);
               ds.resize(blk);

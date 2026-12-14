@@ -3,6 +3,11 @@
 //   part 1 (single thread, pinned): ao_values (bite/grid.hpp) against a verbatim copy of the scalar
 //          implementation it replaced (ao_ref_eval below), same inputs, timed interleaved in this one binary
 //          (same-sitting A/B); every block is checked: |new - ref| <= 1e-13 max|ref| per component.
+//          Systems: benzene def2-SVP / def2-TZVP (l <= 3), decane def2-SVP, benzene cc-pVQZ (g on C), water
+//          cc-pV6Z (h on H, i on O). The reference is about 4 times slower than ao_values and takes most
+//          of a profile of these cases: with the environment variable BITE_BENCH_NO_REF set, or under the
+//          gperftools profiler (CPUPROFILE set, as prof.sh runs it), it is not timed and checks only every
+//          8th block ("libcint" fields 0).
 //   part 2 (pin released, 1 and 8 threads): contract_point_potential, DensityFitter::b_tensor_packed,
 //          coulomb_4c_gradient, build_jk with nonsymmetric_k, pnucp, each against a reference route.
 // JSON: "bite" fields = the case, "libcint" fields = the alternative named after "vs" (ratio case / alt).
@@ -154,10 +159,18 @@ void suite_scf_ao(Ctx& c) {
     std::vector<Atom> atoms;
     const char* orb;
   };
-  const int reps = c.opt.quick ? 3 : 7;
+  const auto env_set = [](const char* v) {
+    const char* e = std::getenv(v);
+    return e != nullptr && *e != '\0' && std::string(e) != "0";
+  };
+  const bool no_ref = env_set("BITE_BENCH_NO_REF") || env_set("CPUPROFILE");
+  // under the profiler (prof.sh) 10 times the passes, so that a case gives a few thousand samples
+  const int reps = c.opt.quick ? 3 : env_set("CPUPROFILE") ? 70 : 7;
   for (const Sys1& s : {Sys1{"benzene/def2-SVP", testing::benzene(), "def2-svp"},
                         Sys1{"benzene/def2-TZVP", testing::benzene(), "def2-tzvp"},
-                        Sys1{"decane/def2-SVP", testing::decane(), "def2-svp"}}) {
+                        Sys1{"decane/def2-SVP", testing::decane(), "def2-svp"},
+                        Sys1{"benzene/cc-pVQZ", testing::benzene(), "cc-pvqz"},
+                        Sys1{"water/cc-pV6Z", testing::water(), "cc-pv6z"}}) {
     const Basis b = load_basis(s.atoms, s.orb);
     const std::vector<AoBlock> blocks = ao_blocks(b, s.atoms);
     const std::size_t nbf = b.nbf();
@@ -186,7 +199,8 @@ void suite_scf_ao(Ctx& c) {
         };
         // agreement on every block and component: |new - ref| <= 1e-13 max|ref|
         double worst = 0.0;
-        for (const AoBlock& B : blocks) {
+        for (std::size_t ib = 0; ib < blocks.size(); ib += no_ref ? 8 : 1) {
+          const AoBlock& B = blocks[ib];
           const std::size_t np = B.pts.size() / 3, nb = screened ? B.nbf_list : nbf, pl = np * nb;
           run_new(B, o1.data());
           run_ref(B, o2.data());
@@ -214,10 +228,10 @@ void suite_scf_ao(Ctx& c) {
           return now_s() - t0;
         };
         pass(run_new, o1.data());  // warm-up
-        pass(run_ref, o2.data());
+        if (!no_ref) pass(run_ref, o2.data());
         for (int r = 0; r < reps; ++r) {
           tn.push_back(pass(run_new, o1.data()));
-          tr.push_back(pass(run_ref, o2.data()));
+          tr.push_back(no_ref ? 0.0 : pass(run_ref, o2.data()));
         }
         Result res;
         res.suite = "scf";
@@ -229,7 +243,7 @@ void suite_scf_ao(Ctx& c) {
         res.gt_med = detail::median(tn);
         res.lc_min = *std::min_element(tr.begin(), tr.end());
         res.lc_med = detail::median(tr);
-        res.ratio = res.gt_min / res.lc_min;
+        res.ratio = no_ref ? 0.0 : res.gt_min / res.lc_min;
         const double tnmax = *std::max_element(tn.begin(), tn.end()), trmax = *std::max_element(tr.begin(), tr.end());
         std::printf("[scf  ] %-42s new %6.2f ns/(pt*bf) [med %6.2f max %6.2f]  ref %6.2f [med %6.2f max %6.2f]  "
                     "new/ref %.3f  N=%d  %.2e pt*bf  maxrel %.1e %s\n",
@@ -270,11 +284,15 @@ void scf_case(Ctx& c, const std::string& name, std::size_t size, double work, co
         ta[k].push_back(now_s() - t0);
         if (!checked[k] && alts[k].tol_abs >= 0) {
           double dmax = 0.0, amax = 0.0, worst = 0.0;
+          double amax_gt = 0.0;
+          for (std::size_t i = 0; i < size; ++i) amax_gt = std::max(amax_gt, std::fabs(a[i]));
           for (std::size_t i = 0; i < size; ++i) {
             const double d = std::fabs(a[i] - bv[i]);
             dmax = std::max(dmax, d);
             amax = std::max(amax, std::fabs(a[i]));
-            worst = std::max(worst, d / (alts[k].tol_abs + 1e-8 * std::fabs(a[i])));
+            // tolerance: absolute floor + 1e-8 per element + 1e-11 of the tensor max (batched vs unbatched B tensors differ by
+            // summation order, 1.1e-12 absolute = 6e-13 relative on benzene, which an absolute 1e-12 floor rejected)
+            worst = std::max(worst, d / (alts[k].tol_abs + 1e-8 * std::fabs(a[i]) + 1e-11 * amax_gt));
             if (!std::isfinite(bv[i]) || !std::isfinite(a[i])) worst = 1e300;
           }
           std::printf("[scf  ] %-46s check vs %-12s max|diff| %.2e (max|gt| %.2e) %s\n", name.c_str(), alts[k].name.c_str(),
@@ -439,6 +457,21 @@ void suite_scf_threaded(Ctx& c) {
                build_jk(svp, 1, D.data(), out, out + n2, o);
              },
              {{"symmetric_k", [&](int nt, double* out) { build_jk(svp, 1, D.data(), out, out + n2, opt_nt(nt)); }, 1e-10}});
+    // two non-symmetric densities (response trial pair: lower and upper triangle scaled differently), J + K,
+    // against the flag off (K of the symmetric parts only: the cost of the antisymmetric part; no comparison)
+    std::vector<double> Dn(2 * n2);
+    for (std::size_t a = 0; a < n; ++a)
+      for (std::size_t b = 0; b < n; ++b) {
+        Dn[a * n + b] = D[a * n + b] * (a > b ? 1.3 : 0.7);
+        Dn[n2 + a * n + b] = D[a * n + b] * (a > b ? 0.6 : 1.2);
+      }
+    scf_case(c, "build_jk nonsymmetric_k nonsymmetric D x2 benzene/def2-SVP", 4 * n2, quartets, "fquartet", {1, 8},
+             [&](int nt, double* out) {
+               ExecOptions o = opt_nt(nt);
+               o.nonsymmetric_k = true;
+               build_jk(svp, 2, Dn.data(), out, out + 2 * n2, o);
+             },
+             {{"symmetric_k", [&](int nt, double* out) { build_jk(svp, 2, Dn.data(), out, out + 2 * n2, opt_nt(nt)); }, -1.0}});
   }
 
   // StoredJK: build once, contract per Fock build, against build_jk for the same density. Break-even number
@@ -577,8 +610,13 @@ void suite_scf_jk_scaling(Ctx& c) {
 #include "scf_cases_ecp.hpp"
 #include "scf_cases_pnucp.hpp"
 #include "scf_cases_pointpot.hpp"
+#include "scf_cases_jengine.hpp"
+#include "scf_cases_moeri.hpp"
 #include "scf_cases_storedjk.hpp"
 #include "scf_cases_night.hpp"
+#include "scf_cases_rigrad.hpp"
+#include "scf_cases_hess3c.hpp"
+#include "scf_cases_hess4c.hpp"
 
 void suite_scf(Ctx& c) {
   std::printf("[scf  ] part 1: ao_values, single thread (pinned if --pin), new vs scalar reference in this binary\n");
@@ -592,6 +630,12 @@ void suite_scf(Ctx& c) {
   scf_cases_btensor(c);
   scf_cases_ecp(c);
   scf_cases_storedjk(c);
+  scf_cases_moeri(c);
   scf_cases_pointpot(c);
+  scf_cases_jengine(c);
+  scf_cases_engine2c(c);
   scf_cases_night(c);
+  scf_cases_rigrad(c);
+  scf_cases_hess3c(c);
+  scf_cases_hess4c(c);
 }

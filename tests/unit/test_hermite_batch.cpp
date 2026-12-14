@@ -14,8 +14,10 @@
 #include <vector>
 
 #include "math/boys_simd.hpp"
+#include "math/boys.hpp"
 #include "md/hermite.hpp"
 #include "md/hermite_batch.hpp"
+#include "md/hermite_scaled_batch.hpp"
 
 using namespace bite;
 
@@ -144,6 +146,104 @@ TEST_CASE("hermite_batch: per-pair and common-alpha batches reproduce scalar her
                                             << double(total.identical) / double(total.n)
                                             << " bit-identical; max |d|/(eps |R|) = " << total.max_ulp
                                             << ", max |d|/(eps max_level |R|) = " << total.max_scaled);
+}
+
+TEST_CASE("hermite_batch: scaled batch with branch-sorted Boys lanes is bit-identical to the plain one") {
+  // random_pairs mixes T = 0, tiny, moderate and large (> T_sw) lanes, so nearly every Boys group mixes branches
+  std::mt19937_64 rng(4242);
+  bite::testing::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int L : {0, 1, 2, 3, 4, 5, 6, 8, 9, 12}) {
+    for (std::size_t n : {1, 5, 16, 17, 40, 100, 333}) {
+      const Pairs p = random_pairs(rng, n);
+      const std::size_t np = md::hermite_lanes_padded(n);
+      Vec alpha(np, 1.0), x(np, 0.0), y(np, 0.0), z(np, 0.0), scale(np, 0.0);
+      for (std::size_t i = 0; i < n; ++i) {
+        alpha[i] = p.alpha[i];
+        x[i] = p.x[i];
+        y[i] = p.y[i];
+        z[i] = p.z[i];
+        scale[i] = u(rng);
+      }
+      const int nh = md::nherm(L);
+      const std::size_t ldr = np + 8;
+      Vec R0(static_cast<std::size_t>(nh) * ldr, -777.0), R1 = R0;
+      Vec scratch(md::hermite_r_batch_scaled_sorted_scratch(L, n), std::nan(""));
+      md::hermite_r_batch_scaled(L, n, alpha.data(), x.data(), y.data(), z.data(), scale.data(), R0.data(), ldr,
+                                 scratch.data());
+      md::hermite_r_batch_scaled_sorted(L, n, alpha.data(), x.data(), y.data(), z.data(), scale.data(), R1.data(), ldr,
+                                        scratch.data());
+      CAPTURE(L);
+      CAPTURE(n);
+      CHECK(std::memcmp(R0.data(), R1.data(), R0.size() * sizeof(double)) == 0);
+    }
+  }
+}
+
+TEST_CASE("hermite_batch: Boys order range equals the rows of the full batch; stage-m0 tables (I45)") {
+  std::mt19937_64 rng(4545);
+  bite::testing::uniform_real_distribution<double> u(0.0, 1.0);
+  // Boys range: bit-identical to the rows mmin..mmax of boys_batch_simd(mmax)
+  for (std::size_t n : {1, 7, 16, 37, 200}) {
+    Vec T(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const double r = u(rng);
+      T[i] = r < 0.1 ? 0.0 : r < 0.5 ? 40.0 * u(rng) : std::pow(10.0, 6.0 * u(rng) - 2.0);
+    }
+    for (int mmax : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 17, 24}) {
+      const std::size_t ldf = n + 3;
+      Vec F(static_cast<std::size_t>(mmax + 1) * ldf, -1.0);
+      math::boys_batch_simd(mmax, T.data(), n, F.data(), ldf);
+      for (int mmin = 0; mmin <= mmax; ++mmin) {
+        Vec G(static_cast<std::size_t>(mmax - mmin + 1) * ldf, -1.0);
+        math::boys_batch_simd_range(mmin, mmax, T.data(), n, G.data(), ldf);
+        CAPTURE(n);
+        CAPTURE(mmax);
+        CAPTURE(mmin);
+        CHECK(std::memcmp(G.data(), F.data() + static_cast<std::size_t>(mmin) * ldf, G.size() * sizeof(double)) == 0);
+      }
+    }
+  }
+  // stage m0 against hermite_r_from_seeds with the seeds scale (-2 alpha)^(m0+n) F_(m0+n) (scalar Boys)
+  for (int L : {0, 1, 2, 3, 4, 6}) {
+    for (int m0 : {1, 2, 3, 5}) {
+      const std::size_t n = 61;
+      const Pairs p = random_pairs(rng, n);
+      const std::size_t np = md::hermite_lanes_padded(n), ldr = np + 8;
+      Vec alpha(np, 1.0), x(np, 0.0), y(np, 0.0), z(np, 0.0), scale(np, 0.0);
+      for (std::size_t i = 0; i < n; ++i) {
+        alpha[i] = p.alpha[i], x[i] = p.x[i], y[i] = p.y[i], z[i] = p.z[i];
+        scale[i] = 2.0 * u(rng) - 1.0;
+      }
+      const int nh = md::nherm(L);
+      Vec R(static_cast<std::size_t>(nh) * ldr, -777.0);
+      Vec scratch(md::hermite_r_batch_scaled_sorted_scratch(L + m0, n), std::nan(""));
+      md::hermite_r_batch_scaled_sorted_m0(L, m0, n, alpha.data(), x.data(), y.data(), z.data(), scale.data(), R.data(),
+                                           ldr, scratch.data());
+      double worst = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double pc[3] = {x[i], y[i], z[i]};
+        double Fm[64], seeds[64];
+        math::boys(m0 + L, alpha[i] * (x[i] * x[i] + y[i] * y[i] + z[i] * z[i]), Fm);
+        double f = scale[i];
+        for (int m = 0; m < m0; ++m) f *= -2.0 * alpha[i];
+        for (int m = 0; m <= L; ++m, f *= -2.0 * alpha[i]) seeds[m] = f * Fm[m0 + m];
+        Vec ref(static_cast<std::size_t>(nh)), scr(static_cast<std::size_t>(nh));
+        md::hermite_r_from_seeds(L, seeds, pc, ref.data(), scr.data());
+        for (int N = 0; N <= L; ++N) {  // per level, relative to the largest value of the level
+          const int h0 = N == 0 ? 0 : md::nherm(N - 1);
+          double big = 0.0, d = 0.0;
+          for (int h = h0; h < md::nherm(N); ++h) {
+            big = std::max(big, std::fabs(ref[static_cast<std::size_t>(h)]));
+            d = std::max(d, std::fabs(R[static_cast<std::size_t>(h) * ldr + i] - ref[static_cast<std::size_t>(h)]));
+          }
+          worst = std::max(worst, big > 0.0 ? d / big : d);
+        }
+      }
+      CAPTURE(L);
+      CAPTURE(m0);
+      CHECK(worst <= 1e-13);
+    }
+  }
 }
 
 TEST_CASE("hermite_batch: weighted sum over points equals the scalar sum") {

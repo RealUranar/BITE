@@ -41,6 +41,56 @@ double max_abs(const Vec& v) {
   return m;
 }
 
+/// Why two tensors that should be bit-identical are not (issue #34: a CI-only failure, AppleClang under
+/// Rosetta): sizes, number of differing elements (NaN != NaN counts as differing, as in operator==), the first
+/// differing index (with its (p,q,r,s) for an n^4 tensor when n > 0), both values (%.17g and %a) and whether
+/// either is NaN, and the largest |difference| among the finite ones.
+std::string describe_diff(const Vec& a, const Vec& b, std::size_t n = 0) {
+  char line[512];
+  std::string s;
+  if (a.size() != b.size()) {
+    std::snprintf(line, sizeof line, "sizes differ: %zu vs %zu; ", a.size(), b.size());
+    s += line;
+  }
+  const std::size_t m = std::min(a.size(), b.size());
+  std::size_t ndiff = 0, first = m, nnan_a = 0, nnan_b = 0;
+  double dmax = 0.0;
+  std::size_t imax = m;
+  for (std::size_t i = 0; i < m; ++i) {
+    nnan_a += std::isnan(a[i]) ? 1 : 0;
+    nnan_b += std::isnan(b[i]) ? 1 : 0;
+    if (a[i] == b[i]) continue;
+    if (ndiff++ == 0) first = i;
+    const double d = std::fabs(a[i] - b[i]);
+    if (std::isfinite(d) && d > dmax) {
+      dmax = d;
+      imax = i;
+    }
+  }
+  std::snprintf(line, sizeof line, "%zu of %zu elements differ; NaN elements: %zu in a, %zu in b", ndiff, m, nnan_a,
+                nnan_b);
+  s += line;
+  if (first < m) {
+    const double x = a[first], y = b[first];
+    std::snprintf(line, sizeof line, "; first at %zu", first);
+    s += line;
+    if (n > 0 && m == n * n * n * n) {
+      std::snprintf(line, sizeof line, " = (%zu,%zu,%zu,%zu)", first / (n * n * n), first / (n * n) % n,
+                    first / n % n, first % n);
+      s += line;
+    }
+    std::snprintf(line, sizeof line, ": a = %.17g (%a)%s, b = %.17g (%a)%s", x, x, std::isnan(x) ? " NaN" : "", y, y,
+                  std::isnan(y) ? " NaN" : "");
+    s += line;
+  }
+  if (imax < m) {
+    std::snprintf(line, sizeof line, "; max finite |a - b| = %.3e at %zu (a = %.17g, b = %.17g)", dmax, imax, a[imax],
+                  b[imax]);
+    s += line;
+  }
+  return s;
+}
+
 ExecOptions opts(double omega, double tau, Screening::Mode mode = Screening::Mode::Rigorous, int nt = 0) {
   ExecOptions o;
   o.nthreads = nt;
@@ -443,5 +493,24 @@ TEST_CASE("screening: Screening::off() and default options") {
   ExecOptions z;
   z.screening.threshold = 0.0;
   const Vec a = coulomb_4c(o, z), b = coulomb_4c(o, opts_off(0.0));
+  // a = threshold 0, b = Screening::off(); the details are printed only on failure (#34)
+  const std::string why = a == b ? std::string() : describe_diff(a, b, o.nbf());
+  INFO("threshold 0 (a) vs Screening::off() (b): " << why);
   CHECK(a == b);
+}
+
+TEST_CASE("screening: describe_diff (the #34 failure report) names count, first index, values and NaN") {
+  const Vec a(16, 1.0);
+  Vec b = a;
+  b[5] = std::nan("");
+  b[9] = 1.5;
+  const std::string s = describe_diff(a, b, 2);
+  INFO(s);
+  CHECK(s.find("2 of 16 elements differ") != std::string::npos);
+  CHECK(s.find("NaN elements: 0 in a, 1 in b") != std::string::npos);
+  CHECK(s.find("first at 5 = (0,1,0,1)") != std::string::npos);
+  CHECK(s.find("b = nan") != std::string::npos);
+  CHECK(s.find(") NaN") != std::string::npos);
+  CHECK(s.find("max finite |a - b| = 5.000e-01 at 9") != std::string::npos);
+  CHECK(describe_diff(a, a).find("0 of 16 elements differ") != std::string::npos);
 }

@@ -34,6 +34,7 @@ builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [v
 | `BITE_OPENMP` | `OFF` / `SYSTEM` / `LLVM` / `IOMP`; default `IOMP` on Windows, `SYSTEM` on Linux, `OFF` on macOS; as a subproject `IOMP` when the parent's MKL package found libiomp5 (`MKL_THREADING=intel_thread`) | `SYSTEM`: the compiler's own runtime (`find_package(OpenMP)`; libgomp with GCC, Homebrew `libomp` on macOS with `-DOpenMP_ROOT`). `IOMP`: Intel OpenMP (`libiomp5md`). On Windows consumers need `libiomp5md.dll` next to the executable or on `PATH`; the installed package exports its location as `bite_OPENMP_RUNTIME` (examples copy it after the build). `LLVM`: LLVM `libomp` (with MKL this forces *sequential* MKL, a warning is printed). `OFF`: drivers run serially, `nthreads` is ignored. A process must contain only one OpenMP runtime; do not mix `libiomp5md` and `libomp`/`vcomp` in one program. |
 | `BITE_BLAS` | `NONE` / `MKL` / `ACCELERATE` / `OPENBLAS`; default `MKL` on Windows, `ACCELERATE` on macOS, else `NONE`; as a subproject `MKL` when the parent has a `MKL::MKL` target | Selects the backend for Cholesky, eigen-decomposition and matrix products. `MKL` links statically, and its CMake package must be available to consumers. `OPENBLAS` needs LP64 CBLAS and LAPACKE. `NONE` uses BITE's built-in routines. |
 | `BITE_ARCH` | `portable` / `x86-64-v3` / `native`; default `x86-64-v3` on x86-64, else `portable` | `x86-64-v3` needs AVX2 + FMA (Haswell/Zen or newer): the binary will not run on older CPUs. `portable`: no `-march`. `native`: this machine only. No `-ffast-math`, and `-ffp-contract=off` everywhere. |
+| `BITE_AVX512_DISPATCH` | `ON` | x86-64 with clang or GCC: kernels that gain from AVX-512 (`StoredJK::contract`) also get an AVX-512 copy (x86-64-v4, 256-bit vectors), chosen at run time when the CPU has AVX-512 F/CD/BW/DQ/VL; same results bit for bit. No effect when `BITE_ARCH=native` already targets AVX-512, on other CPUs and with MSVC. `OFF`: no AVX-512 code in the library. |
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
 | `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples (and the Fortran one, when the C++ compiler is GCC or Intel and CMake finds a Fortran compiler; it links with the C++ compiler, so the two must share a toolchain) against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
@@ -104,8 +105,8 @@ inherits is C++20, the include directories and the OpenMP compile flag.
   `bite_<name>(handles, parameters, input arrays, double* out, int64_t nout, const bite_exec_options* opts)`.
   `opts = NULL` means the defaults (all threads, `omega = 0`, rigorous screening, threshold 1e-14); to change
   something call `bite_exec_options_init(&o)` and set `o.nthreads`, `o.omega`, `o.screening`, `o.threshold`,
-  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `bite_build_jk`, default
-  4 GiB, must be >= 0). Always initialise with `bite_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`bite_fit_options_init`).
+  `o.buffer_bytes` (= `ExecOptions::buffer_bytes`: cap on the accumulation buffers of `bite_build_jk` and on the
+  derivative pair views of `bite_coulomb_4c_hessian`, default 4 GiB, must be >= 0). Always initialise with `bite_exec_options_init`, never field by field. The same holds for the derivative, gradient, contracted and fitter functions (`bite_fit_options_init`).
   Shell-block engine functions have no options and take a plain `omega` where they have one.
 * **Lengths.** Outputs carry their capacity in doubles (`nout`, `nJ`, `nc`, ...): too small gives
   `BITE_ERR_BUFFER_TOO_SMALL`, nothing is written, and `out = NULL, nout = 0` is a size query. Inputs whose
@@ -115,6 +116,23 @@ inherits is C++20, the include directories and the OpenMP compile flag.
   `bite_multipole_ncomp`, `*_significant_pairs` with `pairs = NULL`.
 * **Types.** Counts, sizes, indices (shells, functions, atoms, pairs) and `ndens`/`nvec` are `int64_t`; `int`
   only for status, `l`, `order`, per-shell `nprim`/`ncontr`, atomic numbers, thread counts and flags/enums.
+* **Handles.** Using a handle after its `*_destroy` is undefined behaviour (the library cannot detect it);
+  `*_destroy(NULL)` returns 0. Immutable handles (basis, fitter, ECP set and centres, stored J/K, point-potential
+  plan) may be used by several threads at once; engines are one per thread.
+* **Reusable objects.** `bite_fitter_*` (`DensityFitter`), `bite_stored_jk_*` (`StoredJK`) and
+  `bite_point_potential_plan_*` (`PointPotentialPlan`, section 14): create once, call many times, destroy.
+  The plan has `create(&plan, basis, opts)` (only `opts->nthreads` is used), `evaluate` (as
+  `bite_point_potential`), `contract` (as `bite_contract_point_potential`), `nbf`, `memory_bytes` and `destroy`;
+  it copies the basis, takes `omega` and screening per call and gives the same bits as the calls with the basis.
+  `bite_point_potential_plan_create_with_budget(&plan, basis, budget_bytes, opts)` caps the bytes of the pair
+  data (see section 14); `create` keeps all of them. There is no gradient data (no C entry for
+  `contract_point_potential_gradient`).
+* **Derivative-engine screening.** `bite_coulomb_3c_deriv_bounds(orb, pairs, npair, aux, pair_q, pair_qd,
+  pair_capacity, aux_q, aux_qd, aux_capacity, opts)` returns the factors of `coulomb_3c_deriv_bounds` (section 8)
+  for a caller's own `bite_deriv_engine_coulomb_3c` loop: bound(k, P) = max(`pair_qd[k] aux_q[P]`,
+  `pair_q[k] aux_qd[P]`). Pairs may be listed in either index order. `pair_q`/`pair_qd` need at least `npair`
+  entries (capacity `pair_capacity`), `aux_q`/`aux_qd` at least `nshell(aux)` (capacity `aux_capacity`); a smaller
+  capacity gives `BITE_ERR_BUFFER_TOO_SMALL`, and `NULL, 0` is a size query.
 
 ## 3. Defining a basis
 
@@ -325,7 +343,11 @@ All signs and definitions: [conventions.md](conventions.md#4-operators-and-sign-
 * **Range separation** `omega`: `0` -> `1/r`, `> 0` -> `erf(omega r)/r`, `< 0` -> `erfc(|omega| r)/r`;
   `erf + erfc = 1/r`: for `(P|Q)` of water/def2-universal-jkfit with `omega = +-0.4` the largest deviation of the sum
   from the full integral is 1.4e-14. `omega` is a field of `ExecOptions` (C: `bite_exec_options::omega`; the
-  shell-block engine functions take a plain `omega` argument).
+  shell-block engine functions take a plain `omega` argument). Accepted range: finite, `|omega| <= 1e100`
+  (`bite::max_abs_omega`). Tiny `0 < omega < ~1e-155`: `omega^2` underflows, so the erf integrals lose relative
+  accuracy (relative error 1e-12 at 1e-156, 1e-5 at 1e-160) and are exact zeros from about 1e-162 on. Their true
+  value is about `2 omega / sqrt(pi)` times the charge products, below 1e-150, so the absolute error is below
+  1e-150 as well (erfc with the same tiny `|omega|` is unaffected: it equals 1/r to double precision).
 
 ## 6. Screening
 
@@ -378,7 +400,9 @@ system class, and keep `Rigorous` for reference results.
 Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
 
 * `ExecOptions::nthreads` (C: `bite_exec_options::nthreads`): number of threads of the team;
-  `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. The library never
+  `<= 0` means the OpenMP default (`omp_get_max_threads()`); never more threads than tasks. At most
+  `bite::max_nthreads = 4096`; a larger value throws `std::invalid_argument` (C: `BITE_ERR_INVALID_ARGUMENT`) in
+  every build, instead of starting thousands of OS threads or letting libomp abort the process. The library never
   calls `omp_set_num_threads` and does not change the caller's OpenMP ICVs.
 * Work is cut into tasks of about equal estimated cost (shell pair x range of kets or auxiliary shells),
   handed out dynamically, largest first; one scratch workspace per thread; pair data and Schwarz factors
@@ -387,11 +411,12 @@ Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
   kernel call that does not depend on scheduling, so **results are bit-identical for every thread count**. For
   the density-contracted drivers (`contract_3c_*`, `build_jk`, derivative gradients) the chunk boundaries and
   the order in which partial sums are folded do not depend on the thread count, so these are bit-identical
-  too. MKL metric factorisation and triangular inversion may vary in the last bits when the MKL thread
-  count changes. Use `DensityFitter(aux, opts, 1)` or
-  `bite_fitter_create_with_metric_threads(&fitter, aux, &opts, 1)` to run the metric operations on one
-  MKL thread while the integrals and B-tensor transforms use `opts.exec.nthreads`. This trades some
-  factorisation and inverse-root setup time for repeatability across integral thread counts. Solves
+  too. `DensityFitter` factorises the metric and builds the inverse root in fixed tiles (one BLAS thread per
+  tile, the tiles depend on naux only), so the B tensor and the fit coefficients are bit-identical for every
+  thread count on the Cholesky path. The eigen path of an ill-conditioned metric uses MKL `dsyevd`, which
+  may vary in the last bits when the MKL thread count changes. Use `DensityFitter(aux, opts, 1)` or
+  `bite_fitter_create_with_metric_threads(&fitter, aux, &opts, 1)` to run it on one MKL thread while the
+  integrals and B-tensor transforms use `opts.exec.nthreads`. Solves
   run one vector at a time, so batching densities gives the same coefficients.
 * **Your OpenMP.** The drivers open their own `omp parallel num_threads(nt)` region. Called from inside
   one of your parallel regions they follow the ordinary OpenMP nesting rules (by default a nested region is
@@ -431,11 +456,104 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   `Shell::atom` (set by `make_basis`; `std::invalid_argument` otherwise). `nuclear_gradient` returns the
   function-centre *and* charge-position parts (charge `k` goes to atom `qatom[k]`; empty `qatom`: atom `k`;
   `-1`: dropped, for fixed external charges).
+* RI-J/K gradient in one call, any range separation: `ri_jk_gradient(orb, fit, D, cj, ck)` (`density_fitting.hpp`)
+  returns `sum_t cj[t] dTr(D_t J[D_t]) + ck[t] dTr(D_t K[D_t])` at fixed densities, with `(mn|ls)` replaced by
+  `(mn|P) [M^-1]_PQ (Q|ls)` of the `DensityFitter` (Coulomb metric), i.e. the RI analogue of `coulomb_4c_gradient` with
+  `Da = Db`. RHF: `cj = {0.5}`, `ck = {-ax/4}`; UHF: `Dtot` with `cj = 0.5`, `Dalpha`, `Dbeta` with `ck = -ax/2`. The
+  operator is the fitter's `exec.omega` (0: `1/r`, > 0: `erf(w r)/r`, < 0: `erfc(|w| r)/r`); `opt.omega` must equal it
+  (`std::invalid_argument` otherwise, also for an overlap-metric or `conserve_charge` fitter). Orbital and auxiliary
+  shells both carry `Shell::atom`; the result is the total derivative. The J part is exactly `coulomb_3c_gradient` plus
+  `coulomb_2c_gradient`; the K part eigen-decomposes each density and holds `rank x nbf x naux` doubles. On the eigen path
+  of the fitter (dropped eigenvectors, usual for `omega > 0`) the derivative is taken with the kept space fixed.
+  Checked against finite differences of the RI energy (7e-11 relative, 7e-9 on the eigen path; `docs/verification.md`).
 * Screening: `coulomb_3c_gradient` skips (pair, auxiliary shell) contributions whose Schwarz bound times the density and
   coefficient maxima is below `opt.screening.threshold` (default 1e-14; `Screening::off()` for exact). The whole-tensor
   drivers `coulomb_3c_deriv_*`, `overlap_3c_deriv_*` and `coulomb_4c_deriv` write a block as zeros if a rigorous bound of
   every derivative element is below the threshold. The one-electron and `coulomb_2c` derivative drivers, the engine and
-  the other gradient helpers compute every block. Results are bit-identical for every thread count.
+  the other gradient helpers compute every block. Results are bit-identical for every thread count. A caller that
+  contracts `DerivEngine::coulomb(a, b, P)` blocks itself screens them with `coulomb_3c_deriv_bounds(orb, pairs, aux)`
+  (C: `bite_coulomb_3c_deriv_bounds`): every element is at most `B(k, P)`; skip the triple when
+  `|weight| B(k, P) sum|Gamma| < threshold` (`derivatives.hpp`, `implementation.md` part 2 section 5.4).
+* Second derivatives (`hessians.hpp`): contracted nuclear Hessians, result `[3 natom][3 natom]` row-major,
+  `out[(3A+x)*3natom + 3B+y]` = `d^2 E / dR_{A,x} dR_{B,y}` at fixed weights, with the conventions of the gradient
+  helpers (total derivatives with respect to atom positions through `Shell::atom`, both triangles of a weight matrix
+  used as given), shells `l <= 8`. Every result is exactly symmetric, its row sums over the atoms vanish to rounding
+  when every centre is on an atom, and it is bit-identical for every thread count. No screening (`opt.screening` is
+  ignored). Each has a C entry point `bite_<name>_hessian` with the arguments of the matching `bite_<name>_gradient`
+  and `nout >= 9 natom^2`. Costs are in units of the matching gradient (`docs/benchmarks.md`, a 5-point finite
+  difference needs 12 natom gradients); each is checked against 5-point finite differences of the gradient and
+  against libcint's second-derivative integrals (`docs/verification.md`).
+  * `overlap_hessian(b, W)` = `sum W_{mu nu} d2S_{mu nu}/dR_{A x} dR_{B y}`, `kinetic_hessian(b, D)` the same with
+    `T`. One Gauss-Hermite pass per shell pair on two atoms gives all six components; about 1.4 to 1.8 (overlap) and
+    1.0 (kinetic) gradients.
+  * `nuclear_hessian(b, q, D, qatom)` = `sum D_{mu nu} d2V_{mu nu}/dR_{A x} dR_{B y}` for
+    `V = -sum_k q_k/|r - C_k|`, with the charge conventions of `nuclear_gradient`: charge `k` moves with atom
+    `qatom[k]` (empty `qatom`: atom `k`; `-1`: fixed, its rows and columns dropped). It contains the
+    function-function, function-charge and charge-charge blocks. Point charges only (no omega, no finite nucleus,
+    as `nuclear_gradient`). The charge-charge block of a charge alone on its atom is `-q_k` times
+    `contract_point_potential_hessian(b, C_k, D)`, contact term included. About 1.8 to 2.5 gradients.
+  * `coulomb_2c_hessian(aux, c, c2)` = `sum_PQ c_P c2_Q d^2(P|Q)` (any `opt.omega`; with `c2 = c` it is
+    `c^T M^xy c`, which enters the RI-J Hessian as `-1/2 c^T M^xy c`). About 1.4 gradients.
+  * `coulomb_3c_hessian(orb, aux, D, c)` = `sum_mnP D_mn c_P d^2(mn|P)` (the RI-J three-index term at fixed D and
+    c; D as in `coulomb_3c_gradient`: not required symmetric, every ordered pair counts; orb and aux of one Angular
+    type; any `opt.omega`). The density is contracted into the second-derivative bra once per orbital shell pair and
+    the coefficients into the ket per auxiliary shell; only the AA, AC and CC centre pairs are computed, the rest by
+    translational invariance. No memory beyond the per-thread workspaces and the accumulator's chunk buffers. It
+    screens (pair, auxiliary shell) triples by `opt.screening` as `coulomb_3c_gradient` does (rigorous Schwarz x
+    density bound; each skipped triple changes each element by less than the threshold): at the default 1e-14
+    about 20 % of the triples of decane and 50 % of eicosane def2-SVP / def2-universal-jkfit. About 1.7 screened
+    `coulomb_3c_gradient` calls at 1 thread, 1.9 to 2.0 at 8 threads.
+  * `coulomb_4c_hessian(orb, nterm, Da, Db, cj, ck)` = the exact four-centre J/K term
+    `sum_t sum_{mn kl} W^t_{mnkl} d^2(mn|kl)` with the densities, weights, symmetry and omega of
+    `coulomb_4c_gradient` (J only: `ck = nullptr` or zeros; K only: `cj`; RHF: one term, `Da = Db = D`,
+    `cj = 1/2`, `ck = -1/4`). Per unique quartet at most 45 density-contracted components (the rest by translational
+    invariance). The second-derivative views of every kept shell pair stay in memory for the call (about 4 times the
+    gradient's: 451 MiB for decane def2-SVP) if they fit in `opt.buffer_bytes` (default 4 GiB); otherwise they are
+    built within that cap in phases over blocks of ket pairs, the bra views once per phase (bit-identical, slower;
+    see `benchmarks.md`). Screens quartets by `opt.screening` as the gradient does (rigorous: each
+    skipped quartet changes each element by less than the threshold): 42 % of the quartets of decane def2-SVP at the
+    default 1e-14. About 4.8 screened `coulomb_4c_gradient` calls (decane def2-SVP, 1 and 8 threads), 2.8 to 4.2 for
+    water def2-TZVP.
+  * `ecp_hessian(b, centers, D)` (`ecp.hpp`) = `sum D_{mu nu} d2U_{mu nu}/dR_{A x} dR_{B y}` for the semi-local
+    ECP `U`, with the atom mapping of `ecp_gradient`: centre `C` moves with `EcpCenter::atom` (`-1`: fixed, its rows
+    and columns dropped; `make_ecp` sets the atom), and a function on the ECP centre (same atom and position) moves
+    with it. Function-function, function-centre and centre-centre blocks; the radial quadrature and its convergence
+    criterion are those of `ecp`. About 2.2 `ecp_gradient` calls (iodobenzene/def2-TZVP, 1 and 8 threads). C:
+    `bite_ecp_hessian` (arguments of `bite_ecp_gradient`).
+
+* Per-atom first-derivative matrices for CPHF right-hand sides (`hessians.hpp`):
+  `nuclear_deriv_atoms(b, q, qatom, atoms)` returns `out[k][x][mu][nu] = dV_{mu nu}/dR_{atoms[k], x}`
+  (`[atoms.size()][3][nbf][nbf]`, `out` overwritten), with the charge conventions of `nuclear_gradient`: the
+  functions of the atom and the charges on it move, so the operator-centre term is included (`nuclear_deriv` is the
+  function part only). Each matrix is exactly symmetric; `sum D_{mu nu} out[k][x]` is
+  `nuclear_gradient(b, q, D, qatom)[3 atoms[k] + x]` to rounding (at most 1.7e-14 relative in the tests), and the
+  sum over every atom vanishes unless charges are fixed (then it is minus their charge derivative). `atoms` is any
+  list of atom indices (order and repeats kept; an atom without shells and charges gives zeros); results are
+  bit-identical for every thread count and do not depend on which other atoms are listed, so batches of atoms can
+  bound the memory: `3 natom nbf^2` doubles for all atoms (decane/def2-SVP: 32 atoms, 250 functions, 48 MB). Point
+  charges only, differentiated shells `l <= 9`. All atoms in one call cost about 2 x `nuclear_gradient`; one atom
+  per call about 0.4 x each (`docs/benchmarks.md`). C: `bite_nuclear_deriv_atoms` (arguments of
+  `bite_nuclear_gradient` plus `atoms[natoms_list]`, `nout >= 3 natoms_list nbf^2`).
+
+  `ecp_deriv_atoms(b, centers, atoms)` (`ecp.hpp`) is the same for the ECP matrix: `out[k][x][mu][nu] =
+  dU_{mu nu}/dR_{atoms[k], x}` with the functions and ECP centres of the atom moving (mapping of `ecp_gradient`),
+  `sum D out[k][x]` = `ecp_gradient` (screening off) to rounding (at most 3.4e-15 relative in the tests), the same
+  list, batching and reproducibility rules; shells `l <= 10`; no screening. All atoms in one call cost about one
+  unscreened `ecp_gradient`. C: `bite_ecp_deriv_atoms` (arguments of `bite_ecp_gradient` without `D`, plus
+  `atoms[natoms_list]`).
+
+  The RI-J/K Hessians and `ri_jk_deriv` are planned (conventions.md section 6). A one-electron energy Hessian at
+  frozen `D` and `W`, and a batch of CPHF right-hand-side matrices:
+
+```cpp
+    std::vector<double> H = bite::kinetic_hessian(basis, D);           // [3 natom][3 natom]
+    const std::vector<double> HS = bite::overlap_hessian(basis, W);   // sum W d2S
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] -= HS[e];         // d2/dR2 of Tr(D T) - Tr(W S)
+    const std::vector<double> HV = bite::nuclear_hessian(basis, q, D); // nuclei q[k] on atom k
+    for (std::size_t e = 0; e < H.size(); ++e) H[e] += HV[e];         // ... + Tr(D V)
+    const std::vector<int> batch = {0, 1, 2};                         // CPHF rhs: dV/dR of atoms 0-2
+    const std::vector<double> dV = bite::nuclear_deriv_atoms(basis, q, {}, batch);  // [3][3][nbf][nbf]
+```
 
 `examples/gradient/main.cpp` checks `nuclear_gradient + overlap_gradient` for water against central finite
 differences (step 1e-4 bohr) of `E(R) = Tr(D V(R)) - Tr(W S(R))` with frozen `D` and energy-weighted `W`:
@@ -478,9 +596,10 @@ block above the screening threshold (all pairs with screening off); `pair_blocks
 
 | exception | when |
 |---|---|
-| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0 or non-finite, wrong coefficient count, non-positive contraction norm: the message names the shell index); bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom` |
+| `std::invalid_argument` | invalid shell (`l` outside 0..10, no exponents, exponent <= 0, non-finite or above `max_exponent(l)` = 10^(15 - l), wrong coefficient count, non-positive contraction norm: the message names the shell index); `omega` NaN, infinite or `|omega| > max_abs_omega` (1e100) in a Coulomb-class call; NaN screening threshold with screening enabled; `nthreads` (or `metric_threads`) above `max_nthreads` (4096); bases of different `Angular` in one call; null `out` for a non-empty tensor; multipole `order` outside 0..4; wrong angular type for an engine; derivative of a shell with `l > 9`; gradient helper on shells without `atom`; a hand-built `ShellView` with an exponent <= 0 or not finite, or a centre that is not finite, as a cached shell of `Engine` / `DerivEngine` (`a`, `b` of `coulomb(a,b,c[,d])` and `overlap_3c`, `a` of `Engine::coulomb(a,b)`; not `a`, `b` of `Engine::coulomb(a,b,c)` with three segmented s shells at `omega = 0`; other positions are not checked and give NaN / inf or meaningless finite blocks, no crash) |
 | `std::runtime_error` | unreadable or malformed basis-set file (with the line number); `Solver::Cholesky` on a metric that is not numerically positive definite |
 | `std::out_of_range` | element not in the `BasisSet` (`make_basis`), unknown `Z` in `element_symbol` |
+| `std::length_error` | a size that cannot be represented: a tensor beyond the addressable size (`coulomb_4c` with nbf > 65535), a dimension or product of dimensions beyond the 32-bit BLAS integer range (`ri_jk_gradient`: nbf x naux, nbf^2, K terms x nbf; `mo_eri`; one shell pair's primitive pairs x Hermite functions), a count beyond `std::vector::max_size()`; thrown before the work starts |
 | `std::bad_alloc` | tensors or workspaces too large |
 
 A failed driver leaves its output buffer in an unspecified state. Printed examples:
@@ -488,9 +607,12 @@ A failed driver leaves its output buffer in an unspecified state. Printed exampl
 have the same Angular (cartesian/spherical)`; `BasisSet 'def2-svp': no basis for element Z=60`.
 
 **C ABI.** No exception crosses it. Every function returns an `int`: `BITE_OK` (0),
-`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases), `BITE_ERR_BUFFER_TOO_SMALL` (2),
-`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4),
-`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky). After a failure, `bite_last_error()` returns the message
+`BITE_ERR_INVALID_ARGUMENT` (1: null pointer, wrong input length, bad `l`/order/index, inconsistent bases; also a count or
+size too large to represent, i.e. `std::length_error` and `std::bad_array_new_length`, message prefixed `size too large:`), `BITE_ERR_BUFFER_TOO_SMALL` (2),
+`BITE_ERR_IO` (3: basis, ECP or StoredJK file unreadable/malformed, element missing; a StoredJK file over the memory budget), `BITE_ERR_OUT_OF_MEMORY` (4: an allocation failed,
+or a memory budget is exceeded),
+`BITE_ERR_INTERNAL` (5, e.g. failed Cholesky; up to integration-w16 also a `std::length_error`, for example from an absurd
+`npair` or `ncharge` such as 2^62). After a failure, `bite_last_error()` returns the message
 of the **calling thread** (valid until the next bite call on that thread; never NULL). It is the only
 error channel: derivative, contracted and fitter functions use it too. `*_create` sets `*out = NULL` on failure;
 `*_destroy(NULL)` is fine. Capacities and lengths are checked as described in section 2.1; the engine
@@ -532,10 +654,10 @@ after a call returns:
 
 With 32 OpenMP threads this is at most about 2.8 GiB (in practice far less: the workspaces only grow to what
 the largest shell tuple needed). `bite::release_memory()` (`drivers.hpp`; C: `bite_release_memory()`)
-frees all of it, e.g. after the integral phase of a program; the next driver call allocates afresh. It is
+frees all of it (in MKL builds also MKL's idle per-thread work buffers, via `mkl_free_buffers()`), e.g. after the integral phase of a program; the next driver call allocates afresh. It is
 thread-safe, but call it while no driver is running (a buffer that a concurrent call is using is skipped and
-stays allocated). Per-call buffers (outputs, `build_jk` accumulators capped by `ExecOptions::buffer_bytes`,
-the contracted drivers' partial sums) are always freed before a driver returns.
+stays allocated). Per-call buffers (outputs, `build_jk` accumulators and `coulomb_4c_hessian` pair views capped
+by `ExecOptions::buffer_bytes`, the contracted drivers' partial sums) are always freed before a driver returns.
 
 ## 12. Accuracy
 
@@ -581,23 +703,26 @@ unless you convert the coefficients (migration guide).
 
 ## 14. Grid evaluation and further integral drivers
 
-The C ABI in `bite.h` covers the grid values and radii, point potentials, ECPs, `pnucp`, B tensors,
-stored J/K and the four-centre gradient. The C++ headers describe layouts, signs, screening and limits.
+The C ABI in `bite.h` covers the grid values and radii, point potentials (also through a plan,
+`bite_point_potential_plan_*`), ECPs, `pnucp`, B tensors, stored J/K and the four-centre gradient. The C++ headers
+describe layouts, signs, screening and limits.
 
 | header | functions | computes |
 |---|---|---|
-| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_shells_in_block`, `ao_ncomp`, `ao_nbf`, `AOShellPairBounds` | basis functions and their first and second derivatives at points (DFT, numerical integration); `out[comp][point][mu]`; shell selection and shell-pair product bounds on each grid block. Serial and re-entrant. |
+| `grid.hpp` | `ao_values`, `ao_shell_radii`, `ao_shells_in_block`, `ao_ncomp`, `ao_nbf`, `AOShellPairBounds` | basis functions and their first, second and third derivatives at points (DFT, numerical integration; `deriv = 3` for GGA XC Hessians); `out[comp][point][mu]` with 1, 4, 10 or 20 components for `deriv` 0 to 3 (value; x y z; xx xy xz yy yz zz; xxx xxy xxz xyy xyz xzz yyy yyz yzz zzz, the component order of pyscf `eval_gto`), the output of each order a bit-identical prefix of the next; shell selection and shell-pair product bounds on each grid block. Serial and re-entrant. |
 | `point_potential.hpp` | `point_potential`, `contract_point_potential` | `(mu nu \| 1/\|r - r_g\|)` for grid points `r_g`, as tensor or contracted with `F[g][nu]` (semi-numerical exchange, COSX); `omega` as for every Coulomb class |
 | `point_potential.hpp` | `point_potential_hessian` | Second derivatives with respect to the point coordinates. Output is `[point][xx,xy,xz,yy,yz,zz][mu][nu]`. Contract with the electronic density matrix for the electronic electric-field gradient. For Coulomb the trace is the contact term, -4π times the density at the point, not zero; subtract a third of it from the diagonal for the traceless tensor. The derivative evaluates every shell pair and supports the same `omega` values. |
 | `point_potential.hpp` | `contract_point_potential_hessian` | Electronic electric-field gradient for a single AO density. Output is `[point][xx,xy,xz,yy,yz,zz]`. Projects the density once per shell pair and contracts directly in the Hermite basis. |
 | `point_potential.hpp` | `contract_point_potential_gradient` | Analytic integral contribution to the COSX gradient for two grid-by-AO factors. Returns the basis-centre response by atom and the operator response by point. |
+| `point_potential.hpp` | `PointPotentialPlan` | The shell-pair data of `point_potential`, `contract_point_potential` and `contract_point_potential_gradient`, built once per basis for many calls with few points each (see below). Overloads taking the plan instead of the basis give bit-identical results. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load`; `min_stream_buffer_bytes`, `open_streaming`, `create_streaming` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds. The streaming forms keep the values in a file and read them back on every `contract` with at most `buffer_bytes` in memory (bit-identical results), for tensors larger than RAM |
 | `density_fitting.hpp` | `DensityFitter::b_tensor_packed`, `b_tensor_pairs` | `B = X (ab\|P)` with `X` the inverse square root of the metric, for RI-MP2 / RI-K style codes |
 | `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |
+| `density_fitting.hpp` | `ri_jk_gradient` | the same for RI-J/K energies of a `DensityFitter` (any omega), without the derivative tensor |
 | `drivers.hpp` | `mo_eri` (C++) | four-centre MO integrals in `out[p][q][r][s]`, from up to four different `[AO][MO]` coefficient matrices, without a dense AO tensor. Pack a subset of columns in a coefficient matrix to compute a slice of the output. |
-| `drivers.hpp` | `mo_eri_half` (C++) | the out-of-core form of `mo_eri`: one integral pass that hands a callback, per bra shell in order, the block transformed over the second, third and fourth indices (`a_size * nmo2 * nmo3 * nmo4` doubles, buffer reused after the call). Write the blocks to disk and finish with `out = C1^T * blocks` in row batches; `mo_eri` itself is computed this way. The header gives the working memory as a formula in the largest shell size, `nbf`, the MO dimensions and the thread count. |
+| `drivers.hpp` | `mo_eri_half` (C++) | the out-of-core form of `mo_eri`: one integral pass that hands a callback, per bra shell in order, the block transformed over the second, third and fourth indices (`a_size * nmo2 * nmo3 * nmo4` doubles, buffer reused after the call). Write the blocks to disk and finish with `out = C1^T * blocks` in row batches; `mo_eri` gives the same result to round-off but uses the bra pair symmetry, which the shell-ordered stream cannot, so it computes each integral quartet about half as often (unless nmo1 is much larger than nmo2, see the header). The header gives the working memory as a formula in the largest shell size, `nbf`, the MO dimensions and the thread count. |
 | `fourier.hpp` | `fourier_overlap`, `contract_fourier_overlap`, `contract_fourier_overlap_adjoint` (C++) | products of real AOs integrated against `exp(+i k·r)`, as complex shell blocks or contracted structure factors. Pass wave vectors in inverse bohr, including any crystallographic factor of `2π`. The real adjoint maps complex weights back to a real symmetric AO matrix. |
 
 ### Combining the COSX gradient contributions
@@ -615,6 +740,48 @@ derivative to the atom that owns each point. Complete the response with
 positive sign for motion of the grid point and a negative sign for motion of the AO centre.
 The grid weight response and any overlap-fitting response belong to the caller's quadrature
 and choice of factors. Apply the exchange prefactor once to the complete result.
+
+### Many point-potential calls with few points each
+
+Each call without a plan rebuilds the shell-pair data of the basis first. For benzene / def2-SVP on one thread
+that is about 0.7 ms, about half of a call with one point, 40 % at 8 points and 2 % at 512 points. A caller that
+makes many small calls (COSX in small grid batches, an electrostatic potential point by point) builds a
+`bite::PointPotentialPlan` once per basis and passes it instead of the basis:
+
+```cpp
+const bite::PointPotentialPlan plan(orb, /*with_gradient=*/true);    // once per basis (geometry)
+for (const auto& batch : batches)                                   // any number of calls, any omega
+  bite::contract_point_potential(plan, batch.points, batch.F);
+```
+
+The results are bit-identical to the calls with the basis, for every `omega`, screening threshold and thread
+count, because the calls form the same pair list and chunks and only skip the rebuild. The plan copies the basis.
+`omega` and screening stay per call. One plan can be used by several threads at once; it is never changed after
+construction. It is move-only; a moved-from plan is empty (`valid()` and `operator bool` are false,
+`has_gradient()` is false, `memory_bytes()` is 0) and every call with it, and `basis()`, throws
+`std::invalid_argument`. `with_gradient = true` also keeps the derivative pair data for
+`contract_point_potential_gradient` (all shells `l <= 9`). The plan holds the pair data of every shell pair,
+reported by `memory_bytes()` (benzene / def2-SVP: 4.3 MB, 29 MB with the gradient data); a call without a plan
+builds at most 256 MiB of them at a time. Per shell pair the Hermite-to-AO matrix `E`
+(`nprim_a * nprim_b * nherm(la + lb) * nrows` doubles) dominates, with the primitive-pair arrays and 1-D tables
+beside it; the memory grows with the square of the number of shells. The fourth constructor argument
+`budget_bytes` (type and name as in `StoredJK::create`; default unlimited) caps the bytes of the pair data: the
+plan then keeps the pair data of the first shell pairs that fit (`cached_pairs()` of `num_pairs()`, never more than
+the budget, the same pairs for every thread count) and each call builds the others on the fly, like a call without
+a plan. Both ways use the same builder, so the results are bit-identical to the unlimited plan for every budget
+(0 keeps none, the time is then about that of the calls without a plan); only the time grows, in proportion to
+the rebuilt share. `memory_bytes()` is the size actually held: the pair data (at most `budget_bytes`) plus the
+pair envelopes, which are always kept. `memory_bytes()` depends on the basis, `with_gradient` and `budget_bytes`
+only, not on the construction threads or their scheduling: an unlimited plan builds its pair data in fixed chunks of
+consecutive pairs, one arena per chunk, the value data sized by their estimate and the gradient data by the value
+data built. (Up to w19 it used one growing arena per build thread: `memory_bytes()` grew with `opt.nthreads`, e.g.
+four waters / def2-SVP 3.96 MB with 1 thread, 10.5 MB with 96, and under load two plans of one basis and thread
+count could differ by a whole block, i74; results were and are identical.) Set `budget_bytes` to bound it.
+With `with_gradient` the budget covers both kinds of pair data. Building a plan costs about as much as three to four calls' rebuilds
+(fresh memory). Build a new plan when the geometry changes. With the plan, a one-point call takes 0.52 of the time
+without it, an 8-point call 0.59, a 64-point call 0.86 and a 512-point call 0.98 (benzene / def2-SVP, one
+thread; `docs/benchmarks.md`, issue #29). From C: `bite_point_potential_plan_create`, `_evaluate`, `_contract`,
+`_memory_bytes` and `_destroy`, and `_create_with_budget` for the cap (section 2.1; no gradient data).
 
 Examples for water / def2-SVP with `n = 24` basis functions.
 

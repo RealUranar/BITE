@@ -61,7 +61,14 @@ to `x^l`):
 so with `Unit` every spherical function has self-overlap 1; contracted functions `k != k'` of one shell
 are *not* orthogonalised. A contracted function with non-positive norm is rejected
 (`std::invalid_argument`). `Basis` validates: `0 <= l <= 10`, at least one exponent, `ncontr >= 1`,
-`coefficients.size() == ncontr * nprim`, exponents finite and `> 0`, coefficients and centre finite.
+`coefficients.size() == ncontr * nprim`, exponents finite, `> 0` and `<= max_exponent(l) = 10^(15 - l)` (above it
+the four-centre kernels overflow for some shell combinations), coefficients and centre finite.
+`Engine` and `DerivEngine` repeat the exponent rule (finite, `> 0`) and the centre rule for a `ShellView` built by
+hand only for their cached shells (`a`, `b` of `coulomb(a,b,c[,d])` and `overlap_3c`, `a` of `Engine::coulomb(a,b)`;
+checked on a cache miss, so at no per-call cost; not `a`, `b` of `Engine::coulomb(a,b,c)` when all three are segmented
+s shells and `omega = 0`, a direct path without the cache). Elsewhere such a view is not detected and gives NaN / inf
+(or meaningless finite) blocks, no crash; it used to crash in the erfc Boys function (NaN, `omega < 0`) and in the
+Boys function (negative exponent), both of which now return NaN for such arguments.
 
 ## 3. Component orderings
 
@@ -128,7 +135,9 @@ component index 2 has non-zero overlap.
 
 `omega` applies to the Coulomb classes only (`coulomb_2c/3c/4c`, `build_jk`, density-fitting drivers
 with the Coulomb metric); overlap, kinetic, nuclear, multipole and three-centre overlap ignore it.
-The nuclear attraction is *not* range separated.
+The nuclear attraction is *not* range separated. Where it applies, `omega` must be finite with
+`|omega| <= max_abs_omega = 1e100` (`std::invalid_argument` otherwise; NaN and infinite values used to give
+all-zero integrals). Nothing useful is excluded: from `|omega| ~ 1e8` on, erf equals `1/r12` and erfc vanishes.
 
 ### Contracted quantities
 
@@ -207,6 +216,7 @@ Derivative components come first: `[centre][xyz]` for blocks, `[xyz]` for the wh
 | `coulomb_4c_deriv` | `[3][mu][nu][la][si]` | |
 | `nuclear_charge_deriv` | `[ncharge][3]` | `3k + x` |
 | `*_gradient` helpers | `[natom][3]` | `3*atom + x` |
+| `*_hessian` helpers (`hessians.hpp`) | `[3 natom][3 natom]` | `(3*A + x)*3*natom + 3*B + y` |
 
 ### Contracted drivers (`density_fitting.hpp`, `fock.hpp`)
 
@@ -248,12 +258,52 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   need not be symmetric. An energy-weighted density enters `overlap_gradient` with the sign your energy
   expression has: the library returns `sum W dS` and nothing else.
 * Differentiated shells must have `l <= 9` (`max_angular_momentum - 1`).
-* Only first derivatives exist.
+* Second derivatives (`hessians.hpp`, BITE #17): contracted nuclear Hessians
+  `out[(3A+x)*3natom + 3B+y] = sum weights d^2 X / dR_{A,x} dR_{B,y}`, `3 natom x 3 natom` row-major. The rules
+  of the gradient helpers above carry over: total derivatives with respect to atom positions (every centre on
+  atom `A` moves with it, through `Shell::atom` and, for point charges, `qatom` as in `nuclear_gradient`), weights
+  held fixed and not required symmetric, `out` overwritten. The result is exactly symmetric (upper triangle
+  computed and mirrored), bit-identical for every thread count, and its rows sum to zero over `B` (translational
+  invariance, to rounding) whenever every centre belongs to an atom. Twice-differentiated shells must have
+  `l <= 8` (`max_angular_momentum - 2`). Available:
+
+  | function | contracted quantity | C ABI |
+  |---|---|---|
+  | `overlap_hessian(b, W)` | `sum W_mn d^2 S_mn` | `bite_overlap_hessian` |
+  | `kinetic_hessian(b, D)` | `sum D_mn d^2 T_mn` | `bite_kinetic_hessian` |
+  | `nuclear_hessian(b, q, D, qatom)` | `sum D_mn d^2 V_mn`, `V = -sum_k q_k/\|r - C_k\|` (all blocks, charges included) | `bite_nuclear_hessian` |
+  | `coulomb_2c_hessian(aux, c, c2)` | `sum c_P c2_Q d^2(P\|Q)` | `bite_coulomb_2c_hessian` |
+  | `coulomb_3c_hessian(orb, aux, D, c)` | `sum D_mn c_P d^2(mn\|P)` (density convention of `coulomb_3c_gradient`) | `bite_coulomb_3c_hessian` |
+  | `coulomb_4c_hessian(orb, Da, Db, cj, ck)` | `sum_t cj[t] Da_mn Db_ls d^2(mn\|ls) + ck[t] Da_ml Db_ns d^2(mn\|ls)` (arguments and density conventions of `coulomb_4c_gradient`) | `bite_coulomb_4c_hessian` |
+  | `ecp_hessian(b, centers, D)` (`ecp.hpp`) | `sum D_mn d^2 U_mn`, semi-local ECP (function and ECP-centre blocks; centres move with `EcpCenter::atom`, `-1` fixed, as `ecp_gradient`) | `bite_ecp_hessian` |
+
+  `opt.omega` selects the operator of the Coulomb classes as everywhere and is checked as everywhere (finite,
+  `|omega| <= max_abs_omega`, else `std::invalid_argument`); the one-electron and ECP classes ignore it unchecked.
+  Every exponent `Basis` accepts (`<= max_exponent(l)`) gives finite Hessians up to `l = 8`.
+  libcint's `ipip` / `ip1ip2` integrals apply two electron gradients, so the signs cancel: bite `d^2/dA dA` =
+  libcint `int1e_ipipovlp` / `ipipkin` / `ipipnuc` / `int2c2e_ipip1`, `d^2/dA dB` = `int1e_ipovlpip` / `ipkinip` /
+  `ipnucip` / `int2c2e_ip1ip2`, the charge blocks of `V` = `int1e_ipiprinv` / `iprinvip`; for `(ab|c)`:
+  `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC); for `(ab|cd)`: `int2e_ipip1` (AA), `ipvip1` (AB),
+  `ip1ip2` (AC). A function on an ECP centre (same atom and
+  position) moves with it, as in `ecp_gradient`. The RI-J/K Hessians follow (design: `S6_HESSIAN_DESIGN.md`); every
+  other class has first derivatives only. Second derivatives with respect to point
+  positions (not atoms) are `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
+* Per-atom first-derivative matrices (`hessians.hpp`, for CPHF right-hand sides): `nuclear_deriv_atoms(b, q, qatom,
+  atoms)` = `dV_{mu nu}/dR_{atoms[k], x}` as `out[k][x][mu][nu]` (`[atoms.size()][3][nbf][nbf]`, overwritten, exactly
+  symmetric in `mu, nu`; C: `bite_nuclear_deriv_atoms`): the total derivative with respect to the atom, function
+  centres (`Shell::atom`) and charge positions (`qatom` as in `nuclear_gradient`, `-1` fixed) together.
+  `sum D out[k][x]` = `nuclear_gradient` component `3 atoms[k] + x`. Any non-negative atom indices in any order;
+  each matrix depends only on its atom (not on the rest of the list), so callers batch atoms to bound memory.
+  Differentiated shells `l <= 9` (a first derivative). `ecp_deriv_atoms(b, centers, atoms)` (`ecp.hpp`; C:
+  `bite_ecp_deriv_atoms`) is the same for the ECP matrix `U`: functions of the atom and ECP centres with
+  `EcpCenter::atom` equal to it move, `sum D out[k][x]` = `ecp_gradient` component `3 atoms[k] + x` (screening off),
+  shells `l <= 10` (the limits of `ecp_gradient`). `ri_jk_deriv` follows.
 
 ## 7. Equality and symmetry guarantees
 
 * Drivers compute unique shell tuples only and copy the symmetric partners: symmetric outputs
   (`S`, `T`, `V`, `(P|Q)`, `J`, `K`, `(mu nu|P)` in `mu <-> nu`, `(mu nu|la si)` under all 8 permutations)
   are exactly symmetric (bit-identical mirror elements, also inside diagonal shell blocks).
-* Driver results are bit-identical across integral thread counts when the metric factorisation is held
-  fixed. See [guide.md](guide.md#7-threading) for controlling MKL metric threads in `DensityFitter`.
+* Driver results are bit-identical across thread counts, the `DensityFitter` Cholesky path included (fixed-tile
+  factorisation and inverse root). Only its eigen path needs the metric thread count held fixed, see
+  [guide.md](guide.md#7-threading).

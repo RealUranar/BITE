@@ -31,11 +31,17 @@
 // REPRODUCIBILITY. Tasks are blocks of points; each G row (A slice) is owned by one task and accumulated over the
 // shell pairs in a fixed order: results are BIT-IDENTICAL for every thread count.
 //
+// PLAN. Every call without a plan rebuilds the shell-pair data (benzene / def2-SVP, 1 thread: about 0.7 ms, half of
+// a one-point call). PointPotentialPlan builds them once per basis; the overloads taking a plan give results
+// BIT-IDENTICAL to the overloads without one (same pairs, same chunks, same order) for every omega and screening.
+//
 // Exceptions: std::invalid_argument for null pointers with non-zero sizes (and, for the span overloads, sizes that
 // do not match); std::bad_alloc.
 #pragma once
 
 #include <cstddef>
+#include <limits>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -95,6 +101,81 @@ std::vector<double> contract_point_potential(const Basis& basis, std::span<const
 /// The derivative evaluates all shell pairs with the usual primitive screening. Results are bit-identical
 /// across integral thread counts for the same inputs.
 void contract_point_potential_gradient(const Basis& basis, std::span<const double> points,
+                                       std::span<const double> left, std::span<const double> right,
+                                       std::span<double> basis_gradient, std::span<double> point_gradient,
+                                       const ExecOptions& opt = {});
+
+/// Shell-pair data of point_potential, contract_point_potential and (optionally) contract_point_potential_gradient,
+/// built once for a basis and reused by the overloads below, for callers with many calls of few points each
+/// (a COSX build per SCF iteration in small batches, electrostatic potentials point by point).
+/// The plan keeps its own copy of the basis. The data do not depend on omega or the screening threshold, which
+/// stay per call (ExecOptions of each call). Immutable after construction: one plan may be used by several threads
+/// at once. Move-only; a moved-from plan is empty (valid() false): its accessors basis() and the overloads below
+/// throw std::invalid_argument, has_gradient() is false and memory_bytes() 0. Assign a new plan to reuse it.
+/// C ABI: bite_point_potential_plan_* (bite.h), without the gradient data; _create_with_budget takes budget_bytes.
+///
+/// MEMORY. What the plan holds is dominated by the pair data: per shell pair the Hermite -> AO matrix E
+/// (nprim_a * nprim_b * nherm(la + lb) * nrows doubles, nrows padded to 4) with the primitive-pair arrays and 1-D
+/// tables beside it (and Eu for general contractions); the gradient data add several times more. The pair
+/// envelopes (a few doubles per pair) and the basis copy are small. budget_bytes (name and type of
+/// StoredJK::create) caps the bytes of the pair data: the plan keeps those of the FIRST pairs of the packed order
+/// (i >= j, i-major, the order of the calls' own pair loop) that fit, and every call builds the remaining pairs on
+/// the fly exactly like the overloads without a plan. Both ways use the same builder, so results are
+/// BIT-IDENTICAL to the unlimited plan and to the calls without a plan for every budget, thread count, omega and
+/// screening; only the time grows with the share of rebuilt pairs (budget 0: about the time of the calls without a
+/// plan). The budget covers the pair data and their views, i.e. memory_bytes() minus the always kept pair
+/// envelopes; the kept prefix never exceeds it and does not depend on opt.nthreads. Default: unlimited. The
+/// memory of every plan depends on the basis (and with_gradient, budget_bytes) only, not on opt.nthreads or on how
+/// the threads were scheduled: two plans of one basis report the same memory_bytes().
+class PointPotentialPlan {
+ public:
+  /// with_gradient: also build the derivative pair data for contract_point_potential_gradient (then every shell
+  /// l must be <= 9, else std::invalid_argument; the budget covers both kinds, kept for the same prefix of
+  /// pairs). opt.nthreads is used for the construction only.
+  explicit PointPotentialPlan(const Basis& basis, bool with_gradient = false, const ExecOptions& opt = {},
+                              std::size_t budget_bytes = std::numeric_limits<std::size_t>::max());
+  ~PointPotentialPlan();
+  PointPotentialPlan(PointPotentialPlan&&) noexcept;
+  PointPotentialPlan& operator=(PointPotentialPlan&&) noexcept;
+
+  /// False only for a moved-from plan.
+  bool valid() const noexcept { return impl_ != nullptr; }
+  explicit operator bool() const noexcept { return valid(); }
+
+  /// std::invalid_argument for a moved-from plan.
+  const Basis& basis() const;
+  bool has_gradient() const noexcept;
+  /// Bytes actually held: the allocated pair data and their views plus the pair envelopes (about the sum of the
+  /// per-call chunks of the overloads without a plan for the full plan; the gradient data add several times
+  /// more). Without a budget all pairs are held. 0 for a moved-from plan.
+  std::size_t memory_bytes() const noexcept;
+  /// Number of shell pairs (i >= j) and how many of them (the first ones) the plan holds pair data for; 0 for a
+  /// moved-from plan. cached_pairs() == num_pairs() without a budget.
+  std::size_t num_pairs() const noexcept;
+  std::size_t cached_pairs() const noexcept;
+
+  struct Impl;  ///< implementation detail (opaque)
+
+ private:
+  std::unique_ptr<const Impl> impl_;
+  friend const Impl& plan_impl(const PointPotentialPlan&);
+};
+
+/// point_potential with the plan's basis and pair data. Same layout and results as the overload with a Basis.
+void point_potential(const PointPotentialPlan& plan, std::size_t npts, const double* points, double* out,
+                     const ExecOptions& opt = {});
+std::vector<double> point_potential(const PointPotentialPlan& plan, std::span<const double> points,
+                                    const ExecOptions& opt = {});
+
+/// contract_point_potential with the plan's basis and pair data. Same layout and results as the overload with a Basis.
+void contract_point_potential(const PointPotentialPlan& plan, std::size_t npts, const double* points, const double* F,
+                              double* G, const ExecOptions& opt = {});
+std::vector<double> contract_point_potential(const PointPotentialPlan& plan, std::span<const double> points,
+                                             std::span<const double> F, const ExecOptions& opt = {});
+
+/// contract_point_potential_gradient with the plan's basis and pair data; the plan must have been built with
+/// with_gradient = true (else std::invalid_argument). Same layout and results as the overload with a Basis.
+void contract_point_potential_gradient(const PointPotentialPlan& plan, std::span<const double> points,
                                        std::span<const double> left, std::span<const double> right,
                                        std::span<double> basis_gradient, std::span<double> point_gradient,
                                        const ExecOptions& opt = {});

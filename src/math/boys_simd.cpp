@@ -176,10 +176,10 @@ BITE_SIMD_INLINE vd taylor(const GridPoint& g, const vd* c) noexcept {
 // Taylor at every order in the scalar operation sequence (exact mode; fast mode for mmax < 6).
 // Blend: keep the value already stored in the lanes where keep[j] is set.
 template <int NV, bool Blend>
-BITE_BOYS_NOINLINE void grid_taylor(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
+BITE_BOYS_NOINLINE void grid_taylor(const Tab& tab, int mmin, int mmax, const vd* T, double* F, std::size_t ldf,
                                       const vmask* keep) noexcept {
   auto put = [&](int m, int j, vd v) noexcept {
-    double* p = F + static_cast<std::size_t>(m) * ldf + j * W;
+    double* p = F + static_cast<std::size_t>(m - mmin) * ldf + j * W;
     if constexpr (Blend) v = simd::select(keep[j], simd::load(p), v);
     simd::store(p, v);
   };
@@ -187,19 +187,19 @@ BITE_BOYS_NOINLINE void grid_taylor(const Tab& tab, int mmax, const vd* T, doubl
   for (int j = 0; j < NV; ++j) grid_point(tab, T[j], g[j]);
   vd col[NV][kMaxCols + 4];
   const int ncol = mmax + kTerms;
-  for (int s = 0; s < ncol; s += 2)
+  for (int s = mmin & ~1; s < ncol; s += 2)
     for (int j = 0; j < NV; ++j) load_cols(g[j], s, col[j]);
-  for (int m = 0; m <= mmax; ++m)
+  for (int m = mmin; m <= mmax; ++m)
     for (int j = 0; j < NV; ++j) put(m, j, taylor<false>(g[j], col[j] + m));
 }
 
 // Fast mode, mmax >= kFastMinM: Taylor at the anchors mmax and the multiples of kAnchorStep
 // below it, downward recursion in between.
 template <int NV, bool Blend>
-BITE_BOYS_NOINLINE void grid_anchors(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
+BITE_BOYS_NOINLINE void grid_anchors(const Tab& tab, int mmin, int mmax, const vd* T, double* F, std::size_t ldf,
                                        const vmask* keep) noexcept {
   auto put = [&](int m, int j, vd v) noexcept {
-    double* p = F + static_cast<std::size_t>(m) * ldf + j * W;
+    double* p = F + static_cast<std::size_t>(m - mmin) * ldf + j * W;
     if constexpr (Blend) v = simd::select(keep[j], simd::load(p), v);
     simd::store(p, v);
   };
@@ -218,26 +218,28 @@ BITE_BOYS_NOINLINE void grid_anchors(const Tab& tab, int mmax, const vd* T, doub
       f[j] = taylor<true>(g[j], col[j] + a);
       put(a, j, f[j]);
     }
-    if (a == 0) break;
+    if (a <= mmin) break;
     const int lo = ((a - 1) / kAnchorStep) * kAnchorStep;  // next anchor below
-    for (int m = a - 1; m > lo; --m) {
+    const int stop = lo >= mmin ? lo : mmin - 1;          // orders below mmin are not needed
+    for (int m = a - 1; m > stop; --m) {
       const vd inv = set1(kInvOdd.v[m]);
       for (int j = 0; j < NV; ++j) {
         f[j] = simd::fmadd(t2[j], f[j], e[j]) * inv;
         put(m, j, f[j]);
       }
     }
+    if (lo < mmin) break;
     a = lo;
   }
 }
 
 template <bool Fast, int NV, bool Blend = false>
-BITE_SIMD_INLINE void grid_vec(const Tab& tab, int mmax, const vd* T, double* F, std::size_t ldf,
+BITE_SIMD_INLINE void grid_vec(const Tab& tab, int mmin, int mmax, const vd* T, double* F, std::size_t ldf,
                                  const vmask* keep = nullptr) noexcept {
   if (Fast && mmax >= kFastMinM)
-    grid_anchors<NV, Blend>(tab, mmax, T, F, ldf, keep);
+    grid_anchors<NV, Blend>(tab, mmin, mmax, T, F, ldf, keep);
   else
-    grid_taylor<NV, Blend>(tab, mmax, T, F, ldf, keep);
+    grid_taylor<NV, Blend>(tab, mmin, mmax, T, F, ldf, keep);
 }
 
 // Large-T branch (mirror of the scalar code) for NV vectors. Blend: keep the already stored
@@ -245,9 +247,10 @@ BITE_SIMD_INLINE void grid_vec(const Tab& tab, int mmax, const vd* T, double* F,
 // divider is the bottleneck of this branch for small mmax); rhi is unchanged (0.5*(1/T) is
 // exactly 0.5/T), F_0 and the tiny correction rlo may differ by an ulp.
 template <bool Fast, bool Blend, int NV>
-BITE_BOYS_NOINLINE void asym_vec(int mmax, const vd* T, double* F, std::size_t ldf, const vmask* keep) noexcept {
+BITE_BOYS_NOINLINE void asym_vec(int mmin, int mmax, const vd* T, double* F, std::size_t ldf, const vmask* keep) noexcept {
   auto put = [&](int m, int j, vd v) noexcept {
-    double* p = F + static_cast<std::size_t>(m) * ldf + j * W;
+    if (m < mmin) return;  // the upward recursion still runs through the orders below mmin
+    double* p = F + static_cast<std::size_t>(m - mmin) * ldf + j * W;
     if constexpr (Blend) v = simd::select(keep[j], simd::load(p), v);
     simd::store(p, v);
   };
@@ -283,19 +286,21 @@ BITE_BOYS_NOINLINE void asym_vec(int mmax, const vd* T, double* F, std::size_t l
 }
 
 template <bool Fast, int NV>
-BITE_SIMD_INLINE void boys_group(const Tab& tab, int mmax, double tsw, const vd* T, double* F,
+BITE_SIMD_INLINE void boys_group(const Tab& tab, int mmin, int mmax, double tsw, const vd* T, double* F,
                                    std::size_t ldf) noexcept {
   vmask g[NV];
   bool all_grid = true, any_grid = false;
   for (int j = 0; j < NV; ++j) {
-    g[j] = simd::lt(T[j], set1(tsw));
+    // T < 0 (only from invalid input, e.g. a negative exponent in a hand-built ShellView) takes the large-T branch
+    // (NaN) instead of the grid, whose row index would be negative
+    g[j] = simd::lt(T[j], set1(tsw)) & simd::mask_not(simd::lt(T[j], set1(0.0)));
     all_grid = all_grid && simd::all(g[j]);
     any_grid = any_grid || simd::any(g[j]);
   }
   if (all_grid) {
-    grid_vec<Fast, NV>(tab, mmax, T, F, ldf);
+    grid_vec<Fast, NV>(tab, mmin, mmax, T, F, ldf);
   } else if (!any_grid) {
-    asym_vec<Fast, false, NV>(mmax, T, F, ldf, g);
+    asym_vec<Fast, false, NV>(mmin, mmax, T, F, ldf, g);
   } else {
     // Large-T branch first (its long dependency chains then overlap with the independent grid
     // work), the grid results are blended in.
@@ -306,13 +311,13 @@ BITE_SIMD_INLINE void boys_group(const Tab& tab, int mmax, double tsw, const vd*
       Ta[j] = simd::select(g[j], set1(tsw), T[j]);
       a[j] = simd::mask_not(g[j]);
     }
-    asym_vec<Fast, false, NV>(mmax, Ta, F, ldf, nullptr);
-    grid_vec<Fast, NV, true>(tab, mmax, Tg, F, ldf, a);
+    asym_vec<Fast, false, NV>(mmin, mmax, Ta, F, ldf, nullptr);
+    grid_vec<Fast, NV, true>(tab, mmin, mmax, Tg, F, ldf, a);
   }
 }
 
 template <bool Fast, int Group = kGroup>
-void run(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
+void run(int mmin, int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
   const detail::BoysTableView tv = detail::boys_table_view();
   static_assert(kLowCols % 2 == 0, "pairs of columns");
   const bool low = mmax + kTerms <= kLowCols && tv.rows <= kMaxRows;
@@ -322,11 +327,11 @@ void run(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) n
   for (; i + Group * W <= n; i += Group * W) {
     vd t[Group];
     for (int j = 0; j < Group; ++j) t[j] = simd::load(T + i + j * W);
-    boys_group<Fast, Group>(tab, mmax, tsw, t, F + i, ldf);
+    boys_group<Fast, Group>(tab, mmin, mmax, tsw, t, F + i, ldf);
   }
   for (; i + W <= n; i += W) {
     const vd t = simd::load(T + i);
-    boys_group<Fast, 1>(tab, mmax, tsw, &t, F + i, ldf);
+    boys_group<Fast, 1>(tab, mmin, mmax, tsw, &t, F + i, ldf);
   }
   if (i < n) {  // partial vector: padded with T = 0, only the valid lanes are copied out
     const std::size_t r = n - i;
@@ -334,8 +339,8 @@ void run(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) n
     for (std::size_t l = 0; l < r; ++l) tt[l] = T[i + l];
     double buf[(boys_max_m + 1) * W];
     const vd t = simd::load(tt);
-    boys_group<Fast, 1>(tab, mmax, tsw, &t, buf, W);
-    for (int m = 0; m <= mmax; ++m)
+    boys_group<Fast, 1>(tab, mmin, mmax, tsw, &t, buf, W);
+    for (int m = 0; m <= mmax - mmin; ++m)
       for (std::size_t l = 0; l < r; ++l) F[static_cast<std::size_t>(m) * ldf + i + l] = buf[m * W + static_cast<int>(l)];
   }
 }
@@ -351,14 +356,23 @@ void boys_batch_simd(int mmax, const double* T, std::size_t n, double* F, std::s
 #if defined(__GNUC__) && !defined(__clang__) && BITE_SIMD_AVX2_GATHER
   // GCC's four-vector path costs more than a single vector for the short Taylor expansions.
   if (mmax <= 4) {
-    run<true, 1>(mmax, T, n, F, ldf);
+    run<true, 1>(0, mmax, T, n, F, ldf);
     return;
   }
 #endif
-  run<true>(mmax, T, n, F, ldf);
+  run<true>(0, mmax, T, n, F, ldf);
+}
+void boys_batch_simd_range(int mmin, int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
+#if defined(__GNUC__) && !defined(__clang__) && BITE_SIMD_AVX2_GATHER
+  if (mmax <= 4) {
+    run<true, 1>(mmin, mmax, T, n, F, ldf);
+    return;
+  }
+#endif
+  run<true>(mmin, mmax, T, n, F, ldf);
 }
 void boys_batch_simd_exact(int mmax, const double* T, std::size_t n, double* F, std::size_t ldf) noexcept {
-  run<false>(mmax, T, n, F, ldf);
+  run<false>(0, mmax, T, n, F, ldf);
 }
 
 }  // namespace bite::math
