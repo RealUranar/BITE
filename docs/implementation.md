@@ -27,7 +27,7 @@ Code excerpts are verbatim. The line before each excerpt names the file and the 
 any time (run from the project root):
 
 ```text
-py -3.11 tools\report\check_excerpts.py docs\implementation.md
+py -3 tools\report\check_excerpts.py docs\implementation.md
 ```
 
 Section numbers restart in each part. "Section 7.4" inside part 2 means section 7.4 of part 2.
@@ -316,7 +316,7 @@ Source: `src/math/boys_erfc.cpp` lines 184–197
 
 **Error.** `boys_erfc.hpp` and `verification.md`: at most 1.8e-14 relative to $G_m$ itself (test bound 3e-14) against a ≥40-digit reference over 1618 points, $m \le 40$, $T \in [0, 10^9]$, $u \in [10^{-300}, 1-2^{-52}]$. On the same scan "1/r minus erf" has unbounded relative error. Integral blocks: erfc rows of the `verification.md` table, e.g. 6e-14 / 4e-14 / 4e-14 (2c/3c/4c, $L \le 4$, $\omega \le -5$) relative to the block's own Schwarz scale. **Known limitation** (`verification.md`): in the "delta-like" regime ($\omega^2$ much larger than the exponents, high $L$) the seeds are nearly independent of $n$ and the MD contraction itself cancels by up to $(\omega^2/\rho)^{L/2}$; this amplifies the 1e-14 seed rounding, in the library and in the oracle alike.
 
-**Effect.** `STATUS.md`: erfc costs 1.3–1.6 times the erf time.
+**Effect.** `history/status-log.md`: erfc costs 1.3–1.6 times the erf time.
 
 ### 4. McMurchie–Davidson as implemented
 
@@ -435,7 +435,7 @@ Source: `src/integrals/pair_data.cpp` lines 687–722
 
 #### Primitive-pair screening
 
-**Problem.** Contracted shells contain many primitive pairs whose product density is negligible (large $\mu|AB|^2$, or tiny coefficients). They cost a full $R$ evaluation per partner. Before this screening the contracted water/cc-pVTZ $(ab|cd)$ case was 47 times slower than libcint (`STATUS.md`).
+**Problem.** Contracted shells contain many primitive pairs whose product density is negligible (large $\mu|AB|^2$, or tiny coefficients). They cost a full $R$ evaluation per partner. Before this screening the contracted water/cc-pVTZ $(ab|cd)$ case was 47 times slower than libcint (`history/status-log.md`).
 
 **Mathematics.** Primitives with zero coefficient in every contraction are dropped, and so are pairs with an underflowing $K_{ab} = e^{-\mu|AB|^2}$ (exact zeros). Pair $k$ is then dropped if $B_k < \tau \max_{k'} B_{k'}$ with
 
@@ -459,7 +459,7 @@ Source: `src/integrals/pair_data.cpp` lines 487–502
 
 **Error.** Thresholded, relative to the largest pair of the same shell pair. The `pair_data.hpp` header records a measurement on adversarial shells (exponents 1e-2..1e6, separations up to 15 bohr, $l \le 4$, erf and erfc; `tests/unit/test_pair_data.cpp`): screening error at most 4e-21 of the Cauchy–Schwarz scale of every block; far-field remainders 1e7..1e10 below their Schwarz scale change by up to 6e-14 of their own maximum.
 
-**Effect.** Water/cc-pVTZ $(ab|cd)$: ratio to libcint 47.35 (prototype) → 0.63 (`speed-2`) → 0.43 (final), `benchmarks.md`. The `speed-2` step combined pair data with screening, solid-harmonic kets, early contraction and the batched SIMD Boys/R (`STATUS.md`); the share of each is not measured.
+**Effect.** Water/cc-pVTZ $(ab|cd)$: ratio to libcint 47.35 (prototype) → 0.63 (`speed-2`) → 0.43 (final), `benchmarks.md`. The `speed-2` step combined pair data with screening, solid-harmonic kets, early contraction and the batched SIMD Boys/R (`history/status-log.md`); the share of each is not measured.
 
 **Memory.** All arrays come from the caller's `Workspace` (section 12). Candidate arrays are allocated for all $n_a n_b$ pairs and compacted in place after screening (`memmove` of the raw 1-D tables `E1`), keeping the original order. `ShellPairData` is a trivially copyable view and stays valid until the workspace is released to a mark taken before the build. One-centre data (`make_one_centre_data`) skip $E$ and `E1` unless requested; the 2c/3c kernels need only the primitive arrays and the ket weights of section 6.
 
@@ -652,7 +652,7 @@ The scaled variant (`hermite_scaled_batch.cpp`) multiplies the per-lane scale in
 
 **Error.** Bit-identical to the scalar recursion for `hermite_r_batch`. `hermite_r_batch_scaled` differs from the exact route only through the fast Boys variant for $L \ge 6$ (within the Boys accuracy of section 2).
 
-**Effect.** `speed-2` (pair data, solid-harmonic kets, early contraction, batched SIMD Boys/R, Gauss–Hermite one-electron integrals together; `STATUS.md`) moved the single-thread ratios from 4–6 (prototype) to $(ab|P)$ 0.76–0.94 and $(ab|cd)$ 0.63–0.75 (`benchmarks.md` "prototype" and "speed-2" columns).
+**Effect.** `speed-2` (pair data, solid-harmonic kets, early contraction, batched SIMD Boys/R, Gauss–Hermite one-electron integrals together; `history/status-log.md`) moved the single-thread ratios from 4–6 (prototype) to $(ab|P)$ 0.76–0.94 and $(ab|cd)$ 0.63–0.75 (`benchmarks.md` "prototype" and "speed-2" columns).
 
 ### 9. Special paths
 
@@ -696,7 +696,7 @@ Source: `src/integrals/coulomb_3c_batch.cpp` lines 1703–1713
 
 Chunks grow while the $R$ tables stay within `kRBudget` = 24576 doubles, $W$ within `kWBudget` = 32768 doubles, and the lane count within 512. Shells that do not fit the scheme (general contractions; contracted cartesian shells with several degree groups) go through the single-shell kernel. Every output element is computed by the same operation chain whatever shares its chunk, so results do not depend on the list composition. They are not bit-identical to the single-shell entry (`kernels.hpp`).
 
-**Effect.** `speed-3` ("kernel pass 2": batched list entry, low-$L$ paths and `coulomb_4c_diag` together; `STATUS.md`) moved $(ab|P)$ from 0.76–0.94 to 0.45–0.68 of libcint; e.g. benzene/def2-SVP+jkfit 0.76 → 0.45 (`benchmarks.md`).
+**Effect.** `speed-3` ("kernel pass 2": batched list entry, low-$L$ paths and `coulomb_4c_diag` together; `history/status-log.md`) moved $(ab|P)$ from 0.76–0.94 to 0.45–0.68 of libcint; e.g. benzene/def2-SVP+jkfit 0.76 → 0.45 (`benchmarks.md`).
 
 #### Low angular momentum paths
 
@@ -827,7 +827,7 @@ Lanes are primitive pairs. Pass 1 computes the SoA geometry with a vector `exp`:
 
 **Error.** Exact quadrature; rounding only. `verification.md` table: overlap at most 7e-12, kinetic at most 1e-11, multipoles (order $\le 4$, far origins) at most 6e-13 relative to the natural scale.
 
-**Effect.** Between the prototype and `speed-2` (the milestone that introduced GH quadrature, `STATUS.md`): overlap 2.47 → 0.68, kinetic 1.93 → 0.43 of libcint (`benchmarks.md`). Final: 0.68 and 0.43.
+**Effect.** Between the prototype and `speed-2` (the milestone that introduced GH quadrature, `history/status-log.md`): overlap 2.47 → 0.68, kinetic 1.93 → 0.43 of libcint (`benchmarks.md`). Final: 0.68 and 0.43.
 
 #### Three-centre overlap ⟨abc⟩
 
@@ -854,7 +854,7 @@ Source: `src/integrals/overlap_3c.cpp` lines 297–304
 
 `tp` $= p/s$, `tc` $= c/s$, `vCA` $= C - A$. Lanes are primitive triples (pair data `OverlapPairData` × primitives of $c$). The overlap pair data deliberately has no relative pair screening, because a tight third function on $A$ can make a pair with tiny $K$ dominate. Instead, triples are screened: a triple is skipped if its estimate $w_\mathrm{max}|c_c|K e^{-\alpha|PC|^2}(\pi/s)^{3/2}\times$(polynomial bound $\prod(2(d^2 + h^2))^{l/2}$, $h^2 = (L+1)/(2s)$) is below `kTripleThreshold` = 1e-20 (`overlap_3c.cpp` line 58) of the block's largest estimate. There is no absolute cut.
 
-**Error.** Exact quadrature plus the relative 1e-20 triple threshold. `STATUS.md`: the ⟨abc⟩ cancellation fix brought the error to at most 1.2e-14. `verification.md` table, int abc: at most 2e-13 relative to the sup-norm scale (independent oracle `ovl3_ref`).
+**Error.** Exact quadrature plus the relative 1e-20 triple threshold. `history/status-log.md`: the ⟨abc⟩ cancellation fix brought the error to at most 1.2e-14. `verification.md` table, int abc: at most 2e-13 relative to the sup-norm scale (independent oracle `ovl3_ref`).
 
 **Effect.** `benchmarks.md`: benzene/def2-SVP+jkfit ⟨abP⟩ 3.84 (prototype) → 0.64 (`speed-2`) → 0.62 (final).
 
@@ -2084,7 +2084,7 @@ For $n_d > 1$ a density's $J$, $K$ differ from its single call by the quartets a
 
 **Error.** Rounding level plus the screening of section 5.2. Bit-identical for every thread count (fixed chunks, ordered fold, window affects only timing).
 
-**Effect.** `docs/benchmarks.md`: J+K benzene/def2-SVP 0.483 s / 0.0851 s / 0.0518 s at 1 / 8 / 32 threads, 0.66 / 0.73 / 1.02 of the libcint loop and 0.42–0.80 of the dense route; decane/def2-SVP 0.78–0.85 of libcint. `docs/STATUS.md` records 64–74 % 8-thread efficiency for `build_jk`, with the loss in the chunk work and no simple fix found.
+**Effect.** `docs/benchmarks.md`: J+K benzene/def2-SVP 0.483 s / 0.0851 s / 0.0518 s at 1 / 8 / 32 threads, 0.66 / 0.73 / 1.02 of the libcint loop and 0.42–0.80 of the dense route; decane/def2-SVP 0.78–0.85 of libcint. `docs/history/status-log.md` records 64–74 % 8-thread efficiency for `build_jk`, with the loss in the chunk work and no simple fix found.
 
 **Thread scaling, measured 2026-11-28** (i9-13900, suite `scf`, cases `build_jk scaling`; throwaway per-thread instrumentation, since removed). Water18 (18 waters on a grid, 432 functions), J + K, thread-summed times of one call at 1 / 8 / 24 threads before the change: integral kernel 19.7 / 34.7 / 57.8 s, contraction into the chunk buffer 4.5 / 8.2 / 12.4 s, zeroing and folding of the chunk buffers 0.21 / 0.30 / 0.62 s, waiting on the window 0, idle at the end 0 / 0.3 / 2.2 s; set-up 3.3 / 0.73 / 0.52 s wall, final symmetrisation below 1 ms. Kernel and contraction grow by the same factor with the thread count (contraction / kernel 0.23 / 0.24 / 0.21), so the loss is not in the accumulation buffers: it is the per-core speed. Sustained all-core load on this CPU is power-limited: the P-core clock falls from about 4.8 GHz (1 thread) to 3.8 GHz (8 threads) and 2.8 GHz (24 threads) about 6 s into the load (the first call of a fresh process is up to 1.6 times faster; with 30 s pauses every call is). With 8 threads, one per P-core (affinity mask 0x5555) is 5.4 s against 6.5 s unrestricted (the scheduler shares cores); 8 threads on 4 P-cores with hyper-threading 7.8 s; 16 threads on the 16 E-cores 4.3–4.6 s, the same as 16 unrestricted. Efficiency against the single-thread time therefore cannot reach 100 % on this machine whatever the code does. The one algorithmic loss was the screening test: evaluated about $1.5\times10^8$ times in the cost model (most of the 3.3 s set-up, partly serial in the chunk boundaries) and again in the chunk loop, at about 20 ns each through `kept[]`/`all[]` indirections. With the bra part hoisted (section 5.2) the set-up is 0.07 s at 8 threads, and the results are bit-identical to the previous code (same decisions, same chunk boundaries). Same-binary A/B against the previous code (the old `build_jk`, since removed from the code), best of 5 after a warm-up pair, new / old: water18 0.80 / 0.85 / 0.84 / 0.83 / 0.83 at 1 / 4 / 8 / 16 / 24 threads (5.48 s at 8, 3.14 s at 24); eicosane 0.85 / 0.89 / 0.88 / 0.88 / 0.88; decane 0.90 / 0.89 / 0.87 / 0.86 / 0.86.
 
@@ -2145,7 +2145,7 @@ The same holds for `coulomb_3c`, `coulomb_4c`, `build_jk`, the contracted Coulom
 
 **Error.** See part 1 for the kernels; `docs/verification.md` lists the delta-like erfc regime ($\omega^2 \gg$ exponents, high $L$) as a known limitation of the recursion.
 
-**Effect.** `docs/STATUS.md`: an erfc integral costs 1.3–1.6× the erf integral.
+**Effect.** `docs/history/status-log.md`: an erfc integral costs 1.3–1.6× the erf integral.
 
 ### 13. Compiler and build settings
 

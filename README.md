@@ -29,40 +29,52 @@ results for every thread count**.
 
 | area | functions (C++; most also in the C ABI) |
 |---|---|
-| one-electron | `overlap`, `kinetic`, `nuclear` (any list of point charges), `multipole` (order 0–4, any origin) |
-| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`, direct AO-to-MO `mo_eri` (C++); packed and shell-pair-list forms of the three-index tensors |
+| one-electron | `overlap`, `kinetic`, `nuclear` (any list of point charges), `multipole` (order 0–4, any origin), the X2C-1e integral `pnucp` |
+| two-electron | `coulomb_2c` `(P\|Q)`, `coulomb_3c` `(ab\|P)`, `coulomb_4c` `(ab\|cd)`, three-centre overlap `overlap_3c`; packed and shell-pair-list forms of the three-index tensors; direct AO-to-MO `mo_eri` and its out-of-core form `mo_eri_half` (C++) |
 | range separation | `erf(ωr)/r` and `erfc(ωr)/r` for every Coulomb class (`ExecOptions::omega`) |
-| density-contracted (tensor never stored) | `contract_3c_density`, `contract_3c_coefficients`, `RiExchange` (RI-K from the B tensor, LK screening), `DensityFitter` (Coulomb or overlap metric, exact charge conservation), `coulomb_matrix_ri` (RI-J), `b_tensor_packed` / `b_tensor_pairs` (B = X (ab\|P)), integral-direct `build_jk`, stored-integral `StoredJK` |
-| first derivatives | all classes above as tensors (`*_deriv`) and as density-contracted gradients (`overlap_gradient`, `kinetic_gradient`, `nuclear_gradient`, `coulomb_2c/3c/4c_gradient`) |
-| grid and other integrals | semi-local ECPs and their gradient (`ecp`, `ecp_gradient`), basis functions and their derivatives on grid points (`ao_values`, `ao_shell_radii`), shell-pair bounds on grid blocks (`AOShellPairBounds`, C++), point potentials for COSX (`point_potential`, `contract_point_potential`), the X2C-1e integral `pnucp` |
+| J and K | integral-direct `build_jk`; `StoredJK` (integrals kept in memory or in a file, small ones in single precision); both optionally with symmetry-unique quartets only (`ShellSymmetry`, C++) |
+| density fitting | `contract_3c_density`, `contract_3c_coefficients`, `DensityFitter` (Coulomb or overlap metric, exact charge conservation, B tensors), `coulomb_matrix_ri` (RI-J), `RiExchange` (RI-K from the B tensor with per-orbital screening, also for response densities) |
+| first derivatives | the one-, two- and three-centre classes and `(ab\|cd)` as tensors (`*_deriv`; `pnucp` only in the other two forms), as density-contracted gradients (`*_gradient`, `ri_jk_gradient`) and as matrices per atom for CPHF (`*_deriv_atoms`, `coulomb_4c_deriv_jk`) |
+| second derivatives | density-contracted nuclear Hessians: `overlap_hessian`, `kinetic_hessian`, `nuclear_hessian`, `multipole_hessian`, `coulomb_2c/3c/4c_hessian`, `ecp_hessian`; general and low-rank weights for RI-K |
+| effective core potentials | semi-local ECPs (`ecp`), their gradient, per-atom derivatives and Hessian |
+| grids | basis functions and their first to fourth derivatives (`ao_values`), radii and shell-pair bounds for grid blocks; point potentials for COSX (`point_potential`, `contract_point_potential`, their gradient and Hessian), with reusable shell-pair data (`PointPotentialPlan`), potentials kept between SCF iterations (`PointPotentialGrid`) and optional single precision (`PointPotentialStore`, C++) |
 | Fourier overlap (C++) | `fourier_overlap` at a batch of wave vectors, with density contraction and its adjoint for structure factors |
 | your own loops | `Engine` / `DerivEngine`: one shell block at a time, one engine per thread |
 
-Not included: second derivatives, spinor or magnetic-field integrals, F12 / Yukawa kernels, or periodic
-integrals.
+Not included: the metric-response terms of RI-J/K second derivatives ([#17](https://github.com/RealUranar/BITE/issues/17)),
+spinor or magnetic-field integrals, F12 / Yukawa kernels, and periodic integrals.
 
 ## Platforms
 
-| platform | compiler, OpenMP, BLAS | tests |
-|---|---|---|
-| Windows 11 x64 | clang-cl 22 (MSVC STL), Intel OpenMP, static MKL | full suite, 80/80 static and 81/81 shared in the PR review |
-| Windows 11 x64 | the same with OpenMP off and no BLAS; shared library | full suite |
-| Windows 11 x64 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
-| Windows 11 x64 | MSVC 19.51, portable scalar Release, OpenMP off, no BLAS | exploratory run, 24/24 unit tests |
-| Linux x86-64 (Xeon cluster node) | GCC 11.5, libgomp, no BLAS (preset `linux-gcc-release`) | full suite, 80/80 in the PR review |
-| Linux x86-64 | clang 22 (conda-forge, libstdc++ 15), Intel OpenMP, static MKL | full suite, 80/80 in the PR review |
-| Linux x86-64 (Xeon cluster node) | clang 22 (conda-forge), LLVM OpenMP, OpenBLAS 0.3.34 (conda-forge); also as a subproject of a parent project with the tests on | full suite, 103/103 (standalone) and 70/70 (parent project, incl. `install.consumer`) |
-| Linux x86-64 (Xeon cluster node) | clang 22, LLVM OpenMP, no BLAS, shared library | full suite, 70/70, including Python ctypes (Python 3.9) |
-| Linux x86-64 (Ubuntu WSL) | GCC 13.3, libgomp, OpenBLAS, shared library | full suite including the Fortran install example and Python ctypes |
-| Linux x86-64 (Ubuntu WSL) | GCC 13.3, shared BITE in an OpenBLAS parent project | 81/81 tests, including the parent smoke test, installed Fortran and Python ctypes examples, and libcint references. The overlap benchmark also passed. |
-| Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, LLVM OpenMP, no BLAS (preset `linux-clang-release`) | 52/52, including the installation tests and overlap example |
-| Linux x86-64 (Ubuntu WSL) | Clang 18.1.3, Intel OpenMP, static MKL from `Bootstrap.cmake` | 52/52, including the installed Fortran example (Clang builds now skip it, see `install.consumer` in the guide) |
-| Linux ARM64 (QEMU user mode) | GCC 13.3, two-lane NEON, OpenMP off, no BLAS | 11/11 targeted tests, including the PySCF ECP golden case |
-| Windows ARM64 | clang-cl 22.1.3, OpenMP off, no BLAS | static library cross-built from x64. Executable verification needs the ARM64 MSVC runtime libraries and an ARM64 Windows host. |
-| macOS 27, Apple M2 (arm64) | Apple clang 21, Accelerate, OpenMP off (preset `macos-clang-release`) | full suite, 80/80 in the PR review |
-| macOS, Apple M2 | Apple clang 21, Accelerate, Homebrew `libomp` | full suite, 80/80 in the PR review |
+Every pull request and every push to `main` is built and tested by GitHub Actions on:
 
-Homebrew GCC, macOS shared builds and Windows ARM64 execution still need verification.
+| platform | compiler | OpenMP, BLAS |
+|---|---|---|
+| Linux x86-64 (Ubuntu 24.04) | GCC 13 | libgomp, no BLAS |
+| Linux x86-64 (Ubuntu 24.04) | clang 18 | OpenMP off, no BLAS |
+| Windows x64 (Server 2022) | clang-cl 19 | LLVM OpenMP, no BLAS |
+| macOS 26, universal binary (arm64 + x86-64) | Apple clang 21 | OpenMP off, Accelerate |
+
+The jobs run the full test suite, all but the clang one including the comparison with libcint. On macOS the unit tests also run
+as x86-64 under Rosetta, and the installed universal package can be downloaded from the run for 14 days.
+
+These configurations are not in CI. They were run by hand, some only with an earlier version:
+
+| platform | compiler | OpenMP, BLAS | tests |
+|---|---|---|---|
+| Windows 11 x64 | clang-cl 22 | Intel OpenMP, static MKL (the default on Windows) | full suite, 2026-12-31 |
+| Windows 11 x64 | clang-cl 22 | the same as a shared library; OpenMP off without BLAS | full suite |
+| Windows 11 x64 | clang-cl 22 | AddressSanitizer; UndefinedBehaviorSanitizer | all but the installation test; unit, property and golden tests |
+| Linux x86-64 (cluster) | GCC 11.5 | libgomp, no BLAS | full suite |
+| Linux x86-64 (cluster) | clang 22 | Intel OpenMP with static MKL; LLVM OpenMP with OpenBLAS; LLVM OpenMP as a shared library | full suite |
+| Linux x86-64 (WSL) | GCC 13.3 | OpenBLAS, shared library; also inside an OpenBLAS parent project | full suite with the Fortran and Python examples |
+| macOS, Apple M2 | Apple clang 21 | Accelerate, Homebrew `libomp` | full suite |
+| Linux ARM64 (QEMU user mode) | GCC 13.3 | OpenMP off, no BLAS | 11 selected tests |
+| Windows ARM64 | clang-cl 22 | OpenMP off, no BLAS | cross-compiled only, never run |
+| Windows 11 x64 | MSVC 19.51 | OpenMP off, no BLAS | 24 unit tests, exploratory; MSVC is not supported |
+
+Homebrew GCC, macOS shared builds, BITE as a subproject on macOS and execution on Windows ARM64 still need verification
+([#4](https://github.com/RealUranar/BITE/issues/4)).
 
 ## Building
 
@@ -156,7 +168,7 @@ used by the Windows and Linux MKL builds and has been verified on those systems.
 |---|---|---|
 | `BITE_OPENMP` | `OFF` `SYSTEM` `LLVM` `IOMP` (Windows `IOMP`, Linux `SYSTEM`, macOS `OFF`; as a subproject `IOMP` if the parent's MKL found libiomp5) | OpenMP runtime of the drivers: `SYSTEM` is the compiler's own, `IOMP` Intel's |
 | `BITE_BLAS` | `NONE` `MKL` `ACCELERATE` `OPENBLAS` (Windows `MKL`, Linux `NONE`, macOS `ACCELERATE`; as a subproject `MKL` if the parent found MKL) | linear algebra of the density fitter; MKL is linked statically |
-| `BITE_ARCH` | `portable` `x86-64-v3` `native` (`portable` everywhere) | `portable`: no `-march`, BITE uses the flags of your build or parent project. `x86-64-v3` (opt-in, faster standalone) needs AVX2 + FMA; a library compiled with AVX2/FMA/AVX-512 from any source (this option, a parent's `-mavx2`, `-march=native`) checks the CPU when it is loaded (before `main`) and aborts with one clear message instead of SIGILL later |
+| `BITE_ARCH` | `portable` `x86-64-v2` `x86-64-v3` `x86-64-v4` `native` (`portable` everywhere) | `portable`: no `-march`, BITE uses the flags of your build or parent project. `x86-64-v3` (opt-in, faster standalone) needs AVX2 + FMA; a library compiled with AVX2/FMA/AVX-512 from any source (this option, a parent's `-mavx2`, `-march=native`) checks the CPU when it is loaded (before `main`) and aborts with one clear message instead of SIGILL later |
 | `BITE_AVX2` | `OFF` | The obvious switch for AVX2 speed: default is the portable build; **pass `-DBITE_AVX2=ON` for AVX2 + FMA (recommended for DUSK builds on modern x86)**; with clang the portable build already selects AVX2 kernels at run time (`BITE_AVX2_DISPATCH`). `ON` builds the same code as `-DBITE_ARCH=x86-64-v3` (which keeps working): `BITE_ARCH` unset or `portable` becomes `x86-64-v3`, `x86-64-v3` / `v4` / `native` are kept, `x86-64` / `x86-64-v2` is an error. Only when `ON`, configure checks that the compiler accepts the flags and that the build machine has AVX2 + FMA (cpuid + xgetbv); a build machine without them gets a warning (cross-compiling for another machine is fine), the library aborts at load on a CPU without AVX2. x86 only |
 | `BITE_AVX2_STRICT` | `OFF` | With `BITE_AVX2=ON`: a build machine without AVX2 + FMA is a configure error instead of a warning |
 | `BITE_AVX512_DISPATCH` | `ON` | x86-64: AVX-512 copy of the `StoredJK` contraction kernels, chosen at run time (same results) |
@@ -166,6 +178,7 @@ used by the Windows and Linux MKL builds and has been verified on those systems.
 | `BITE_WITH_LIBCINT_REF` | `ON` on Windows, `OFF` elsewhere and as a subproject | comparison tests against libcint (test only) |
 | `LIBCINT_SOURCE_DIR` | a libcint checkout; if none is found, libcint 6.1.3 is downloaded | |
 | `BITE_BUILD_BENCH` | `OFF` | benchmarks against libcint |
+| `BITE_BUILD_FUZZ` | `OFF` | libFuzzer harness of the C API (clang only, [docs/robustness.md](docs/robustness.md#6-tests-and-fuzzing)) |
 | `BITE_ENV_PREFIX` | `.mambaenv/env` (empty as a subproject) | where MKL and Intel OpenMP are found |
 
 Details and what each choice means for your program: [docs/guide.md](docs/guide.md#1-building-and-configuration).
@@ -174,8 +187,8 @@ Details and what each choice means for your program: [docs/guide.md](docs/guide.
 ### Tests
 
 `ctest` runs unit tests, property tests (identities, symmetries, finite differences), golden values,
-comparisons with libcint (`BITE_WITH_LIBCINT_REF=ON`), a short differential stress run, and `install.consumer`,
-which installs the build tree and builds and runs the examples against it; a release build takes a few minutes
+comparisons with libcint (`BITE_WITH_LIBCINT_REF=ON`), a short differential stress run, the code examples of the
+documentation, and `install.consumer`, which installs the build tree and builds and runs the examples against it; a release build takes a few minutes
 with 16 threads. What is tested and how: [docs/verification.md](docs/verification.md).
 
 ## Using BITE in your project
@@ -279,18 +292,24 @@ BITE. The examples README says how to build and run them and what they print.
 
 ## Performance
 
-Against libcint 6.1.3 (with `CINTOpt`, spherical) on an Intel i9-13900, clang-cl 22, AVX2. Ratio = BITE time /
-libcint time; below 1 means BITE is faster.
+Against libcint 6.1.3 (with `CINTOpt`, spherical) on a Xeon Platinum 8160 node, clang 22, AVX2, measured on 2026-12-01/02 with
+commit 78931c4. Ratio = BITE time / libcint time, geometric mean of 10 to 19 rounds with its 95 % interval; below 1
+means BITE is faster. Other jobs ran on the node.
 
-| single thread | ratio | 8 threads (drivers) | ratio |
-|---|---:|---|---:|
-| overlap / kinetic / nuclear (benzene TZVP) | 0.68 / 0.43 / 0.13 | (ab\|P) benzene TZVP, decane SVP | 0.45 / 0.37 |
-| (P\|Q) | 0.83–0.87 | (ab\|cd) benzene SVP, dense | 0.47 |
-| (ab\|P), <abP> | 0.43–0.62 | γ / J(c) via J-engine, decane | 0.16 / 0.17 (vs libcint loop) |
-| (ab\|cd) water TZVP, benzene SVP | 0.43, 0.56 | `build_jk` benzene SVP, decane | 0.73, 0.82 |
+| 1 thread | ratio | 8 threads | ratio |
+|---|---|---|---|
+| overlap, benzene def2-TZVP | 0.663 (0.658–0.669) | (ab\|P) benzene def2-TZVP, dense | 0.429 (0.423–0.435) |
+| kinetic, the same | 0.409 (0.406–0.412) | (ab\|P) decane def2-SVP, packed | 0.321 (0.317–0.326) |
+| nuclear attraction, the same | 0.109 (0.108–0.110) | (ab\|cd) benzene def2-SVP, dense | 0.427 (0.424–0.431) |
+| (P\|Q) benzene, jkfit | 0.855 (0.845–0.865) | `contract_3c_density`, decane | 0.169 (0.167–0.171) |
+| (ab\|P) benzene def2-TZVP | 0.475 (0.470–0.480) | `contract_3c_coefficients`, decane | 0.176 (0.175–0.178) |
+| (ab\|cd) water cc-pVTZ | 0.412 (0.408–0.416) | `build_jk`, benzene def2-SVP | 0.675 (0.665–0.686) |
+| (ab\|cd) benzene def2-SVP | 0.529 (0.524–0.534) | `build_jk`, decane def2-SVP | 0.730 (0.721–0.740) |
 
-Slower than libcint: small (dd|f) blocks with one primitive (1.37) and one-off first-derivative (ff|g) blocks
-(1.97). Method, all classes and caveats: [docs/benchmarks.md](docs/benchmarks.md).
+`build_jk` and the contracted drivers are compared with a loop over libcint's integrals. Slower than libcint were single
+three-centre blocks of uncontracted shells computed one at a time, (dd|f) 1.43 and (ff|g) 1.08, and their first derivatives
+(up to 1.97), and (P|Q) of decane at 32 threads (1.20). Much has been made faster since; those comparisons are between BITE
+versions, not with libcint. Method, all classes and all later measurements: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation
 
@@ -303,6 +322,7 @@ For users:
 - [docs/pitfalls.md](docs/pitfalls.md): mistakes that give wrong numbers without an error. Read it before
   comparing with another program.
 - [docs/migrating_from_libcint.md](docs/migrating_from_libcint.md): `atm/bas/env` and function-by-function mapping.
+- [docs/robustness.md](docs/robustness.md): what happens with bad input: errors, NaN, undefined cases.
 - [docs/breaking-changes.md](docs/breaking-changes.md): every interface change, newest first. There is no
   backward compatibility between versions yet: read it before updating.
 - [examples/README.md](examples/README.md): the example programs.
@@ -313,8 +333,10 @@ Background:
 - [docs/libcint_accuracy_notes.md](docs/libcint_accuracy_notes.md): where libcint loses digits and BITE does not.
 - [docs/benchmarks.md](docs/benchmarks.md), [docs/literature.md](docs/literature.md).
 
-Development records (state of the work, measurements, open items): `docs/STATUS.md`,
-`docs/optimization-backlog.md`, `docs/bench-*.md`, `HANDOVER.md`, `REPORT.md`.
+For developers of BITE:
+- [docs/STATUS.md](docs/STATUS.md): current state, open items, tests, rules for changes, where things are.
+- [docs/optimization-backlog.md](docs/optimization-backlog.md): code without a speed pass, and what was tried.
+- `docs/history/`, `docs/bench-*.md`: dated records, not updated.
 
 ## Licence
 

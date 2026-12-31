@@ -118,4 +118,4 @@ this work (`Angular` / `Normalization` enumerators in the `Basis` constructor, s
   bases with `l` = 8, 9, 10 through every driver.
 * `tests/fuzz/fuzz_capi.cpp` (libFuzzer; `-DBITE_BUILD_FUZZ=ON`, flags in `CMakeLists.txt`): fuzzed basis arrays,
   options, entity lists, StoredJK bytes, basis and ECP text, engine indices. Every array is allocated to the length
-  the call declares. See `docs/STATUS.md` for the last run.
+  the call declares.

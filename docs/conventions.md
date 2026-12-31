@@ -293,8 +293,8 @@ C ABI: identical layouts; every array argument carries its length (`nout`, `nD`,
   `multipole_hessian` (order 1) = `int1e_ipipr` (`[u][v][c]`) / `int1e_iprip` (`[u][c][v]`) with the common origin `O`; for `(ab|c)`:
   `int3c2e_ipip1` (AA), `ipvip1` (AB), `ip1ip2` (AC), `ipip2` (CC); for `(ab|cd)`: `int2e_ipip1` (AA), `ipvip1` (AB),
   `ip1ip2` (AC). A function on an ECP centre (same atom and
-  position) moves with it, as in `ecp_gradient`. The RI-J/K Hessians follow (design: `S6_HESSIAN_DESIGN.md`); every
-  other class has first derivatives only. Second derivatives with respect to point
+  position) moves with it, as in `ecp_gradient`. There is no driver for a complete RI-J/K Hessian
+  (issue #17); `overlap_3c` and `pnucp` have first derivatives only. Second derivatives with respect to point
   positions (not atoms) are `point_potential_hessian` / `contract_point_potential_hessian` (`point_potential.hpp`).
 * Per-atom first-derivative matrices (`hessians.hpp`, for CPHF right-hand sides): `nuclear_deriv_atoms(b, q, qatom,
   atoms)` = `dV_{mu nu}/dR_{atoms[k], x}` as `out[k][x][mu][nu]` (`[atoms.size()][3][nbf][nbf]`, overwritten, exactly

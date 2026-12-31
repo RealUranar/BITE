@@ -20,8 +20,8 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 ---
 
-**Everything from here down to the line "GitHub main e19d112" is newer than that commit.** If you built against it: recompile
-all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code needs no change.
+**Everything from here down to the line "GitHub main e19d112" is newer than that commit**: pull requests #54, #55 and #57 (main
+4546bca), #59 (7cfad3d) and #56 (97a3c03), all merged on 2026-12-31. If you built against e19d112: recompile all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code needs no change.
 
 ## Symmetry-unique shell quartets (`ShellSymmetry`, #56)
 
@@ -34,7 +34,17 @@ all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code
 
 ---
 
-## W53 Q54 (memory of the ECP functions, branch claude/w53-q54)
+## Pair mask and single-precision point potentials (#54, #55, #59)
+
+- Additions (C++ only): `ExecOptions::pair_mask`, `ExecOptions::single_below`, `ExecOptions::pp_store` and `PointPotentialStore`
+  (`docs/guide.md`). The defaults leave results unchanged. `ExecOptions` grew, see "W53 M5" below.
+- A `PointPotentialStore` used with other points or another basis than in its first call throws `std::invalid_argument`. Since
+  #59 every exponent and coefficient of the basis counts, and |F| above 1e37 is computed in double precision.
+- **On your side:** recompile C++ code.
+
+---
+
+## W53 Q54 (memory of the ECP functions)
 
 - `ecp`, `ecp_gradient`, `ecp_hessian` and `ecp_deriv_atoms` free their angular tables when they return. Before, every
   thread kept them until `release_memory()`: 23 to 48 MB per thread for W(CO)6 / def2-TZVP, at most 64 MiB. Results are bit-identical.
@@ -45,7 +55,7 @@ all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code
 
 ---
 
-## W53 M6 (`RiExchange::exchange_response`, branch claude/w53-m6)
+## W53 M6 (`RiExchange::exchange_response`)
 
 - Additions only: `RiExchange::exchange_response`, `response_thread_bytes`, `response_buffer_bytes`: exchange of the response densities
   `C Y^T + Y C^T` of many perturbations, times `C` (`docs/guide.md`). C: `bite_ri_exchange_response`,
@@ -55,7 +65,7 @@ all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code
 
 ---
 
-## W53 Q52 (time limit for the file of `StoredJK::create_streaming`, branch claude/w53-q52)
+## W53 Q52 (time limit for the file of `StoredJK::create_streaming`)
 
 - Additions: `bite::StreamWrite` and an overload of `StoredJK::create_streaming` that takes it; C
   `bite_stored_jk_create_streaming_limited`. No limit is set by default; results and files are unchanged.
@@ -69,7 +79,7 @@ all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code
 
 ---
 
-## W53 M2 (`RiExchange`, branch claude/w53-m2-fixes)
+## W53 M2 (`RiExchange`)
 
 - Additions only: header `bite/ri_exchange.hpp` (included by `bite/bite.hpp`) with `RiExchange`, `RiExchangeOptions` and
   `RiExchangeStats`: RI exchange matrices from a stored B tensor, with screening per orbital (`docs/guide.md`). C:
@@ -94,7 +104,7 @@ all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code
 
 ---
 
-## W53 M5 (float blocks in `StoredJK`, branch claude/w53-m5-floatstore)
+## W53 M5 (float blocks in `StoredJK`)
 
 - `StoredJK` keeps blocks with `Q_P Q_Q <= 2^24 x threshold` in single precision by default
   (`ExecOptions::stored_precision = StoredPrecision::Mixed`). J and K change within the documented bound
@@ -160,7 +170,7 @@ Q27 and Q36 are already in GitHub main e19d112 (without this entry); Q33, Q35 an
 
 ---
 
-## W52 q29 (cross-review fixes, branch claude/w52-q29-xrevfix)
+## W52 q29 (cross-review fixes)
 
 Valid finite inputs give the same bits, except the portable clang build of the two per-atom 3c derivative drivers
 below.
@@ -179,7 +189,7 @@ below.
 
 ---
 
-## W52 q19 (robustness, branch claude/w52-q19-robust)
+## W52 q19 (robustness)
 
 Stricter validation only; valid inputs give the same bits.
 
@@ -195,7 +205,7 @@ Stricter validation only; valid inputs give the same bits.
 
 ---
 
-## Not yet released (after 808ff6a)
+## Between 808ff6a and the entries above (December 2026, W51 and W52)
 
 - **`contract_point_potential_gradient` (with and without a `PointPotentialPlan`) now honours
   `ExecOptions::screening`** (issue #42; it was ignored and every shell pair was evaluated at every point). With the
@@ -486,4 +496,4 @@ Additions only: `bite/grid.hpp` (`ao_values`, `ao_nbf`, `ao_shell_radii`, `ao_nc
 
 ## Before c1e33ca (tag `speed-4` and the commits up to f6c8b29)
 
-The state described in `REPORT.md` and `docs/guide.md`; no consumer outside the test suite existed.
+The state described in `docs/history/report-2026-11-26.md` and `docs/guide.md`; no consumer outside the test suite existed.

@@ -16,7 +16,7 @@ Windows, one run:
     tools\run_bench.ps1 -Label <name> [-BuildDir ..] [-Suite <list>] [-Pin <cpu>] [-Quick] [-Filter <text>]
 
 The script builds `bite_bench` (it sets `BITE_BUILD_BENCH=ON` in the build directory's cache), runs it and
-writes `bench/results/<name>.json`; `py -3.11 tools\compare_bench.py new.json old.json` compares two runs.
+writes `bench/results/<name>.json`; `py -3 tools\compare_bench.py new.json old.json` compares two runs.
 
 Linux or a Slurm node, repeated rounds until a deadline (pins the single-thread suites to the first CPU of the
 job's allowed set):

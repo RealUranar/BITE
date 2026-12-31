@@ -212,12 +212,14 @@ bite derivative tests build the erfc reference as `libcint(0) - libcint(erf)`.)
 ## 5. What exists on one side only
 
 **libcint has, bite does not** (as of this writing): spinor (two-component) integrals and
-all `_spinor` functions; relativistic and spin-orbit operators (`sp`, `spsp`, `spnucsp`, Gaunt/Breit, ...); second and higher
-derivatives (`ipip`, `ipvip`, ...), mixed derivatives, derivatives of multipoles that libcint offers beyond the first;
-magnetic-field / GIAO / NMR / EFG operators (`ig`, `a01gp`, ...); F12, Slater/Yukawa-type two-electron operators and other
-non-Coulomb kernels (only `1/r`, erf and erfc here); `int1e_grids` (potential on a grid) and ECP integrals;
-complex-valued integrals. (libcint's README lists lower angular-momentum limits for derivatives and
-for the four-index classes than bite's `l <= 10` / `l <= 9` for derivatives.)
+all `_spinor` functions; relativistic and spin-orbit operators (`sp`, `spsp`, `spnucsp`, Gaunt/Breit, ...) except `pnucp`;
+second derivatives as tensors (`ipip`, `ipvip`, ...: bite gives them contracted to nuclear Hessians, `hessians.hpp`, signs and
+the matching libcint integrals in [conventions.md](conventions.md#6-derivative-conventions)) and all higher ones;
+magnetic-field / GIAO / NMR operators (`ig`, `a01gp`, ...); F12, Slater/Yukawa-type two-electron operators and other
+non-Coulomb kernels (only `1/r`, erf and erfc here); complex-valued integrals, except the overlap with plane waves
+(`fourier.hpp`). `int1e_grids` corresponds to `point_potential`, the ECP integrals of PySCF's libcint extension to `ecp`.
+(libcint's README lists lower angular-momentum limits for derivatives and
+for the four-index classes than bite's `l <= 10`, `l <= 9` for first and `l <= 8` for second derivatives.)
 
 **bite has, libcint does not:** nuclear attraction for any number of arbitrary (also negative) point charges in one
 call (libcint: one `rinv` call per charge, or the nuclei of `atm`); density-fitting drivers (`DensityFitter`

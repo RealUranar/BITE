@@ -5,7 +5,7 @@ Contents: [1 Building](#1-building-and-configuration) - [2 Using it](#2-using-bi
 [5 Operators](#5-operators-and-parameters) - [6 Screening](#6-screening) - [7 Threading](#7-threading) -
 [8 Derivatives](#8-derivatives) - [9 Packed / pair outputs](#9-packed-and-pair-list-outputs) -
 [10 Error handling](#10-error-handling) - [11 Memory](#11-memory-and-practical-limits) - [12 Accuracy](#12-accuracy) -
-[13 How it works](#13-how-it-works) - [14 Further classes](#14-further-integral-classes-c-only)
+[13 How it works](#13-how-it-works) - [14 Grids and further drivers](#14-grid-evaluation-and-further-integral-drivers)
 
 The exact definitions (basis functions, orderings, signs, layouts) are in [conventions.md](conventions.md);
 coming from libcint: [migrating_from_libcint.md](migrating_from_libcint.md). Everything below was run;
@@ -41,6 +41,7 @@ builds `bite.dll`/`libbite.so` instead (section 1.1). Tests and verification: [v
 | `BITE_BUILD_SHARED` | `OFF` (`BUILD_SHARED_LIBS` if set) | shared library, see section 1.1. |
 | `BITE_BUILD_TESTS` | `ON` (`OFF` as a subproject) | unit, property, golden and (if available) libcint-reference tests, plus the `install.consumer` test that installs the tree and builds + runs the C and C++ examples (and the Fortran one, when the C++ compiler is GCC or Intel and CMake finds a Fortran compiler; it links with the C++ compiler, so the two must share a toolchain) against it. |
 | `BITE_BUILD_BENCH` | `OFF` | `bite_bench` (compares against libcint); run it with `tools\run_bench.ps1`, results in [benchmarks.md](benchmarks.md). |
+| `BITE_BUILD_FUZZ` | `OFF` | `bite_fuzz`, a libFuzzer harness of the C API (clang only; compile flags in `CMakeLists.txt`, see [robustness.md](robustness.md#6-tests-and-fuzzing)). |
 | `BITE_WITH_LIBCINT_REF` / `LIBCINT_SOURCE_DIR` | `ON` on Windows, `OFF` elsewhere and as a subproject; `LIBCINT_SOURCE_DIR`: a libcint checkout | builds libcint **for the tests and benchmarks only** (`cint_ref`, the `ref.*` tests); the library never links or calls libcint. Without a checkout the configure step downloads the libcint version the tests were written against (github.com/RealUranar/libcint at a fixed commit: libcint 6.1.3 with a header that compiles with clang-cl; needs git and network). Set `OFF` to skip the reference tests. |
 | `BITE_ENV_PREFIX` | `<source>/.mambaenv/env`; empty as a subproject | prefix of MKL / Intel OpenMP. Empty: both are taken from the parent project (section 2). |
 
@@ -464,8 +465,8 @@ Library threads are OpenMP threads (`BITE_OPENMP` != `OFF`).
 
 ## 8. Derivatives
 
-First derivatives with respect to centre coordinates, all classes (`derivatives.hpp`). Signs and layouts are
-in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
+First derivatives with respect to centre coordinates, all classes (`derivatives.hpp`), and nuclear Hessians and per-atom
+derivative matrices (`hessians.hpp`, `ecp.hpp`; further down). Signs and layouts are in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
 
 * `d/dA` of a function centre (or point-charge position), **not** the electron gradient: **`d/dA = - libcint ip`**.
 * Whole tensors, "ip1" form (derivative with respect to the centre of the first function index):
@@ -506,8 +507,8 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   helpers (total derivatives with respect to atom positions through `Shell::atom`, both triangles of a weight matrix
   used as given), shells `l <= 8`. Every result is exactly symmetric, its row sums over the atoms vanish to rounding
   when every centre is on an atom (not for `multipole_hessian`, whose origin is fixed), and it is bit-identical for
-  every thread count. No screening (`opt.screening` is
-  ignored). Each has a C entry point `bite_<name>_hessian` with the arguments of the matching `bite_<name>_gradient`
+  every thread count. Only the three- and four-centre
+  Coulomb Hessians use `opt.screening` (below), the others ignore it. Each has a C entry point `bite_<name>_hessian` with the arguments of the matching `bite_<name>_gradient`
   and `nout >= 9 natom^2`. Costs are in units of the matching gradient (`docs/benchmarks.md`, a 5-point finite
   difference needs 12 natom gradients); each is checked against 5-point finite differences of the gradient and
   against libcint's second-derivative integrals (`docs/verification.md`).
@@ -717,7 +718,8 @@ in [conventions.md](conventions.md#6-derivative-conventions); the essentials:
   `bite_coulomb_4c_gradient` for the basis and atoms, `ndens`, `D`, `atoms[natoms_list]`, `J` / `K` or NULL with
   their capacities).
 
-  The RI-J/K Hessians and `ri_jk_deriv` are planned (conventions.md section 6). A one-electron energy Hessian at
+  A complete RI-J/K Hessian also needs the response of the metric; BITE has no driver that assembles it
+  ([#17](https://github.com/RealUranar/BITE/issues/17)), only the integral parts above. A one-electron energy Hessian at
   frozen `D` and `W`, and a batch of CPHF right-hand-side matrices:
 
 ```cpp
@@ -1056,9 +1058,9 @@ unless you convert the coefficients (migration guide).
 * erfc (omega-attenuated, negative omega) 2c / 3c / 4c integrals lose accuracy for a diffuse function against a tight
   one at total angular momentum ltot >= 8 (up to 3e-4 relative to the block maximum in synthetic worst cases). Real
   def2 / aug-cc / cc-pVnZ and fitting bases are not affected (<= 1.1e-13 at |omega| <= 0.5, <= 8e-13 at omega = 1).
-  Design notes: audit Q39_ERFC.md; pinned by the LIMIT_ cases in the accuracy tests, which must keep passing.
+  Details: [verification.md](verification.md#known-limitations); pinned by the LIMIT_ cases in `unit.test_erfc_accuracy`.
 * coulomb_4c_hessian, quartets (ab|ab) on two atoms: the J contribution deviates by about 7.6e-13 on elements of size
-  about 2e-15 (absolute about 1.5e-27); no effect on any Hessian element of relevant size (audit Q36_HESS4C_FIX.md).
+  about 2e-15 (absolute about 1.5e-27); no effect on any Hessian element of relevant size.
 
 ## 13. How it works
 
@@ -1094,7 +1096,8 @@ unless you convert the coefficients (migration guide).
 ## 14. Grid evaluation and further integral drivers
 
 The C ABI in `bite.h` covers the grid values and radii, point potentials (also through a plan,
-`bite_point_potential_plan_*`), ECPs, `pnucp`, B tensors, stored J/K and the four-centre gradient. The C++ headers
+`bite_point_potential_plan_*`, or a grid, `bite_point_potential_grid_*`), ECPs, `pnucp`, B tensors, RI exchange, stored J/K and
+the four-centre gradient. Rows marked (C++) and the gradient of the point potentials have no C function. The C++ headers
 describe layouts, signs, screening and limits.
 
 | header | functions | computes |
@@ -1105,9 +1108,11 @@ describe layouts, signs, screening and limits.
 | `point_potential.hpp` | `contract_point_potential_hessian` | Electronic electric-field gradient for a single AO density. Output is `[point][xx,xy,xz,yy,yz,zz]`. Projects the density once per shell pair and contracts directly in the Hermite basis. |
 | `point_potential.hpp` | `contract_point_potential_gradient` | Analytic integral contribution to the COSX gradient for two grid-by-AO factors. Returns the basis-centre response by atom and the operator response by point. Screens by `opt.screening` like `contract_point_potential` (see below). |
 | `point_potential.hpp` | `PointPotentialPlan` | The shell-pair data of `point_potential`, `contract_point_potential` and `contract_point_potential_gradient`, built once per basis for many calls with few points each (see below). Overloads taking the plan instead of the basis give bit-identical results. |
+| `point_potential.hpp` | `PointPotentialGrid` | A fixed set of points whose potentials are kept between calls, for the same grid in every SCF iteration (see below); bit-identical to the plan call. |
+| `point_potential.hpp` | `PointPotentialStore`, `ExecOptions::single_below` (C++) | Single-precision evaluation of small contributions, and potentials kept as 16-bit integers (see below); not exact. |
 | `relativistic.hpp` | `pnucp` | `sum_x <d_x mu\| V_nuc \|d_x nu>` for spin-free X2C-1e (libcint's `int1e_pnucp`); `l <= 9` |
 | `relativistic.hpp` | `pnucp_deriv_atoms`, `pnucp_gradient` | first derivatives of `pnucp` with respect to atom positions (functions and charges of the atom move): per-atom matrices or contracted with a density (section 8); `l <= 8` |
-| `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files) and their nuclear gradient |
+| `ecp.hpp`, `basis_io.hpp` | `ecp`, `ecp_gradient`, `ecp_deriv_atoms`, `ecp_hessian`; `load_gaussian94_ecp`, `make_ecp` | semi-local effective core potentials (Stuttgart-Cologne / def2 type, read from Gaussian94 files), their nuclear gradient, per-atom derivative matrices and Hessian (section 8) |
 | `stored_jk.hpp` | `StoredJK::bytes_needed`, `create`, `contract`, `save`, `load`; `min_stream_buffer_bytes`, `open_streaming`, `create_streaming` | the unique `(ab\|cd)` stored once, then `J` / `K` for any number of densities with the semantics of `build_jk`; for small molecules with many Fock builds. The streaming forms keep the values in a file and read them back on every `contract` with at most `buffer_bytes` in memory (bit-identical results), for tensors larger than RAM. Small blocks are kept as float (section 11.3) |
 | `density_fitting.hpp` | `DensityFitter::b_tensor_packed`, `b_tensor_pairs` | `B = X (ab\|P)` with `X` the inverse square root of the metric, for RI-MP2 / RI-K style codes |
 | `derivatives.hpp` | `coulomb_4c_gradient` | gradient of `J`- and `K`-type four-centre energies from density pairs, without the derivative tensor |

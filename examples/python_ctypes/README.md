@@ -15,7 +15,7 @@ By hand (Python 3.8+), from the source directory:
 `BITE_DLL_DIRS` lists directories to add with `os.add_dll_directory` (here the one with `libiomp5md.dll`;
 since Python 3.8 dependent DLLs are not searched on `PATH`). On Linux/macOS build with
 `-DBITE_BUILD_SHARED=ON` and pass `libbite.so` / `libbite.dylib`
-(`python3 examples/python_ctypes/bite_water.py build/<dir>/libbite.so data/basis`; run on Linux with clang 22 and Python 3.9, 70/70 shared-build tests; macOS not run yet).
+(`python3 examples/python_ctypes/bite_water.py build/<dir>/libbite.so data/basis`; run on Linux with clang 22 and Python 3.9; not run on macOS yet).
 
 Output (ctest checks the last line):
 

@@ -4,12 +4,11 @@ Ledger of code that is correct and tested but was written without a speed pass, 
 Every new feature gets an entry here in the same change that adds it; an entry is removed (or moved to
 "Done") only with a benchmark result in `bench/results/` and a line in `docs/benchmarks.md`.
 In the source the same places carry a comment starting with `shortcut:`.
-Since 2026-11-30 each open row with a next step is also a GitHub issue (label `performance`): rows 3 (#30),
-4/6 (#24), 8 (#29), 9 (#25), 10 (#26), 11/12 (#27), 13 (#28), 15 (#19, done), 16 (#18, done), K1/K2 (#21), K3 (#20),
-K4 (#22), K5 (#23), 22 (#31).
+The issues made from these rows on 2026-11-30 (#18 to #31) are all closed; #17 (RI Hessians) is the only open one about code. The
+rows stay as a record of what was tried and what is left.
 
-Benchmark rules are in `HANDOVER.md` section 9: idle machine, same-sitting A/B, tests never compare wall time.
-Numbers in `REPORT.md` are from the first machine and are not comparable with runs on the second one.
+Benchmark rules are in [STATUS.md](STATUS.md#benchmark-rules). Numbers in `docs/history/report-2026-11-26.md` are from the first
+machine and are not comparable with runs on the second one.
 
 ## Where the consumer spends bite time (SCF library profile, 2026-11-26, INDICATIVE: loaded machine, 8 threads, def2-SVP, n = 3)
 
@@ -185,7 +184,7 @@ Found on the way, open:
 | 53 | `src/drivers/ri_exchange.cpp` `RiExchange::exchange_response` (RI-K of response densities `C Y^T + Y C^T`, times `C`) | W53 M6, 2026-12-30: new driver. `C` half-transformed once per call and pass, each row of B gathered once for several perturbations, `K C` formed without `K` (6 nbf R^2 instead of 2 nbf^2 R operations per Q), result tiles with one task per pass (thread-independent bits). Densities with more columns than about nbf / 3 go through S = B Y (B C)^T, 2 nbf^2 R per Q (operation counts, `through_k`) | 16 threads, `docs/benchmarks.md` 2026-12-30: 18.0 ms per product for glycine-3 (full K 22.6), 196 ms for sucrose (269); whole RI-JK Hessian with the DUSK patches 0.78 of the time for both | open: below 100 functions the way through K already pays from about nbf / 4 columns (decane STO-3G, 24 of 72: 0.76), the rule stays with the operation counts; no screening (a response has no natural scale; a bound relative to each `Y` was not studied); buffers below 64 MB cost up to 1.8 (glycine-3) and 1.5 (sucrose) of the time | 2026-12-30 |
 | 54 | 8-lane AVX-512 copies of the four-centre kernels (`simd::width` = 8) | W53 M7, 2026-12-31: **measured, not done.** Prototype with 512-bit lanes in all kernel sources, aligned buffers and 512-bit register tiles, and a second one with AVX-512 instructions on 256-bit vectors | `docs/benchmarks.md` (W53 M7), Xeon 8160, ratio to AVX2: `build_jk` J+K 0.97 to 1.07 at 16 threads, 0.90 and 0.95 at 1 thread; 4c gradient 1.03 to 1.08 at 16 threads; 256-bit variant 0.95 to 0.98 | Below the limit of 12 %. Open: the point potential gains (0.81 to 0.93), as a separate item; other CPUs (Ice Lake and later, Zen 4 / 5) not measured | 2026-12-31 |
 
-## Known from the first machine (measured there, see `REPORT.md` and `docs/benchmarks.md`)
+## Known from the first machine (measured there, see `docs/history/report-2026-11-26.md` and `docs/benchmarks.md`)
 
 | # | Code | Finding | Likely next step |
 |---|---|---|---|

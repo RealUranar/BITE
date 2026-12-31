@@ -1,5 +1,5 @@
 """Build the artifact page from REPORT.md and template.html.
-usage: py -3.11 build_report.py <REPORT.md> <template.html> <out.html>
+usage: py -3 build_report.py <docs/history/report-2026-11-26.md> <template.html> <out.html>
 """
 import html
 import re
