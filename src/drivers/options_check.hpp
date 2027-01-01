@@ -6,6 +6,7 @@
 //   omega      finite and |omega| <= bite::max_abs_omega, else std::invalid_argument (NaN, +-inf and overflowing
 //              values used to give all-zero Coulomb integrals without an error)
 //   threshold  NaN rejected when screening is enabled; <= 0 and +inf keep their documented meaning "screening off"
+//   far_field  < 1 and not NaN where the far field can be used (1 or more is no accuracy); <= 0 means "off"
 //   nthreads   <= bite::max_nthreads, else std::invalid_argument (libomp aborts the process when it cannot create
 //              the threads); also checked in drv::resolve_threads, which every threaded loop passes
 #pragma once
@@ -68,7 +69,14 @@ inline void check_screening(const Screening& s, const char* where) {
     throw_bad_threshold(where);
 }
 
-/// All three: a Coulomb-class driver that screens.
+/// ExecOptions::far_field of the density-fitted Coulomb drivers.
+inline void check_far_field(double far_field, const char* where) {
+  if (!(far_field < 1)) [[unlikely]]
+    throw std::invalid_argument(std::string(where) + ": far_field = " + std::to_string(far_field) +
+                                " is invalid; it is a relative accuracy below 1 (<= 0: off)");
+}
+
+/// omega, screening and nthreads: a Coulomb-class driver that screens.
 inline void check_exec(const ExecOptions& opt, const char* where) {
   check_omega(opt.omega, where);
   check_screening(opt.screening, where);

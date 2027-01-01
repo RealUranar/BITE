@@ -24,12 +24,14 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "core/result_buffer.hpp"
 #include "drivers/contracted_detail.hpp"
+#include "drivers/far_field.hpp"
 #include "drivers/jaux_screen.hpp"
 #include "drivers/parallel.hpp"
 #include "drivers/options_check.hpp"
@@ -87,6 +89,8 @@ struct Contract3 {
   kernel::JAuxSet jset;               // Coulomb: J-engine tables (build_jset)
   std::vector<double> qx, wx;         // Q_P and min(1, w_P) in jset order (screening)
   std::vector<size_t> lgrp;           // l groups of jset: [lgrp[g], lgrp[g + 1])
+  std::unique_ptr<FarField> far;      // Coulomb with opt.far_field, else null
+  std::vector<FarField::Place> place;  // with far: of every kept pair
 
   Contract3(const Shells& o, const Shells& x, FitMetric m, Mode md, const ExecOptions& op, size_t ndv, const double* inp)
       : O(o), X(x), metric(m), mode(md), opt(op), tau(screen_threshold_finite(op, inp, md == Mode::Gamma ? ndv * o.nbf * o.nbf : ndv * x.nbf)), nd(ndv), in(inp) {
@@ -190,6 +194,22 @@ struct Contract3 {
       qab.push_back(qall[p]);
     }
     if (metric == FitMetric::Coulomb) build_jset(scr);
+    if (metric == FitMetric::Coulomb && opt.omega == 0 && opt.far_field > 0) far = std::make_unique<FarField>(O, jset, opt.far_field, nt);
+    if (far && !far->on()) far.reset();
+    if (!far) return;
+    place.resize(pairs.size());
+    parallel_for(pairs.size(), nt, [&](size_t r, ThreadState&) { place[r] = far->place(pairs[r]); });
+    // by centre and class (pairs without one last): a chunk holds the moments and the near shells of a few
+    std::vector<size_t> by(pairs.size());
+    std::iota(by.begin(), by.end(), size_t{0});
+    const auto key = [&](size_t r) { return place[r].cls < 0 ? far->centres() * FarField::kClasses : place[r].at * size_t{FarField::kClasses} + place[r].cls; };
+    std::stable_sort(by.begin(), by.end(), [&](size_t a, size_t b) { return key(a) < key(b); });
+    const auto sorted = [&](auto& v) {
+      auto w = v;
+      for (size_t r = 0; r < by.size(); ++r) w[r] = v[by[r]];
+      v = std::move(w);
+    };
+    sorted(pairs), sorted(wpair), sorted(qab), sorted(place);
   }
 
   /// J-engine auxiliary tables, once per call: the shells in J-engine order (jorder) as a kernel::JAuxSet,
@@ -272,10 +292,17 @@ struct Contract3 {
   /// into jset; returns their number. Array from st.ws (caller's scope). Gamma: the survivors of an l group
   /// are a prefix of it (Q_P descending; (qab Q_P) w is monotone in Q_P), so the scan stops at the first
   /// shell that fails.
-  size_t aux_sel(size_t r, ThreadState& st, std::uint32_t*& sel) const {
-    const size_t n = jset.size();
+  /// near: the shells that are not in the far field of the pair (null: all).
+  size_t aux_sel(size_t r, ThreadState& st, std::uint32_t*& sel, const std::vector<std::uint32_t>* near) const {
+    const size_t n = near ? near->size() : jset.size();
     sel = reinterpret_cast<std::uint32_t*>(st.ws.alloc(n / 2 + 1));
     size_t m = 0;
+    if (near) {
+      const double w = mode == Mode::Gamma ? std::min(1.0, wpair[r]) : 1.0;
+      for (std::uint32_t t : *near)
+        if (const double v = mode == Mode::J && tau > 0 ? wx[t] : w; tau <= 0 || (v != 0.0 && aux_block_kept(qab[r], qx[t], v, tau))) sel[m++] = t;
+      return m;
+    }
     if (tau <= 0.0) {
       for (size_t t = 0; t < n; ++t) sel[m++] = static_cast<std::uint32_t>(t);
       return m;
@@ -296,6 +323,18 @@ struct Contract3 {
     }
     return m;
   }
+
+  /// The near shells of consecutive pairs with the same place
+  struct NearList {
+    const Contract3& c3;
+    FarField::Place at{};
+    std::vector<std::uint32_t> list{};
+    const std::vector<std::uint32_t>* operator()(size_t r) {
+      if (!c3.far || c3.place[r].cls < 0) return nullptr;
+      if (at != c3.place[r]) c3.far->near(at = c3.place[r], list);
+      return &list;
+    }
+  };
 
   void run_gamma(double* gamma) const {
     const size_t n = O.nbf, naux = X.nbf;
@@ -359,8 +398,12 @@ struct Contract3 {
     const std::vector<size_t> cb = chunks(kFoldChunks);
     const size_t nchunk = cb.size() - 1;
     OrderedFold fold(nchunk, nd * naux, gamma);
+    // the moments of a chunk's pairs: [centre, from that of its first pair][d][class]
+    constexpr size_t kMoments = FarField::kClasses * FarField::kLen;
+    std::vector<std::vector<double>> moments(far ? nchunk : 0);
     parallel_tasks(nchunk, opt.nthreads, [&](size_t c, ThreadState& st) {
       double* buf = fold.acquire();
+      NearList near{*this};
       for (size_t r = cb[c]; r < cb[c + 1]; ++r) {
         const PairIJ pr = pairs[r];
         const ShellView& sa = O.v[pr.i];
@@ -369,8 +412,9 @@ struct Contract3 {
         const bool diag = pr.i == pr.j;
         Workspace::Scope scope(st.ws);
         std::uint32_t* sel = nullptr;
-        const size_t nl = aux_sel(r, st, sel);
-        if (nl == 0) continue;
+        const size_t nl = aux_sel(r, st, sel, near(r));
+        const bool expand = far && place[r].cls >= 0;
+        if (nl == 0 && !expand) continue;
         const kernel::ShellPairData cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
         if (cpd.nprim == 0) continue;
         // pair density Dp[d][row]: D_ab + D_ba off the diagonal (both orders of the pair), D_ab on it
@@ -386,11 +430,26 @@ struct Contract3 {
         const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
         double* Dh = st.ws.alloc(nd * ldh);
         kernel::hermite_density(cpd, nd, Dp, ldh, Dh);
-        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, jset, std::span<const std::uint32_t>(sel, nl), naux, opt.omega,
-                                 st.ws, buf);
+        if (nl > 0)
+          kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, jset, std::span<const std::uint32_t>(sel, nl), naux, opt.omega,
+                                   st.ws, buf);
+        if (!expand) continue;
+        const size_t at = (place[r].at - place[cb[c]].at) * nd * kMoments;
+        if (moments[c].size() <= at) moments[c].resize(at + nd * kMoments);
+        for (size_t d = 0; d < nd; ++d)
+          far->add_moments(cpd, place[r], Dh + d * ldh, &moments[c][at + d * kMoments + place[r].cls * FarField::kLen]);
       }
       fold.submit(c, buf);
     });
+    if (!far) return;
+    std::vector<double> M(far->centres() * kMoments);
+    for (size_t d = 0; d < nd; ++d) {
+      std::fill(M.begin(), M.end(), 0.0);
+      for (size_t c = 0; c < nchunk; ++c)
+        for (size_t a = 0; a * nd * kMoments < moments[c].size(); ++a)
+          for (size_t i = 0; i < kMoments; ++i) M[(place[cb[c]].at + a) * kMoments + i] += moments[c][(a * nd + d) * kMoments + i];
+      far->density(M.data(), gamma + d * naux);
+    }
   }
 
   /// J through the J-engine: the Hermite potential Vh of every pair is accumulated over all surviving
@@ -401,7 +460,10 @@ struct Contract3 {
     const std::vector<size_t> cb = chunks();
     // the coefficients folded into the auxiliary kets once per call, not per (pair, auxiliary shell)
     const kernel::JCoefFold fold = kernel::fold_jcoef(jset, nd, in, naux);
+    std::vector<std::vector<double>> local;
+    for (size_t d = 0; far && d < nd; ++d) local.push_back(far->potential(in + d * naux));
     parallel_tasks(cb.size() - 1, opt.nthreads, [&](size_t c, ThreadState& st) {
+      NearList near{*this};
       for (size_t r = cb[c]; r < cb[c + 1]; ++r) {
         const PairIJ pr = pairs[r];
         const ShellView& sa = O.v[pr.i];
@@ -411,15 +473,19 @@ struct Contract3 {
         double* acc = st.ws.alloc(nd * drow);
         std::fill(acc, acc + nd * drow, 0.0);
         std::uint32_t* sel = nullptr;
-        const size_t nl = aux_sel(r, st, sel);
-        if (nl > 0) {
+        const size_t nl = aux_sel(r, st, sel, near(r));
+        const bool expand = far && place[r].cls >= 0;
+        if (nl > 0 || expand) {
           const kernel::ShellPairData cpd = kernel::make_shell_pair_data(sa, sb, O.ang, st.ws);
           if (cpd.nprim > 0) {
             const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
             double* Vh = st.ws.alloc(nd * ldh);
             std::fill(Vh, Vh + nd * ldh, 0.0);
-            kernel::coulomb_3c_jpot(cpd, nd, in, naux, jset, fold, std::span<const std::uint32_t>(sel, nl), opt.omega,
-                                    st.ws, Vh, ldh, acc);
+            if (nl > 0)
+              kernel::coulomb_3c_jpot(cpd, nd, in, naux, jset, fold, std::span<const std::uint32_t>(sel, nl), opt.omega,
+                                      st.ws, Vh, ldh, acc);
+            for (size_t d = 0; expand && d < nd; ++d)
+              far->add_potential(cpd, place[r], &local[d][(place[r].at * FarField::kClasses + place[r].cls) * FarField::kLen], Vh + d * ldh);
             kernel::hermite_apply(cpd, nd, Vh, ldh, acc);
           }
         }
@@ -497,7 +563,7 @@ drv::ThreadNeed contract_need(const Basis& orb, const Basis& aux, const ExecOpti
 
 void contract_3c_density(const Basis& orb, const Basis& aux, FitMetric metric, std::size_t ndens, const double* D,
                          double* gamma, const ExecOptions& opt) {
-  if (metric == FitMetric::Coulomb) drv::check_omega(opt.omega, "bite::contract_3c_density");
+  if (metric == FitMetric::Coulomb) drv::check_omega(opt.omega, "bite::contract_3c_density"), drv::check_far_field(opt.far_field, "bite::contract_3c_density");
   drv::check_screening(opt.screening, "bite::contract_3c_density");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);
@@ -529,7 +595,7 @@ std::vector<double> contract_3c_density(const Basis& orb, const Basis& aux, FitM
 
 void contract_3c_coefficients(const Basis& orb, const Basis& aux, FitMetric metric, std::size_t nvec, const double* c,
                               double* J, const ExecOptions& opt) {
-  if (metric == FitMetric::Coulomb) drv::check_omega(opt.omega, "bite::contract_3c_coefficients");
+  if (metric == FitMetric::Coulomb) drv::check_omega(opt.omega, "bite::contract_3c_coefficients"), drv::check_far_field(opt.far_field, "bite::contract_3c_coefficients");
   drv::check_screening(opt.screening, "bite::contract_3c_coefficients");
   const Shells O(orb), X(aux);
   require_same_angular(O, X);

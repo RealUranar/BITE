@@ -1359,7 +1359,7 @@ The block is skipped if $B_{abP} < \tau$ or $B_{abP}\,w < \tau$, i.e. if $B_{abP
 
 **Code.**
 
-Source: `src/drivers/contracted_3c.cpp` lines 227–234
+Source: `src/drivers/contracted_3c.cpp` lines 251–258
 ```cpp
   /// Is block (pair r, auxiliary shell k) computed?
   bool compute_block(size_t r, size_t k, const drv::PairEnvelope& pe) const {
@@ -1782,7 +1782,7 @@ $V^h$ is accumulated over all surviving auxiliary shells of the pair and mapped 
 
 The driver side of $\gamma$ (one pair):
 
-Source: `src/drivers/contracted_3c.cpp` lines 372–386
+Source: `src/drivers/contracted_3c.cpp` lines 420–435
 ```cpp
         // pair density Dp[d][row]: D_ab + D_ba off the diagonal (both orders of the pair), D_ab on it
         double* Dp = st.ws.alloc(nd * drow);
@@ -1797,8 +1797,9 @@ Source: `src/drivers/contracted_3c.cpp` lines 372–386
         const size_t ldh = static_cast<size_t>(cpd.nprim) * static_cast<size_t>(cpd.nherm);
         double* Dh = st.ws.alloc(nd * ldh);
         kernel::hermite_density(cpd, nd, Dp, ldh, Dh);
-        kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, jset, std::span<const std::uint32_t>(sel, nl), naux, opt.omega,
-                                 st.ws, buf);
+        if (nl > 0)
+          kernel::coulomb_3c_jdens(cpd, nd, Dh, ldh, Dp, jset, std::span<const std::uint32_t>(sel, nl), naux, opt.omega,
+                                   st.ws, buf);
 ```
 
 `sel` holds the surviving auxiliary shells of the pair (section 5.1) as indices into `jset`, sorted by $l$, because the kernel groups shells of equal $l$ into chunks that share one $R$ table set-up. `jset` (`kernel::JAuxSet`, `build_jset`) is built once per call: $l$, kind (batched / AO block / empty) and slot offsets per shell, exponent, centre and $w/q$ per primitive slot, all contiguous, so the per-pair set-up reads these arrays instead of every shell's pair data (a run of consecutive shells is used in place, other selections are gathered). With screening, $\gamma$ orders each $l$ group by $Q_P$ descending: the shells a pair keeps are then a prefix of every group and `aux_sel` stops at the first one that fails (the same decisions as `compute_block`; every $\gamma$ element depends only on its own shell, so the order does not change any bit). $J$ keeps `xorder`, because $V^h$ accumulates in list order. `buf` is the chunk's $\gamma$ buffer of the ordered fold (`kFoldChunks` = 256 chunks; fewer than for $J$ because every chunk folds a whole $\gamma$-sized buffer). Because $D^p$ uses $D_{\mu\nu} + D_{\nu\mu}$, a non-symmetric $D$ gives exactly the result of $(D + D^T)/2$.

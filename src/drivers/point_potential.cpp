@@ -1126,27 +1126,34 @@ inline void prefetch(const void* p, size_t bytes) {
 }
 
 
-// G = contract_point_potential of one density, omega = 0, screening on and F finite (the caller checks): run() with
+// G = contract_point_potential of one density, omega = 0, screening on: run() with
 //   - points kept in groups of kGroup, so that the digestion runs over whole vectors,
 //   - primitive pairs left out whose bound in the block is below kPrimFrac tau,
 //   - the point-charge formula for the primitive pairs far from the whole block,
 //   - single precision for the pairs whose bound in the block is below opt.single_below.
 // The screening of (pair, block) and (pair, point) is that of run(), rounded towards keeping. Every block is one task
 // summed in pair order: the result does not depend on the thread count.
-void run_mixed(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt,
+// False, nothing done: a non-finite F or point or an F near the largest float.
+bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt,
                const Plan* plan, double tau) {
   std::optional<Shells> own_shells;
   const Shells& S = plan ? plan->S : own_shells.emplace(basis);
   const size_t n = S.nbf, ns = S.size(), nblk = (npts + kBlock - 1) / kBlock;
+  // F and out are larger than the caches (gigabytes for 200 atoms): as few passes over them as possible
   std::vector<double> fblk(nblk, 0.0);
   drv::parallel_for(nblk, opt.nthreads, [&](size_t b, ThreadState&) {
-    const size_t g0 = b * kBlock * n, g1 = std::min(npts, (b + 1) * kBlock) * n;
-    std::fill(out + g0, out + g1, 0.0);
+    const size_t g0 = b * kBlock, g1 = std::min(npts, g0 + kBlock);
     double fm = 0.0;
-    for (size_t k = g0; k < g1; ++k) fm = std::max(fm, std::fabs(F[k]));
-    fblk[b] = fm;
+    bool ok = true;
+    for (size_t k = 3 * g0; k < 3 * g1; ++k) ok &= std::fabs(pts[k]) <= std::numeric_limits<double>::max();
+    for (size_t k = g0 * n; k < g1 * n; ++k) ok &= std::fabs(F[k]) <= 1e37, fm = std::max(fm, std::fabs(F[k]));
+    fblk[b] = ok ? fm : std::numeric_limits<double>::infinity();
   });
   double fglob = *std::max_element(fblk.begin(), fblk.end());
+  if (std::isinf(fglob)) return false;
+  const auto clear = [&] {
+    drv::parallel_for(nblk, opt.nthreads, [&](size_t b, ThreadState&) { std::fill(out + b * kBlock * n, out + std::min(npts, (b + 1) * kBlock) * n, 0.0); });
+  };
   bool stored = false;  // with a store all pairs in one chunk (their data are in the plan)
 #if BITE_HERMITE_FLOAT
   // only when every pair is a candidate for the store (all in single precision) and no pair data are rebuilt per call
@@ -1168,6 +1175,7 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
   }
   const bool collect = store && store->collect;
   stored = store != nullptr;
+  if (stored) clear();
   // which blocks store in this call: all in the first one, later those with an F or a threshold beyond what their pairs cover
   std::vector<std::uint8_t> fillb(nblk, 0);
   struct Unfinished {  // a call that throws while it stores leaves its blocks empty, not half written
@@ -1264,7 +1272,7 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
   bool rest = !store || collect || any_fill;
   if (!rest)
     for (const Store::Block& sb : store->blk) rest |= !sb.all;
-  if (!rest) return;
+  if (!rest) return true;
   for (size_t b = 0; b < nblk; ++b)
     if (fillb[b]) fglob = std::max(fglob, static_cast<double>(*std::max_element(store->blk[b].cap.begin(), store->blk[b].cap.end())));
 #endif
@@ -1272,7 +1280,7 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
   // the shell pairs that matter anywhere, in natural order (listed by row in parallel), in chunks of bounded pair data
   std::vector<drv::Envelope> env(plan ? 0 : ns);
   for (size_t s = 0; s < env.size(); ++s) env[s] = drv::shell_envelope(S.v[s], S.ang);
-  std::vector<std::vector<PairInfo>> rows(ns);
+  std::vector<std::vector<PairInfo>> rows(ns);  // the list of 200 atoms has 26 MB
   drv::parallel_for(ns, opt.nthreads, [&](size_t i, ThreadState&) {
     for (size_t j = 0; j <= i; ++j) {
       const drv::PairEnvelope pe = plan ? plan->env[packed(i, j)] : drv::pair_envelope(env[i], env[j]);
@@ -1280,17 +1288,22 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
       rows[i].push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), pe});
     }
   });
-  std::vector<PairInfo> pairs;
+  std::vector<size_t> row0(ns + 1, 0);
+  for (size_t i = 0; i < ns; ++i) row0[i + 1] = row0[i] + rows[i].size();
+  const auto pairs = std::make_unique_for_overwrite<PairInfo[]>(row0[ns]);
+  drv::parallel_for(ns, opt.nthreads, [&](size_t i, ThreadState&) { std::copy(rows[i].begin(), rows[i].end(), &pairs[row0[i]]); });
   const size_t chunk_cap = g_chunk_doubles.load(std::memory_order_relaxed);
   std::vector<size_t> chunk{0};
-  size_t acc = 0;
+  size_t acc = 0, at = 0;
   for (const auto& row : rows)
     for (const PairInfo& p : row) {
-      pairs.push_back(p);
+      ++at;
       acc += sz(S.v[p.i].nprim * S.v[p.j].nprim * md::nherm(S.v[p.i].l + S.v[p.j].l)) * (S.dim[p.i] * S.dim[p.j] + 4);
-      if (acc >= chunk_cap && !stored) chunk.push_back(pairs.size()), acc = 0;
+      if (acc >= chunk_cap && !stored) chunk.push_back(at), acc = 0;
     }
-  if (chunk.back() != pairs.size()) chunk.push_back(pairs.size());
+  if (chunk.back() != at) chunk.push_back(at);
+  const bool once = chunk.size() == 2 && !stored;
+  if (!once && !stored) clear();
 
   const double ptau = kPrimFrac * tau;
   for (size_t c = 0; c + 1 < chunk.size(); ++c) {
@@ -1346,7 +1359,7 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
       const size_t g0 = b * kBlock, nb = std::min(npts, g0 + kBlock) - g0;
       const size_t nbp = (nb + kGroup - 1) / kGroup * kGroup;  // the block in whole groups (padding: last point, F = 0)
       // F and G of the block transposed to [function][point]: the per-pair products run along the points
-      double *Ft = ws.alloc_zero(n * nbp), *Gt = ws.alloc_zero(n * nbp);
+      double *Ft = ws.alloc_zero(n * nbp), *Gt = nullptr;  // Gt: once a pair needs double precision
       for (size_t i = 0; i < nb; ++i)
         for (size_t f = 0; f < n; ++f) Ft[f * nbp + i] = F[(g0 + i) * n + f];
       // screening: max |F| per shell and point, its maximum over the block, the points and a sphere around them
@@ -1454,6 +1467,9 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
         sb_->a.reset(new std::int16_t[8 * size_t{sb_->r0.back()}]), sb_->scale.reset(new float[sb_->r0.back()]);
       }
 #endif
+      bool dbl = !BITE_HERMITE_FLOAT;
+      for (const Kept& k : kept) dbl |= !k.sp || pd[k.q]->L > kPrimL;
+      if (dbl) Gt = ws.alloc_zero(n * nbp);
       for (size_t e = 0; e < kept.size(); ++e) {
         if (e + 12 < kept.size()) prefetch(pd[kept[e + 12].q], sizeof(kernel::ShellPairData));
         if (e + 4 < kept.size()) {
@@ -1547,11 +1563,12 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
       }
       for (size_t i = 0; i < nb; ++i)
         for (size_t f = 0; f < n; ++f) {
-          double g = Gt[f * nbp + i];
+          double g = Gt ? Gt[f * nbp + i] : 0.0;
 #if BITE_HERMITE_FLOAT
           g += fscale * Gf[f * nbp + i];
 #endif
-          out[(g0 + i) * n + f] += g;  // += (out was zeroed): every pair chunk adds its pairs
+          double& o = out[(g0 + i) * n + f];
+          o = once ? g : o + g;  // several chunks of pairs add up
         }
     };
 #if BITE_HERMITE_FLOAT
@@ -1587,6 +1604,7 @@ void run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
 #if BITE_HERMITE_FLOAT
   unfinished.store = nullptr;
 #endif
+  return true;
 }
 
 #if !defined(BITE_ISA_AVX2_TU)
@@ -1628,16 +1646,7 @@ void potential(const Basis& basis, size_t npts, const double* points, const doub
     drv::ctr::require_ptr(points, npts, "points");
     drv::ctr::require_ptr(out, npts * basis.nbf(), "output");
     const double tau = drv::ctr::screen_threshold(opt);
-    std::atomic<bool> finite{true};
-    if (tau > 0.0)
-      drv::parallel_for((npts + kBlock - 1) / kBlock, opt.nthreads, [&](size_t b, ThreadState&) {
-        const size_t g0 = b * kBlock, g1 = std::min(npts, g0 + kBlock), n = basis.nbf();
-        bool ok = true;
-        for (size_t k = 3 * g0; k < 3 * g1; ++k) ok &= std::fabs(points[k]) <= std::numeric_limits<double>::max();
-        for (size_t k = g0 * n; k < g1 * n; ++k) ok &= std::fabs(F[k]) <= 1e37;
-        if (!ok) finite.store(false, std::memory_order_relaxed);
-      });
-    if (tau > 0.0 && finite.load()) return run_mixed(basis, npts, points, F, out, opt, plan, tau);
+    if (tau > 0.0 && run_mixed(basis, npts, points, F, out, opt, plan, tau)) return;
   }
   run(basis, npts, points, F, out, opt, plan);
 }
