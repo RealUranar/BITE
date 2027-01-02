@@ -33,9 +33,9 @@ change that touches them. `cache-cleanup.yml` removes old build caches every nig
   build and a parent project on macOS, running on Windows ARM64.
 - [#17](https://github.com/RealUranar/BITE/issues/17): the metric-response parts of the RI-J/K second derivatives
   (`ri_jk_hessian`, `ri_jk_deriv`). The integral Hessians they are made of exist.
-- Until January 2027 the x86-64 unit tests ran under Rosetta, and in 5 of 40 runs one bit-for-bit comparison failed, each
+- Until January 2027 the x86-64 unit tests ran under Rosetta, and in 5 of 41 runs one bit-for-bit comparison failed, each
   time another one (`unit.test_screening` twice, `unit.test_release_memory` twice, `unit.test_jk_window_stress`). Native runs
-  never showed it: 0 of 42 on arm64, 0 of 52 on Linux x86-64 with clang. Probably Rosetta
+  never showed it: 0 of 45 on arm64, 0 of 51 on Linux x86-64 with clang. Probably Rosetta
   ([another project](https://github.com/kinggs/pocket-instruments/pull/268) saw equal numbers compare as unequal there), but
   not proven. A failure of this kind in `macos-intel` or any other job would speak against it: keep its log.
 - Known accuracy limits: [verification.md](verification.md#known-limitations). Speed ideas and `shortcut:` places in the
