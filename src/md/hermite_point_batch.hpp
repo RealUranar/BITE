@@ -48,8 +48,9 @@ BITE_ISA_BEGIN
 /// hermite_r_point_box without attenuation in single precision, 8 points at a time (n a multiple of 8, L <= 8): the
 /// point-charge formula from hermite_far_float(L) on, below it F_L from a table (5 Taylor terms) and downward recursion. P and the points from
 /// an origin near the points, so that the differences keep their digits. Error below 1e-5 (L <= 6), 3e-5 (L <= 8) of the size of an order there.
+/// scale2 != 0: plus the integrals of exponent alpha2 and scale2.
 void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, const float* P, const float* rx, const float* ry,
-                         const float* rz, float* R, std::size_t ldr) noexcept;
+                         const float* rz, float* R, std::size_t ldr, double alpha2 = 1.0, double scale2 = 0.0) noexcept;
 BITE_ISA_END
 #else
 #define BITE_HERMITE_FLOAT 0

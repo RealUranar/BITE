@@ -1126,7 +1126,18 @@ inline void prefetch(const void* p, size_t bytes) {
 }
 
 
-// G = contract_point_potential of one density, omega = 0, screening on: run() with
+// full_part / r + omega_part (erf | erfc)(omega r) / r = A / r + B erf(omega r) / r
+struct Operator {
+  double A, B, omega, top;  // top: |operator| <= top / r
+  explicit Operator(const ExecOptions& o) : A(1.0), B(0.0), omega(std::fabs(o.omega)) {
+    if (omega > 0.0) A = o.full_part + (o.omega < 0.0 ? o.omega_part : 0.0), B = o.omega < 0.0 ? -o.omega_part : o.omega_part;
+    top = std::max({std::fabs(A), std::fabs(A + B), std::numeric_limits<double>::min()});
+  }
+  // erf(omega r) / r with a Gaussian of exponent p is 1 / r with one of p omega^2 / (p + omega^2)
+  double exponent(double p) const { return p * (omega * omega / (p + omega * omega)); }
+};
+
+// G = contract_point_potential of one density, screening on: run() with
 //   - points kept in groups of kGroup, so that the digestion runs over whole vectors,
 //   - primitive pairs left out whose bound in the block is below kPrimFrac tau,
 //   - the point-charge formula for the primitive pairs far from the whole block,
@@ -1136,6 +1147,9 @@ inline void prefetch(const void* p, size_t bytes) {
 // False, nothing done: a non-finite F or point or an F near the largest float.
 bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double* F, double* out, const ExecOptions& opt,
                const Plan* plan, double tau) {
+  const Operator op(opt);
+  tau /= op.top;
+  const double single_below = opt.single_below / op.top;
   std::optional<Shells> own_shells;
   const Shells& S = plan ? plan->S : own_shells.emplace(basis);
   const size_t n = S.nbf, ns = S.size(), nblk = (npts + kBlock - 1) / kBlock;
@@ -1157,12 +1171,12 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
   bool stored = false;  // with a store all pairs in one chunk (their data are in the plan)
 #if BITE_HERMITE_FLOAT
   // only when every pair is a candidate for the store (all in single precision) and no pair data are rebuilt per call
-  Store* store = opt.pp_store && plan && plan->pd.size() == plan->npairs && std::isinf(opt.single_below) && !opt.pp_store->impl->off ? opt.pp_store->impl.get() : nullptr;
+  Store* store = opt.pp_store && plan && plan->pd.size() == plan->npairs && std::isinf(single_below) && !opt.pp_store->impl->off ? opt.pp_store->impl.get() : nullptr;
   if (store) {
     std::uint64_t key = 14695981039346656037u;
     const auto add = [&key](std::uint64_t v) { key = (key ^ v) * 1099511628211u, key ^= key >> 32; };
     const auto add3 = [&](const double* x) { for (int k = 0; k < 3; ++k) add(std::bit_cast<std::uint64_t>(x[k] + 0.0)); };  // -0 as 0
-    add(npts), add(ns);
+    add(npts), add(ns), add(std::bit_cast<std::uint64_t>(op.A)), add(std::bit_cast<std::uint64_t>(op.B)), add(std::bit_cast<std::uint64_t>(op.omega));
     for (size_t s = 0; s < ns; ++s) {
       const ShellView& v = S.v[s];
       add(S.dim[s]), add(sz(v.nprim)), add(sz(v.ncontr)), add3(v.center);
@@ -1433,7 +1447,7 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
           }
           bits |= static_cast<unsigned>(any) << (g / kGroup);
         }
-        if (bits) kept.push_back({static_cast<std::uint32_t>(q), static_cast<std::uint16_t>(bits), sb * std::min(cap, 1.0 / dm) < opt.single_below});
+        if (bits) kept.push_back({static_cast<std::uint32_t>(q), static_cast<std::uint16_t>(bits), sb * std::min(cap, 1.0 / dm) < single_below});
       }
 #if BITE_HERMITE_FLOAT
       if (count) {
@@ -1519,7 +1533,9 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
           for (size_t j = 0; j < nk; ++j) {
             const int k = ks[j];
             const float C[3] = {static_cast<float>(d.Px[k] - ctr[0]), static_cast<float>(d.Py[k] - ctr[1]), static_cast<float>(d.Pz[k] - ctr[2])};
-            md::hermite_r_point_box(L, m, d.p[k], 2.0 * kPi / d.p[k], C, rf, rf + m, rf + 2 * m, V + j * nh * m, m);
+            const double p = d.p[k], pe = op.exponent(p), c = 2.0 * kPi / p, ce = op.B == 0.0 ? 0.0 : op.B * c * std::sqrt(pe / p);
+            if (op.A == 0.0) md::hermite_r_point_box(L, m, pe, ce, C, rf, rf + m, rf + 2 * m, V + j * nh * m, m);
+            else md::hermite_r_point_box(L, m, p, op.A * c, C, rf, rf + m, rf + 2 * m, V + j * nh * m, m, pe, ce);
             const double* Ek = d.E + sz(k) * nh * pad;
             for (size_t h = 0; h < nh; ++h)
               for (size_t r = 0; r < nrows; ++r) {
@@ -1545,17 +1561,25 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
           continue;
         }
 #endif
-        double *r3 = ws.alloc(3 * m), *V = ws.alloc(nk * nh * m), *A = ws.alloc(nrows * m), *Ek = ws.alloc(nk * nh * pad);
+        double *r3 = ws.alloc(3 * m), *V = ws.alloc(nk * nh * m), *A = ws.alloc(nrows * m), *Ek = ws.alloc(nk * nh * pad), *V2 = op.B != 0.0 ? ws.alloc(nh * m) : nullptr;
         double* scr = ws.alloc(md::hermite_r_point_box_scratch(L, m));
         for (size_t g = 0; g < ng; ++g)
           for (size_t x = 0; x < 3; ++x) std::copy_n(px + x * nbp + grp[g], kGroup, r3 + x * m + g * kGroup);
         for (size_t j = 0; j < nk; ++j) {
           const int k = ks[j];
           const double P[3] = {d.Px[k], d.Py[k], d.Pz[k]};
-          if (L <= kPrimL && d.p[k] * dist[j] * dist[j] >= md::kHermiteFarT)
-            md::hermite_r_point_box_far(L, m, d.p[k], 2.0 * kPi / d.p[k], P, r3, r3 + m, r3 + 2 * m, V + j * nh * m, m, scr);
-          else
-            md::hermite_r_point_box(L, m, d.p[k], 2.0 * kPi / d.p[k], 0.0, P, r3, r3 + m, r3 + 2 * m, V + j * nh * m, m, scr);
+          const auto term = [&](double p, double scale, double* out) {
+            if (L <= kPrimL && p * dist[j] * dist[j] >= md::kHermiteFarT) md::hermite_r_point_box_far(L, m, p, scale, P, r3, r3 + m, r3 + 2 * m, out, m, scr);
+            else md::hermite_r_point_box(L, m, p, scale, 0.0, P, r3, r3 + m, r3 + 2 * m, out, m, scr);
+          };
+          const double p = d.p[k], c = 2.0 * kPi / p;
+          double* Vj = V + j * nh * m;
+          term(p, op.A * c, Vj);
+          if (op.B != 0.0) {
+            const double pe = op.exponent(p);
+            term(pe, op.B * c * std::sqrt(pe / p), V2);
+            for (size_t x = 0; x < nh * m; ++x) Vj[x] += V2[x];
+          }
           std::copy_n(d.E + sz(k) * nh * pad, nh * pad, Ek + j * nh * pad);
         }
         et_v(nrows, m, nk * nh, Ek, pad, V, m, A);
@@ -1607,6 +1631,19 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
   return true;
 }
 
+// out = omega_part out + full_part (the same call with 1 / r) for the general path
+template <class Call>
+void add_full_part(size_t n, double* out, const ExecOptions& opt, Call&& call) {
+  if (opt.omega == 0.0 || (opt.full_part == 0.0 && opt.omega_part == 1.0)) return;
+  for (size_t i = 0; i < n; ++i) out[i] *= opt.omega_part;
+  if (opt.full_part == 0.0) return;
+  ExecOptions o = opt;
+  o.omega = 0.0;
+  std::vector<double> g(n);
+  call(g.data(), o);
+  for (size_t i = 0; i < n; ++i) out[i] += opt.full_part * g[i];
+}
+
 #if !defined(BITE_ISA_AVX2_TU)
 size_t npoints(std::span<const double> points) {
   if (points.size() % 3 != 0) throw std::invalid_argument("bite::point_potential: points.size() must be a multiple of 3");
@@ -1640,8 +1677,9 @@ BITE_ISA_BEGIN
 void potential(const Basis& basis, size_t npts, const double* points, const double* F, double* out,
                const ExecOptions& opt, const Plan* plan) {
   BITE_ISA_TRY_AVX2(potential(basis, npts, points, F, out, opt, plan));
+  if (F) drv::check_parts(opt, "bite::contract_point_potential");
   // a scratch cap (workspace_bytes_max), a non-finite F or one near the largest float: the general path
-  if (F && opt.single_below > 0.0 && opt.omega == 0.0 && opt.workspace_bytes_max == 0) {
+  if (F && opt.single_below > 0.0 && opt.workspace_bytes_max == 0) {
     drv::check_exec(opt, "bite::contract_point_potential");
     drv::ctr::require_ptr(points, npts, "points");
     drv::ctr::require_ptr(out, npts * basis.nbf(), "output");
@@ -1649,11 +1687,14 @@ void potential(const Basis& basis, size_t npts, const double* points, const doub
     if (tau > 0.0 && run_mixed(basis, npts, points, F, out, opt, plan, tau)) return;
   }
   run(basis, npts, points, F, out, opt, plan);
+  if (F) add_full_part(npts * basis.nbf(), out, opt, [&](double* g, const ExecOptions& o) { run(basis, npts, points, F, g, o, plan); });
 }
 void potential_multi(const Basis& basis, size_t npts, const double* points, const double* F, double* out,
                      const ExecOptions& opt, const Plan* plan, size_t ndens) {
   BITE_ISA_TRY_AVX2(potential_multi(basis, npts, points, F, out, opt, plan, ndens));
+  drv::check_parts(opt, "bite::contract_point_potential");
   run<PointMode::Potential, true>(basis, npts, points, F, out, opt, plan, ndens);
+  add_full_part(ndens * npts * basis.nbf(), out, opt, [&](double* g, const ExecOptions& o) { run<PointMode::Potential, true>(basis, npts, points, F, g, o, plan, ndens); });
 }
 void hessian(const Basis& basis, size_t npts, const double* points, double* out, const ExecOptions& opt) {
   BITE_ISA_TRY_AVX2(hessian(basis, npts, points, out, opt));

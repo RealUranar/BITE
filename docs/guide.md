@@ -1348,16 +1348,22 @@ From C: `bite_point_potential_grid_create`, `_contract`, `_contract_multi`, `_np
 
 ### Single precision for COSX: `single_below` and `PointPotentialStore`
 
-`ExecOptions::single_below` > 0 lets `contract_point_potential` (one density, `omega = 0`, screening on) compute the shell
+`ExecOptions::single_below` > 0 lets `contract_point_potential` (one density, screening on) compute the shell
 pairs whose bound of `|A| |F|` in a block of points is below it in single precision; infinity means all pairs. With a plan
 that holds all pair data and `single_below` = infinity, `ExecOptions::pp_store` may point to a `bite::PointPotentialStore`,
 which keeps the potentials of one set of points between calls as 16-bit integers (error up to 1.6e-5 of the largest value
 in a group of 8 points). One store per batch of points; a call with other points or another basis throws
 `std::invalid_argument`. Calls before `begin()` only note the size of `F`, the first one after it stores.
 
+Both ranges of a range-separated hybrid in one call: with `omega != 0` the operator is `full_part / r` plus `omega_part` times
+`erf(omega r)/r` (`erfc` for `omega < 0`; defaults 0 and 1). `erf(omega r)/r` with a Gaussian of exponent `p` is `1/r` with one
+of exponent `p omega^2 / (p + omega^2)`, so the call needs the Boys functions of `1/r` only. In single precision its error is
+that of `1/r` (3e-7 of the largest element at `|omega| = 0.3`); that of `erfc` alone grows with `|omega|`, where `1/r` and `erf`
+cancel (3e-6 at 4). The calls that ignore `single_below` compute the two parts one after the other.
+
 A `PointPotentialGrid` is exact to the bit, a `PointPotentialStore` is smaller and faster to read but not exact. The two are
 independent: a call with a grid ignores `single_below` and `pp_store`. So do calls with `workspace_bytes_max`, several
-densities, `omega != 0` or without screening; they compute in double precision. There is no C interface for these fields.
+densities or without screening; they compute in double precision. There is no C interface for these fields.
 
 ### RI-J of large molecules: `far_field`
 

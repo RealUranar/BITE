@@ -174,6 +174,44 @@ TEST_CASE("point potential: contraction with pairs in single precision, against 
   CHECK(bit_equal(Gt, G));
 }
 
+TEST_CASE("point potential: full_part / r + omega_part erf or erfc in one pass, against the separate calls") {
+  const Basis b = load_basis(water(), "def2-tzvp");
+  const std::size_t n = b.nbf(), np = 600;
+  std::mt19937 rng(10);
+  std::uniform_real_distribution<double> u(-6.0, 6.0);
+  std::vector<double> r(3 * np), F(2 * np * n), C(np * n), W(np * n), G(np * n), G2(2 * np * n);
+  for (std::size_t i = 0; i < r.size(); ++i) r[i] = u(rng) * (i < r.size() / 2 ? 1.0 : 8.0);  // near and far
+  for (double& v : F) v = u(rng);
+  const PointPotentialPlan plan(b);
+  ExecOptions o;
+  o.screening.threshold = 1e-12;
+  contract_point_potential(plan, np, r.data(), F.data(), C.data(), o);
+  for (double omega : {-0.3, 0.3, -4.0})
+    for (const auto& [full, part] : {std::pair{0.0, 1.0}, std::pair{1.0, -0.85}, std::pair{-1.0, 1.0}, std::pair{0.2, 0.5}}) {
+      CAPTURE(omega);
+      CAPTURE(full);
+      ExecOptions p = o;
+      p.omega = omega;
+      contract_point_potential(plan, np, r.data(), F.data(), W.data(), p);
+      for (std::size_t i = 0; i < W.size(); ++i) W[i] = full * C[i] + part * W[i];
+      p.full_part = full, p.omega_part = part;
+      contract_point_potential(plan, np, r.data(), F.data(), G.data(), p);  // the general path
+      CHECK(max_rel(G, W) < 1e-12);
+      contract_point_potential(plan, np, r.data(), 2, F.data(), G2.data(), p);
+      std::copy_n(G2.begin(), G.size(), G.begin());
+      CHECK(max_rel(G, W) < 1e-12);
+      p.single_below = 1e-300;  // every pair in double precision
+      contract_point_potential(plan, np, r.data(), F.data(), G.data(), p);
+      CHECK(max_rel(G, W) < 1e-9);
+      p.single_below = std::numeric_limits<double>::infinity();
+      contract_point_potential(plan, np, r.data(), F.data(), G.data(), p);
+      CHECK(max_rel(G, W) < (omega == -4.0 ? 1e-4 : 3e-6));
+      MESSAGE("omega " << omega << ", " << full << " / r + " << part << " erf(c): single precision " << max_rel(G, W));
+    }
+  o.omega = 0.3, o.full_part = std::numeric_limits<double>::quiet_NaN();
+  CHECK_THROWS_AS(contract_point_potential(plan, np, r.data(), F.data(), G.data(), o), std::invalid_argument);
+}
+
 TEST_CASE("point potential: potentials kept between calls") {
   const Basis b = load_basis(water(), "def2-tzvp");
   const std::size_t n = b.nbf(), np = 700;  // the last block and its last group are not full

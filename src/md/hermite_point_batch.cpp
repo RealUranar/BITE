@@ -255,7 +255,7 @@ void hermite_r_point_box_far(int L, std::size_t n, double alpha, double scale, c
                              const double* rz, double* R, std::size_t ldr, double* scratch) noexcept;
 #if BITE_HERMITE_FLOAT
 void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, const float* P, const float* rx, const float* ry,
-                         const float* rz, float* R, std::size_t ldr) noexcept;
+                         const float* rz, float* R, std::size_t ldr, double alpha2, double scale2) noexcept;
 #endif
 }  // namespace avx2
 #endif
@@ -370,47 +370,55 @@ BITE_SIMD_INLINE void columns(const float* const* row, vf* c) noexcept {
 #endif
 }
 
-template <int L>
-void box_f(std::size_t n, float alpha, float scale, float c, const float* P, const float* rx, const float* ry, const float* rz, float* R,
-           std::size_t ldr) noexcept {
+template <int L, int Terms>
+void box_f(std::size_t n, const float* alpha, const float* scale, const float* c, const float* P, const float* rx, const float* ry, const float* rz,
+           float* R, std::size_t ldr) noexcept {
   static const BoysTableF<L> table;  // thread-safe one-time initialisation
   static constexpr auto tab = herm_to_box<L>();
   constexpr float kT = static_cast<float>(hermite_far_float(L));
-  float seeds[(L + 1) * 8], buf[2][nherm(L) * 8], fac[L + 1];  // fac[m] = scale (-2 alpha)^m
-  fac[0] = scale;
-  for (int m = 1; m <= L; ++m) fac[m] = -2.0f * alpha * fac[m - 1];
+  float seeds[(L + 1) * 8], buf[2][nherm(L) * 8], fac[Terms][L + 1];  // fac[k][m] = scale_k (-2 alpha_k)^m
+  for (int k = 0; k < Terms; ++k) {
+    fac[k][0] = scale[k];
+    for (int m = 1; m <= L; ++m) fac[k][m] = -2.0f * alpha[k] * fac[k][m - 1];
+  }
   for (std::size_t i = 0; i < n; i += 8) {
     const vf X[1] = {bc<vf>(P[0]) - ld<vf>(rx + i)}, Y[1] = {bc<vf>(P[1]) - ld<vf>(ry + i)}, Z[1] = {bc<vf>(P[2]) - ld<vf>(rz + i)};
-    const vf r2 = X[0] * X[0] + Y[0] * Y[0] + Z[0] * Z[0], inv = 1.0f / r2, T = r2 * alpha;
+    const vf r2 = X[0] * X[0] + Y[0] * Y[0] + Z[0] * Z[0], inv = 1.0f / r2;
 #if BITE_SIMD_HAS_BUILTIN(__builtin_elementwise_sqrt)
-    vf s = __builtin_elementwise_sqrt(inv);
+    const vf ri = __builtin_elementwise_sqrt(inv);
 #else
-    vf s;
-    for (int l = 0; l < 8; ++l) s[l] = std::sqrt(inv[l]);
+    vf ri;
+    for (int l = 0; l < 8; ++l) ri[l] = std::sqrt(inv[l]);
 #endif
-    s = s * c;
-    for (int m = 0; m <= L; ++m) {
-      st_(seeds + m * 8, s);
-      s = s * inv * -(2.0f * static_cast<float>(m) + 1.0f);
-    }
-    const vfi near = T < kT;
-    std::int64_t any[4];
-    std::memcpy(any, &near, sizeof any);
-    if (any[0] | any[1] | any[2] | any[3]) {
-      const vf Tn = (vf)((vfi)T & near);  // 0 in the far lanes (and for NaN), which keep their seeds
-      const vfi k = __builtin_convertvector(Tn * 8.0f + 0.5f, vfi);
-      const float* row[8];
-      for (int l = 0; l < 8; ++l) row[l] = table.v[k[l]];
-      vf col[6];
-      columns(row, col);
-      const vf x = __builtin_convertvector(k, vf) * 0.125f - Tn, h2 = x * 0.5f, h3 = x * (1.0f / 3.0f), h4 = x * 0.25f;  // x = T_k - T
-      vf f = col[0] + x * (col[1] + h2 * (col[2] + h3 * (col[3] + h4 * col[4])));
-      const vf e = col[5] * (1.0f + x * (1.0f + h2 * (1.0f + h3 * (1.0f + h4))));
-      for (int m = L; m >= 0; --m) {
-        const vfi a = (vfi)(f * fac[m]), b = (vfi)ld<vf>(seeds + m * 8);
-        st_(seeds + m * 8, (vf)((near & a) | (~near & b)));
-        if (m) f = (T * f * 2.0f + e) * (1.0f / (2.0f * static_cast<float>(m) - 1.0f));
+    for (int term = 0; term < Terms; ++term) {
+      const vf T = r2 * alpha[term];
+      float one[(L + 1) * 8];
+      float* const sd = term == 0 ? seeds : one;
+      vf s = ri * c[term];
+      for (int m = 0; m <= L; ++m) {
+        st_(sd + m * 8, s);
+        s = s * inv * -(2.0f * static_cast<float>(m) + 1.0f);
       }
+      const vfi near = T < kT;
+      std::int64_t any[4];
+      std::memcpy(any, &near, sizeof any);
+      if (any[0] | any[1] | any[2] | any[3]) {
+        const vf Tn = (vf)((vfi)T & near);  // 0 in the far lanes (and for NaN), which keep their seeds
+        const vfi k = __builtin_convertvector(Tn * 8.0f + 0.5f, vfi);
+        const float* row[8];
+        for (int l = 0; l < 8; ++l) row[l] = table.v[k[l]];
+        vf col[6];
+        columns(row, col);
+        const vf x = __builtin_convertvector(k, vf) * 0.125f - Tn, h2 = x * 0.5f, h3 = x * (1.0f / 3.0f), h4 = x * 0.25f;  // x = T_k - T
+        vf f = col[0] + x * (col[1] + h2 * (col[2] + h3 * (col[3] + h4 * col[4])));
+        const vf e = col[5] * (1.0f + x * (1.0f + h2 * (1.0f + h3 * (1.0f + h4))));
+        for (int m = L; m >= 0; --m) {
+          const vfi a = (vfi)(f * fac[term][m]), b = (vfi)ld<vf>(sd + m * 8);
+          st_(sd + m * 8, (vf)((near & a) | (~near & b)));
+          if (m) f = (T * f * 2.0f + e) * (1.0f / (2.0f * static_cast<float>(m) - 1.0f));
+        }
+      }
+      for (int m = 0; term > 0 && m <= L; ++m) st_(seeds + m * 8, ld<vf>(seeds + m * 8) + ld<vf>(one + m * 8));
     }
     float* Ri = R + i;
     auto sink = [Ri, ldr](int h, int, vf v) noexcept { st_(Ri + sz(tab[sz(h)]) * ldr, v); };
@@ -421,12 +429,13 @@ void box_f(std::size_t n, float alpha, float scale, float c, const float* P, con
 
 BITE_ISA_BEGIN
 void hermite_r_point_box(int L, std::size_t n, double alpha, double scale, const float* P, const float* rx, const float* ry,
-                         const float* rz, float* R, std::size_t ldr) noexcept {
-  BITE_ISA_TRY_AVX2(hermite_r_point_box(L, n, alpha, scale, P, rx, ry, rz, R, ldr));
-  const float a = static_cast<float>(alpha), f = static_cast<float>(scale),
-              c = static_cast<float>(scale * 0.5 * std::sqrt(3.14159265358979323846 / alpha));
+                         const float* rz, float* R, std::size_t ldr, double alpha2, double scale2) noexcept {
+  BITE_ISA_TRY_AVX2(hermite_r_point_box(L, n, alpha, scale, P, rx, ry, rz, R, ldr, alpha2, scale2));
+  const float a[2] = {static_cast<float>(alpha), static_cast<float>(alpha2)}, f[2] = {static_cast<float>(scale), static_cast<float>(scale2)},
+              c[2] = {static_cast<float>(scale * 0.5 * std::sqrt(3.14159265358979323846 / alpha)),
+                      static_cast<float>(scale2 * 0.5 * std::sqrt(3.14159265358979323846 / alpha2))};
   [&]<int... K>(std::integer_sequence<int, K...>) {
-    ((K == L ? box_f<K>(n, a, f, c, P, rx, ry, rz, R, ldr) : void()), ...);
+    ((K == L ? scale2 == 0.0 ? box_f<K, 1>(n, a, f, c, P, rx, ry, rz, R, ldr) : box_f<K, 2>(n, a, f, c, P, rx, ry, rz, R, ldr) : void()), ...);
   }(std::make_integer_sequence<int, kMaxFixedL + 1>{});
 }
 BITE_ISA_END
