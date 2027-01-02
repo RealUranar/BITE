@@ -76,6 +76,13 @@ inline void check_far_field(double far_field, const char* where) {
                                 " is invalid; it is a relative accuracy below 1 (<= 0: off)");
 }
 
+/// ExecOptions::full_part and omega_part of contract_point_potential.
+inline void check_parts(const ExecOptions& opt, const char* where) {
+  if (!(std::fabs(opt.full_part) <= 1e10 && std::fabs(opt.omega_part) <= 1e10)) [[unlikely]]
+    throw std::invalid_argument(std::string(where) + ": full_part = " + std::to_string(opt.full_part) + ", omega_part = " +
+                                std::to_string(opt.omega_part) + " are invalid; they must be finite, at most 1e10");
+}
+
 /// omega, screening and nthreads: a Coulomb-class driver that screens.
 inline void check_exec(const ExecOptions& opt, const char* where) {
   check_omega(opt.omega, where);

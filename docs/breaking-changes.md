@@ -23,6 +23,23 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 **Everything from here down to the line "GitHub main e19d112" is newer than that commit**: pull requests #54, #55 and #57 (main
 4546bca), #59 (7cfad3d) and #56 (97a3c03), all merged on 2026-12-31. If you built against e19d112: recompile all C++ code (`ExecOptions`, `FitOptions` and `PointPotentialPlan` grew); C code needs no change.
 
+## Coulomb energy without a matrix (`coulomb_energy`), exchange energy on a grid (`ExecOptions::pp_left`)
+
+- Additions: `coulomb_energy(orb, D, aux, c, opt)` in `bite/density_fitting.hpp`; `ExecOptions::pp_left` (default null) after
+  `pp_store`: the struct grows by 8 bytes, `FitOptions` with it.
+  **On your side:** recompile C++ code; C: nothing.
+
+---
+
+## Both ranges of a hybrid in one point potential (`ExecOptions::full_part`, `omega_part`)
+
+- Additions: `ExecOptions::full_part` (default 0) and `omega_part` (default 1) after `omega`, for `contract_point_potential`;
+  the struct grows by 16 bytes, `FitOptions` with it. `single_below` and `pp_store` now also act with `omega != 0` (before:
+  ignored, double precision). Calls without these fields are bit-identical.
+  **On your side:** recompile C++ code; C: nothing.
+
+---
+
 ## Far field of RI-J (`ExecOptions::far_field`)
 
 - Addition: `ExecOptions::far_field` (default 0: results bit-identical to before), before `stored_precision`; the struct grows by

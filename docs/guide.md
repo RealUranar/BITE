@@ -290,6 +290,7 @@ definitions: conventions sections 4 and 5.
 | `DensityFitter(aux, FitOptions)` | factorises `M` once; `fit(orb, D, &results)`, `solve(...)`, `coulomb_matrix(...)` |
 | `fit_density(orb, aux, D, opt)` | one-shot fit |
 | `coulomb_matrix_ri(orb, aux, D)` | RI-J with the Coulomb-metric fit |
+| `coulomb_energy(orb, D, aux, c)` | `1/2 (d\|d)`, `d` the density less its fit: what the fitted Coulomb energy lacks; without `aux` and `c` the whole energy |
 | `build_jk(orb, D, want_j, want_k)` | `J`, `K` from four-centre integrals, integral-direct, 8-fold symmetric; many densities (e.g. CPHF right-hand sides) belong in ONE call: each quartet is computed once for all (69 densities: 0.07 of the time of 69 calls, `fock.hpp`). Optional `ShellSymmetry` (also on `StoredJK`): only symmetry-unique quartets; the result is then a skeleton that the caller averages over the group, and the density must be invariant (`fock.hpp`, SYMMETRY; C++ only) |
 | `function_integrals(basis)` | `int chi_mu d^3r` |
 
@@ -1348,16 +1349,34 @@ From C: `bite_point_potential_grid_create`, `_contract`, `_contract_multi`, `_np
 
 ### Single precision for COSX: `single_below` and `PointPotentialStore`
 
-`ExecOptions::single_below` > 0 lets `contract_point_potential` (one density, `omega = 0`, screening on) compute the shell
+`ExecOptions::single_below` > 0 lets `contract_point_potential` (one density, screening on) compute the shell
 pairs whose bound of `|A| |F|` in a block of points is below it in single precision; infinity means all pairs. With a plan
 that holds all pair data and `single_below` = infinity, `ExecOptions::pp_store` may point to a `bite::PointPotentialStore`,
 which keeps the potentials of one set of points between calls as 16-bit integers (error up to 1.6e-5 of the largest value
 in a group of 8 points). One store per batch of points; a call with other points or another basis throws
 `std::invalid_argument`. Calls before `begin()` only note the size of `F`, the first one after it stores.
 
+Both ranges of a range-separated hybrid in one call: with `omega != 0` the operator is `full_part / r` plus `omega_part` times
+`erf(omega r)/r` (`erfc` for `omega < 0`; defaults 0 and 1). `erf(omega r)/r` with a Gaussian of exponent `p` is `1/r` with one
+of exponent `p omega^2 / (p + omega^2)`, so the call needs the Boys functions of `1/r` only. In single precision its error is
+that of `1/r` (3e-7 of the largest element at `|omega| = 0.3`); that of `erfc` alone grows with `|omega|`, where `1/r` and `erf`
+cancel (3e-6 at 4). The calls that ignore `single_below` compute the two parts one after the other.
+
 A `PointPotentialGrid` is exact to the bit, a `PointPotentialStore` is smaller and faster to read but not exact. The two are
-independent: a call with a grid ignores `single_below` and `pp_store`. So do calls with `workspace_bytes_max`, several
-densities, `omega != 0` or without screening; they compute in double precision. There is no C interface for these fields.
+independent: a call with a grid refuses `full_part` and `omega_part` (std::invalid_argument) and ignores `single_below` and `pp_store`. So do calls with `workspace_bytes_max`, several
+densities or without screening; they compute in double precision. There is no C interface for these fields.
+
+With `pp_left` = `L` (as large as `F`; only with `single_below` > 0) the call is for the energy `sum_g L[g]^T G[g]` alone: a pair goes when
+`|L| |A| |F|` is below the threshold. `G` itself is of no use then. The energy of exchange of 100 atoms in def2-SVP at 1e-12 is
+within 2e-5 Eh of the unscreened one, in two thirds of the time `G` takes at 1e-9.
+
+### What a Coulomb fit lacks: `coulomb_energy`
+
+For a fit with the Coulomb metric, `1/2 (rho|rho) = 1/2 c^T gamma + 1/2 (d|d)` with `d = rho - sum_P c_P chi_P`. `coulomb_energy` sums the
+second term over pairs of primitive charges, each with its density in it, and leaves out those below the threshold. `d` has hardly any charge or dipole
+anywhere, so `omega = -0.3` (`erfc(0.3 r)/r`) gives the same to 1e-3 of it with work that grows as the size. def2-SVP with
+def2-universal-jkfit, 4 threads, threshold 1e-10: 45 atoms 1.1 s (457 uEh, 0.2 left), 100 atoms 3.6 s (835, 1.2 left), 198 atoms 8.2 s (1639, 2.5 left);
+`1/r` without a fit takes 1.1, 6.3 and 24 s, J from `build_jk` 3.7 and 22 s for the first two.
 
 ### RI-J of large molecules: `far_field`
 

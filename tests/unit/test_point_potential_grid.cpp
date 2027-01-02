@@ -288,3 +288,18 @@ TEST_CASE("PointPotentialGrid: shares the plan's state (plan destroyed or moved 
   CHECK(same_bits(Gb.data(), Gp.data(), Gb.size()));
   CHECK(g.nbf() == n);
 }
+
+TEST_CASE("PointPotentialGrid: refuses full_part and omega_part, which its entries do not have") {
+  const Basis bs = c6h5f();
+  const std::size_t n = bs.nbf(), npt = 20;
+  const Vec pts = spiral(npt), F = factors(npt, n, 0.1);
+  ExecOptions o = opts(2, 1e-12);
+  o.omega = -0.3;
+  const PointPotentialGrid g(PointPotentialPlan(bs), npt, pts.data(), kAll, F.data(), o);
+  Vec G(npt * n);
+  contract_point_potential(g, F.data(), G.data(), o);
+  o.full_part = 0.2;
+  CHECK_THROWS_AS(contract_point_potential(g, F.data(), G.data(), o), std::invalid_argument);
+  o.full_part = 0.0, o.omega_part = 0.8;
+  CHECK_THROWS_AS(contract_point_potential(g, 1, F.data(), G.data(), o), std::invalid_argument);
+}
