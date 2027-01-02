@@ -1188,7 +1188,7 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
     }
     for (size_t p = 0; p < npts; ++p) add3(pts + 3 * p);
     if (store->blk.empty()) store->blk.resize(nblk), store->key = key;
-    if (store->key != key) throw std::invalid_argument("bite::contract_point_potential: pp_store of other points or another basis");
+    if (store->key != key) throw std::invalid_argument("bite::contract_point_potential: pp_store of other points, another basis or another operator");
   }
   const bool collect = store && store->collect;
   stored = store != nullptr;

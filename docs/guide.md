@@ -1353,7 +1353,7 @@ From C: `bite_point_potential_grid_create`, `_contract`, `_contract_multi`, `_np
 pairs whose bound of `|A| |F|` in a block of points is below it in single precision; infinity means all pairs. With a plan
 that holds all pair data and `single_below` = infinity, `ExecOptions::pp_store` may point to a `bite::PointPotentialStore`,
 which keeps the potentials of one set of points between calls as 16-bit integers (error up to 1.6e-5 of the largest value
-in a group of 8 points). One store per batch of points; a call with other points or another basis throws
+in a group of 8 points). One store per batch of points; a call with other points, another basis or another operator throws
 `std::invalid_argument`. Calls before `begin()` only note the size of `F`, the first one after it stores.
 
 Both ranges of a range-separated hybrid in one call: with `omega != 0` the operator is `full_part / r` plus `omega_part` times

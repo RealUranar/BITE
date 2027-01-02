@@ -60,6 +60,7 @@ TEST_CASE("coulomb_energy: a NaN in the density reaches the result, null coeffic
   std::vector<double> D(n * n, 0.0);
   CHECK(coulomb_energy(b, D.data(), nullptr, nullptr) == 0.0);
   CHECK_THROWS_AS(coulomb_energy(b, D.data(), &b, nullptr), std::invalid_argument);
+  CHECK_THROWS_AS(coulomb_energy(b, D.data(), nullptr, D.data()), std::invalid_argument);
   D[n + 2] = std::numeric_limits<double>::quiet_NaN();
   CHECK(std::isnan(coulomb_energy(b, D.data(), nullptr, nullptr)));
 }
