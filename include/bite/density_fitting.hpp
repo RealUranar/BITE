@@ -233,6 +233,14 @@ void coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::size_t ndens, co
 std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::span<const double> D,
                                       const ExecOptions& opt = {});
 
+/// 1/2 (d|d) of d(r) = sum_mn D_mn chi_m chi_n - sum_P c_P chi_P (aux, c null: of the orbital density alone), without any
+/// matrix. D: nbf x nbf, symmetrised. With the coefficients of a Coulomb fit it is what the fitted energy lacks:
+/// 1/2 (rho|rho) = c^T gamma - 1/2 c^T M c + coulomb_energy(orb, D, &aux, c). d has hardly any multipoles then, and with
+/// erfc(0.3 r)/r instead of 1/r the result is the same to 1e-3 of itself at a cost linear in the size.
+/// opt.screening.threshold: pairs of primitive charges (a primitive pair with its density, an auxiliary primitive) whose
+/// contribution to the energy is below it are left out, for erfc by an estimate of the decay with the distance.
+double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const double* c, const ExecOptions& opt = {});
+
 // ---- RI-J/K nuclear gradient at fixed densities ------------------------------------------------------
 // out[3 A + x] = sum_t cj[t] d/dR_{A,x} Tr(D_t J[D_t]) + ck[t] d/dR_{A,x} Tr(D_t K[D_t])
 // with J, K from the RI integrals (mn|ls) ~= sum_PQ (mn|P) [M^-1]_PQ (Q|ls), M = (P|Q), auxiliary basis fit.aux()

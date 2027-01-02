@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -210,6 +211,32 @@ TEST_CASE("point potential: full_part / r + omega_part erf or erfc in one pass, 
     }
   o.omega = 0.3, o.full_part = std::numeric_limits<double>::quiet_NaN();
   CHECK_THROWS_AS(contract_point_potential(plan, np, r.data(), F.data(), G.data(), o), std::invalid_argument);
+}
+
+TEST_CASE("point potential: pp_left, the energy sum L.G alone") {
+  const Basis b = load_basis(water(), "def2-tzvp");
+  const std::size_t n = b.nbf(), np = 700;
+  std::mt19937 rng(12);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  std::vector<double> r(3 * np), F(np * n), L(np * n), G(np * n);
+  for (double& v : r) v = 5.0 * u(rng);
+  for (std::size_t g = 0; g < np; ++g)
+    for (std::size_t m = 0; m < n; ++m) F[g * n + m] = u(rng) * std::exp(-0.02 * g), L[g * n + m] = u(rng) * std::exp(0.01 * g - 0.1 * m);
+  ExecOptions o;
+  const auto energy = [&] { contract_point_potential(b, np, r.data(), F.data(), G.data(), o); return std::inner_product(G.begin(), G.end(), L.begin(), 0.0); };
+  for (double omega : {0.0, -0.3}) {
+    o = {};
+    o.omega = omega, o.full_part = 0.2, o.screening = Screening::off();
+    const double e = energy();
+    o = {};
+    o.omega = omega, o.full_part = 0.2, o.pp_left = L.data(), o.single_below = 1e-8;
+    for (double thr : {1e-12, 1e-8}) {
+      o.screening.threshold = thr;
+      const double d = energy() - e;
+      MESSAGE("omega " << omega << ", threshold " << thr << ": " << d << " of " << e);
+      CHECK(std::fabs(d) < 1e3 * thr + 1e-13 * std::fabs(e));
+    }
+  }
 }
 
 TEST_CASE("point potential: potentials kept between calls") {

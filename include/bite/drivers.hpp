@@ -178,6 +178,10 @@ struct ExecOptions {
   double single_below = 0.0;
   /// contract_point_potential with single_below: potentials kept between calls for the SAME points (null: none kept).
   class PointPotentialStore* pp_store = nullptr;
+  /// contract_point_potential with single_below: factors L [npts][nbf] of which only sum_g L[g]^T G[g] is wanted (the exchange
+  /// energy). The screening threshold then applies to |L| |A| |F|, which leaves out more; G by itself is of no use, and
+  /// pp_store is ignored. Null: none.
+  const double* pp_left = nullptr;
   /// contract_3c_coefficients: one byte per orbital shell pair i >= j (index i (i + 1) / 2 + j), the pairs with 0 are left
   /// out (their J is zero). Empty: all pairs. (contract_3c_density leaves out a pair whose density is zero by itself.)
   std::span<const unsigned char> pair_mask{};
