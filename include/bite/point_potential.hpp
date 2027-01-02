@@ -187,8 +187,8 @@ void contract_point_potential_gradient(const Basis& basis, std::span<const doubl
 /// pairs with the fewest functions come first; nothing is kept when less than a quarter would fit. 16-bit integers with
 /// one scale per function pair and group of 8 points (error at most 1.6e-5 of the largest value in the group). Used with
 /// single_below = infinity and a plan that holds the data of every pair; ignored otherwise (and in builds without the
-/// single-precision kernel) or with workspace_bytes_max. A call with other points or another basis than the first one
-/// throws std::invalid_argument; one with a smaller screening threshold stores again. Not for concurrent calls.
+/// single-precision kernel) or with workspace_bytes_max. A call with other points, another basis or another operator (omega,
+/// full_part, omega_part) than the first one throws std::invalid_argument; one with a smaller screening threshold stores again. Not for concurrent calls.
 class PointPotentialStore {
  public:
   explicit PointPotentialStore(std::size_t max_bytes);

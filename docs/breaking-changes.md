@@ -35,7 +35,8 @@ How to find the commit you built against: the commit hash of the BITE checkout y
 
 - Additions: `ExecOptions::full_part` (default 0) and `omega_part` (default 1) after `omega`, for `contract_point_potential`;
   the struct grows by 16 bytes, `FitOptions` with it. `single_below` and `pp_store` now also act with `omega != 0` (before:
-  ignored, double precision). Calls without these fields are bit-identical.
+  ignored, double precision), so one `PointPotentialStore` used for two values of `omega` now throws: take one store for each.
+  Calls without these fields are bit-identical.
   **On your side:** recompile C++ code; C: nothing.
 
 ---

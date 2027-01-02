@@ -11,6 +11,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <stdexcept>
 
 #include "bite/density_fitting.hpp"
 #include "drivers/contracted_detail.hpp"
@@ -53,27 +54,28 @@ std::vector<double> signs(int L) {
 
 // sum over the lanes j[0..n) of B of e with the charge (p, P, a) of LA
 struct Lanes {
-  alignas(64) double al[kLanes], x[kLanes], y[kLanes], z[kLanes], sc[kLanes], q[kLanes], b[kLanes];
-  std::vector<double> R, scratch;
+  double *al, *x, *y, *z, *sc, *q, *b, *R, *scratch;
+  Lanes(kernel::Workspace& ws, int L) {  // L: of both charges together
+    for (double** v : {&al, &x, &y, &z, &sc, &q, &b}) *v = ws.alloc(kLanes);
+    R = ws.alloc(sz(md::nherm(L)) * kLanes), scratch = ws.alloc(md::hermite_r_batch_scratch_size(L));
+  }
 };
 double interaction(int LA, double p, const double* P, const double* a, const Charges& B, const std::uint32_t* j, size_t n,
-                   const int* idx, const double* sgn, double omega, Lanes& w) {
+                   const int* idx, const double* sgn, double omega, const Lanes& w) {
   const int L = LA + B.L;
   const size_t na = sz(md::nherm(LA)), nb = sz(md::nherm(B.L));
-  w.R.resize(std::max(w.R.size(), sz(md::nherm(L)) * kLanes));
-  w.scratch.resize(std::max(w.scratch.size(), md::hermite_r_batch_scratch_size(L)));
   for (size_t s = 0; s < n; ++s) {
     const size_t k = j[s];
     const double q = B.p[k], t = 1.0 / (p + q);
     w.al[s] = p * q * t, w.sc[s] = 2.0 * std::pow(std::numbers::pi, 2.5) / (p * q) * std::sqrt(t);
     w.x[s] = B.x[k] - P[0], w.y[s] = B.y[k] - P[1], w.z[s] = B.z[k] - P[2];
   }
-  md::hermite_r_batch(L, n, w.al, w.x, w.y, w.z, omega, w.R.data(), kLanes, w.scratch.data());
+  md::hermite_r_batch(L, n, w.al, w.x, w.y, w.z, omega, w.R, kLanes, w.scratch);
   double e = 0.0;
   for (size_t hb = 0; hb < nb; ++hb) {
     std::fill_n(w.q, n, 0.0);
     for (size_t ha = 0; ha < na; ++ha) {
-      const double c = sgn[ha] * a[ha], *r = w.R.data() + sz(idx[ha * nb + hb]) * kLanes;
+      const double c = sgn[ha] * a[ha], *r = w.R + sz(idx[ha * nb + hb]) * kLanes;
       for (size_t s = 0; s < n; ++s) w.q[s] += c * r[s];
     }
     for (size_t s = 0; s < n; ++s) w.b[s] = B.h[j[s] * nb + hb];
@@ -90,6 +92,7 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
   const size_t n = O.nbf, ns = O.size();
   require_ptr(D, n * n, "density");
   if (aux) require_ptr(c, aux->nbf(), "coefficients");
+  if (!aux && c) throw std::invalid_argument("bite::coulomb_energy: coefficients without an auxiliary basis");
   const int nt = opt.nthreads;
   const double tau = screen_threshold_finite(opt, D, n * n), omega = opt.omega;
   // the charges of every shell pair and auxiliary shell, then by L
@@ -128,7 +131,7 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
     }
   });
   std::vector<Charges> cls(2 * max_angular_momentum + 1);
-  double self = 0.0, umax = 0.0;
+  double self = 0.0;
   for (int L = 0; L < static_cast<int>(cls.size()); ++L) {
     Charges all, &q = cls[sz(L)];
     const size_t nh = sz(md::nherm(L));
@@ -145,8 +148,9 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
     all.u.resize(m);
     const std::vector<int> idx = sums(L, L);
     const std::vector<double> sgn = signs(L);
-    parallel_for(m, nt, [&](size_t i, ThreadState&) {
-      thread_local Lanes w;
+    parallel_for(m, nt, [&](size_t i, ThreadState& st) {
+      kernel::Workspace::Scope scope(st.ws);
+      const Lanes w(st.ws, 2 * L);
       const double P[3] = {all.x[i], all.y[i], all.z[i]};
       const std::uint32_t k = static_cast<std::uint32_t>(i);
       all.u[i] = std::sqrt(std::fabs(interaction(L, all.p[i], P, &all.h[i * nh], all, &k, 1, idx.data(), sgn.data(), omega, w)));
@@ -160,7 +164,6 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
       q.fp.push_back(static_cast<float>(all.p[i])), q.lu.push_back(static_cast<float>(std::log(std::max(all.u[i], 1e-30))));
       q.fx.push_back(static_cast<float>(all.x[i])), q.fy.push_back(static_cast<float>(all.y[i])), q.fz.push_back(static_cast<float>(all.z[i]));
     }
-    umax = std::max(umax, q.u[0]);
   }
   double e = self;
   const float lt = tau > 0.0 ? static_cast<float>(std::log(tau)) : -1e30f, w2 = omega < 0.0 && tau > 0.0 ? static_cast<float>(omega * omega) : 0.0f;
@@ -172,8 +175,9 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
       const std::vector<double> sgn = signs(A.L);
       const size_t nh = sz(md::nherm(A.L)), nblk = (A.size() + kBlock - 1) / kBlock;
       std::vector<double> eb(nblk);
-      parallel_for(nblk, nt, [&](size_t ib, ThreadState&) {
-        thread_local Lanes w;
+      parallel_for(nblk, nt, [&](size_t ib, ThreadState& st) {
+        kernel::Workspace::Scope scope(st.ws);
+        const Lanes w(st.ws, A.L + B.L);
         for (size_t i = ib * kBlock; i < std::min(A.size(), (ib + 1) * kBlock); ++i) {
           const double P[3] = {A.x[i], A.y[i], A.z[i]};
           const float p = A.fp[i], x = A.fx[i], y = A.fy[i], z = A.fz[i], li = A.lu[i] - lt;

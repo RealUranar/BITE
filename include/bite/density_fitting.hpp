@@ -239,6 +239,7 @@ std::vector<double> coulomb_matrix_ri(const Basis& orb, const Basis& aux, std::s
 /// erfc(0.3 r)/r instead of 1/r the result is the same to 1e-3 of itself at a cost linear in the size.
 /// opt.screening.threshold: pairs of primitive charges (a primitive pair with its density, an auxiliary primitive) whose
 /// contribution to the energy is below it are left out, for erfc by an estimate of the decay with the distance.
+/// Only one of aux and c: std::invalid_argument.
 double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const double* c, const ExecOptions& opt = {});
 
 // ---- RI-J/K nuclear gradient at fixed densities ------------------------------------------------------
