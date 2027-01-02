@@ -21,7 +21,8 @@ changes; it is not a log. What happened when is in the git history, the pull req
 | `linux-gcc` | Ubuntu 24.04, GCC 13, libgomp, no BLAS | yes |
 | `linux-clang` | Ubuntu 24.04, clang 18, OpenMP off, no BLAS; the only job that builds the run-time AVX2 kernels | no |
 | `windows-clang-cl` | Windows Server 2022, clang-cl 19, LLVM OpenMP, no BLAS | yes |
-| `macos-appleclang` | macOS 26, Apple clang 21, Accelerate, OpenMP off, universal binary; the unit tests also run as x86-64 under Rosetta | yes |
+| `macos-appleclang` | macOS 26, Apple clang 21, Accelerate, OpenMP off, universal binary | yes |
+| `macos-intel` | macOS 26 on an Intel Mac: the unit tests of that universal binary as x86-64 | no |
 
 CI does not cover MKL, Intel OpenMP, OpenBLAS, the shared library or the sanitizers. Run those by hand (below) before a
 change that touches them. `cache-cleanup.yml` removes old build caches every night.
@@ -32,9 +33,11 @@ change that touches them. `cache-cleanup.yml` removes old build caches every nig
   build and a parent project on macOS, running on Windows ARM64.
 - [#17](https://github.com/RealUranar/BITE/issues/17): the metric-response parts of the RI-J/K second derivatives
   (`ri_jk_hessian`, `ri_jk_deriv`). The integral Hessians they are made of exist.
-- Two tests that compare results bit for bit have each failed once in the macOS job and passed when repeated:
-  `unit.test_release_memory` (an ECP result while another thread frees memory) and `unit.test_screening` (#55). The cause
-  is not known. Do not dismiss a new failure of this kind as noise; keep its log.
+- Until January 2027 the x86-64 unit tests ran under Rosetta, and in 5 of 41 runs one bit-for-bit comparison failed, each
+  time another one (`unit.test_screening` twice, `unit.test_release_memory` twice, `unit.test_jk_window_stress`). Native runs
+  never showed it: 0 of 45 on arm64, 0 of 51 on Linux x86-64 with clang. Probably Rosetta
+  ([another project](https://github.com/kinggs/pocket-instruments/pull/268) saw equal numbers compare as unequal there), but
+  not proven. A failure of this kind in `macos-intel` or any other job would speak against it: keep its log.
 - Known accuracy limits: [verification.md](verification.md#known-limitations). Speed ideas and `shortcut:` places in the
   code: [optimization-backlog.md](optimization-backlog.md).
 

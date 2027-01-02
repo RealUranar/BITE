@@ -93,7 +93,7 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j 4
 
-      - name: Universal binary check (x86_64 slice under Rosetta)
+      - name: Universal binary check (both slices present)
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -101,8 +101,7 @@ jobs:
           lib=$(find $b -maxdepth 2 \( -name 'libbite*.a' -o -name 'libbite*.dylib' \) | head -1)
           exe=$(find $b -maxdepth 2 -type f -name bite_tests_unit | head -1)
           for f in "$lib" "$exe"; do lipo -info "$f"; lipo "$f" -verify_arch arm64 x86_64; done
-          softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
-          arch -x86_64 "$exe"
+          cp "$exe" bite_tests_unit
 
       - name: Install universal package
         if: runner.os == 'macOS'
@@ -115,6 +114,35 @@ jobs:
           path: bite-macos-universal
           retention-days: 14
 
+      - uses: actions/upload-artifact@v4  # for the job macos-intel
+        if: runner.os == 'macOS'
+        with:
+          name: macos-unit-tests
+          path: bite_tests_unit
+          retention-days: 1
+
       - name: ccache stats
         if: always()
         run: ccache -s
+
+  # The x86_64 slice of the universal build on an Intel Mac. Not under Rosetta: there about one run in eight had a single
+  # "==" of two doubles fail that holds everywhere else.
+  macos-intel:
+    name: macos-intel (x86_64 slice of the universal build)
+    needs: build
+    if: ${{ !cancelled() }}  # also when another platform failed
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4  # the tests read data/ at the path they were built with
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-unit-tests
+
+      - name: Unit tests
+        run: |
+          test "$(uname -m)" = x86_64
+          sysctl -n machdep.cpu.brand_string
+          chmod +x bite_tests_unit
+          ./bite_tests_unit
