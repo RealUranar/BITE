@@ -1416,10 +1416,12 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
       rad *= 1.0 + 1e-12;
       auto floats = [&](size_t k) { return static_cast<float*>(static_cast<void*>(ws.alloc((k + 1) / 2))); };
       // fsh / fscale and the points from the centre of the sphere in single precision
-      float *fsf = floats(ns * nbp), *pxf = floats(3 * nbp), *lsf = left ? floats(ns * nbp) : nullptr;
+      float *fsf = floats(ns * nbp), *pxf = floats(3 * nbp), *lsf = floats(ns * nbp);
       const double fscale = std::max(*std::max_element(fmx, fmx + ns), std::numeric_limits<double>::min());
       for (size_t i = 0; i < ns * nbp; ++i) fsf[i] = static_cast<float>(fsh[i] / fscale);
       const double lscale = left ? std::max(*std::max_element(lmx, lmx + ns), std::numeric_limits<double>::min()) : 1.0;
+      // ones without pp_left: a condition in the loop below becomes masked loads from a null pointer at -O2, each a slow trap of the CPU
+      std::fill_n(lsf, ns * nbp, 1.0f);
       for (size_t i = 0; left && i < ns * nbp; ++i) lsf[i] = static_cast<float>(lsh[i] / lscale);
       // the largest |F| a pair meets, with pp_left the largest |L| |F|
       const auto fmax = [&](const PairInfo& p) { return left ? std::max(fmx[p.i] * lmx[p.j], fmx[p.j] * lmx[p.i]) : std::max(fmx[p.i], fmx[p.j]); };
@@ -1448,7 +1450,7 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
         const double dm = std::max(0.0, std::sqrt(cx * cx + cy * cy + cz * cz) * (1.0 - 1e-12) - rad);
         if (sb * cap < tau || sb < tau * dm) continue;
         // in single precision with F in units of fscale; the factor on S keeps what rounding could lose
-        const float *fi = fsf + pi.i * nbp, *fj = fsf + pi.j * nbp, *li = left ? lsf + pi.i * nbp : nullptr, *lj = left ? lsf + pi.j * nbp : nullptr;
+        const float *fi = fsf + pi.i * nbp, *fj = fsf + pi.j * nbp, *li = lsf + pi.i * nbp, *lj = lsf + pi.j * nbp;
         const float s = static_cast<float>(pi.env.S / tau * fscale * lscale * (1.0 + 1e-5)), sc = static_cast<float>(cap);
         const float x = static_cast<float>(cx), y = static_cast<float>(cy), z = static_cast<float>(cz);
         unsigned bits = 0;
@@ -1456,7 +1458,7 @@ bool run_mixed(const Basis& basis, size_t npts, const double* pts, const double*
           int any = 0;
           for (size_t i = g; i < g + kGroup; ++i) {
             const float dx = x - pxf[i], dy = y - pxf[nbp + i], dz = z - pxf[2 * nbp + i];
-            const float a = li ? fi[i] * lj[i] : fi[i], b = li ? fj[i] * li[i] : fj[i], sf = s * (a > b ? a : b);
+            const float a = fi[i] * lj[i], b = fj[i] * li[i], sf = s * (a > b ? a : b);
             any |= static_cast<int>(sf * sc >= 1.0f) & static_cast<int>(sf * sf >= dx * dx + dy * dy + dz * dz);
           }
           bits |= static_cast<unsigned>(any) << (g / kGroup);
