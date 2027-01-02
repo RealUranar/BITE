@@ -55,8 +55,8 @@ Every pull request and every push to `main` is built and tested by GitHub Action
 | Windows x64 (Server 2022) | clang-cl 19 | LLVM OpenMP, no BLAS |
 | macOS 26, universal binary (arm64 + x86-64) | Apple clang 21 | OpenMP off, Accelerate |
 
-The jobs run the full test suite, all but the clang one including the comparison with libcint. On macOS the unit tests also run
-as x86-64 under Rosetta, and the installed universal package can be downloaded from the run for 14 days.
+The jobs run the full test suite, all but the clang one including the comparison with libcint. The unit tests of the universal
+binary also run as x86-64 on an Intel Mac, and the installed universal package can be downloaded from the run for 14 days.
 
 These configurations are not in CI. They were run by hand, some only with an earlier version:
 
