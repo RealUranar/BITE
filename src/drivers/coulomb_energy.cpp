@@ -89,6 +89,7 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
   const Shells O(orb);
   const size_t n = O.nbf, ns = O.size();
   require_ptr(D, n * n, "density");
+  if (aux) require_ptr(c, aux->nbf(), "coefficients");
   const int nt = opt.nthreads;
   const double tau = screen_threshold_finite(opt, D, n * n), omega = opt.omega;
   // the charges of every shell pair and auxiliary shell, then by L
@@ -121,7 +122,7 @@ double coulomb_energy(const Basis& orb, const double* D, const Basis* aux, const
       for (size_t a = 0; a < di; ++a)
         for (size_t b = 0; b < dj; ++b) {
           const double d = I == J ? D[(oi + a) * n + oj + b] : D[(oi + a) * n + oj + b] + D[(oj + b) * n + oi + a];
-          st.w[a * dj + b] = d, m = std::max(m, std::fabs(d));
+          st.w[a * dj + b] = d, m = std::fabs(d) <= m ? m : std::fabs(d);  // keeps a NaN
         }
       if (m != 0.0) add(part[I], kernel::make_shell_pair_data(O.v[I], O.v[J], O.ang, st.pair_ws), st.w.data(), 1.0);
     }

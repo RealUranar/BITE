@@ -2,7 +2,9 @@
 #include <doctest.h>
 
 #include <cmath>
+#include <limits>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 #include "bite/density_fitting.hpp"
@@ -50,4 +52,14 @@ TEST_CASE("coulomb_energy: against build_jk, contract_3c_density and coulomb_2c"
     o.nthreads = 3;
     CHECK(coulomb_energy(b, D.data(), &x, c.data(), o) == one);
   }
+}
+
+TEST_CASE("coulomb_energy: a NaN in the density reaches the result, null coefficients are refused") {
+  const Basis b = load_basis(water(), "def2-svp");
+  const std::size_t n = b.nbf();
+  std::vector<double> D(n * n, 0.0);
+  CHECK(coulomb_energy(b, D.data(), nullptr, nullptr) == 0.0);
+  CHECK_THROWS_AS(coulomb_energy(b, D.data(), &b, nullptr), std::invalid_argument);
+  D[n + 2] = std::numeric_limits<double>::quiet_NaN();
+  CHECK(std::isnan(coulomb_energy(b, D.data(), nullptr, nullptr)));
 }

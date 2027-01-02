@@ -2676,6 +2676,8 @@ const PointPotentialGrid::Impl& grid_for_call(const PointPotentialGrid& grid, co
   const PointPotentialGrid::Impl& g = grid_impl(grid);
   if (!(opt.omega == g.omega))
     throw std::invalid_argument("bite::contract_point_potential: ExecOptions::omega differs from the grid's");
+  if (opt.omega != 0.0 && !(opt.full_part == 0.0 && opt.omega_part == 1.0))
+    throw std::invalid_argument("bite::contract_point_potential: a PointPotentialGrid has one operator; full_part and omega_part need the call with points");
   return g;
 }
 }  // namespace

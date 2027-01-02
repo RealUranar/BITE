@@ -1363,7 +1363,7 @@ that of `1/r` (3e-7 of the largest element at `|omega| = 0.3`); that of `erfc` a
 cancel (3e-6 at 4). The calls that ignore `single_below` compute the two parts one after the other.
 
 A `PointPotentialGrid` is exact to the bit, a `PointPotentialStore` is smaller and faster to read but not exact. The two are
-independent: a call with a grid ignores `single_below` and `pp_store`. So do calls with `workspace_bytes_max`, several
+independent: a call with a grid refuses `full_part` and `omega_part` (std::invalid_argument) and ignores `single_below` and `pp_store`. So do calls with `workspace_bytes_max`, several
 densities or without screening; they compute in double precision. There is no C interface for these fields.
 
 With `pp_left` = `L` (as large as `F`; only with `single_below` > 0) the call is for the energy `sum_g L[g]^T G[g]` alone: a pair goes when
